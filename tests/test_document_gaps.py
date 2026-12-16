@@ -59,7 +59,8 @@ def data_dir(tmp_path):
         # A calendar's notes with a status word no stamp reads: one ahead, one older than the window.
         "calendars": {"city calendar": {"updated_at": "2026-11-02T07:00:00-05:00", "listed": 30, "status_notes": [
             {"id": "687", "date": "2026-11-19", "board": "Board of Health", "note": "meeting canceled"},
-            {"id": "512", "date": "2026-07-01", "board": "Board of Health", "note": "meeting canceled"}]}}}))
+            {"id": "512", "date": "2026-07-01", "board": "Board of Health", "note": "meeting canceled"}],
+            "status_notes_count": 2}}}))
     # Agendas whose summaries say their meeting is cancelled: one listed as scheduled, ahead; one listed cancelled
     # already; and one that tells of another day's meeting.
     for sha, summary in (("c" * 64, "The agenda is marked cancelled. The zoning change defines a data center."),
@@ -95,7 +96,7 @@ def test_each_kind_of_gap_is_found(data_dir):
     assert gaps["status_notes"] == [{"date": "2026-11-19", "board": "Board of Health", "note": "meeting canceled"}]
     assert gaps["cancel_notices"] == [{"date": "2026-11-17", "board": "Planning Board",
                                        "headline": "Public hearings on a zoning change."}]
-    assert gaps["counts"] == {"no_documents": 1, "no_minutes": 1, "pairs": 1, "beside": 1, "status_notes": 1,
+    assert gaps["counts"] == {"no_documents": 1, "no_minutes": 1, "pairs": 1, "beside": 1, "status_notes": 2,
                               "cancel_notices": 1}
 
 
@@ -109,9 +110,21 @@ def test_each_kind_of_gap_is_found(data_dir):
     ("Contract amendments, a stairway contract cancellation, and Veterans Pool construction.", False),
     ("The agenda lists the cancelled hearing on Main St.", False),
     ("The Quebec Commons extension request has been postponed by the applicant.", False),
+    # The meeting's own day or time before the word.
+    ("The December 17 Planning Board meeting has been cancelled.", True),
+    ("The 5:00 PM meeting is cancelled.", True),
+    ("Notice of cancellation for the December 17 meeting.", True),
+    # A meeting the sentence tells of.
+    ("Approval of minutes of the meeting cancelled in October.", False),
+    ("The board will discuss rescheduling the meeting cancelled by the storm.", False),
 ])
 def test_says_cancelled(summary, cancelled):
-    assert document_gaps.says_cancelled({"headline": "", "summary": summary}) is cancelled
+    assert document_gaps.says_cancelled({"headline": "", "summary": summary}, "2026-12-17") is cancelled
+
+
+def test_a_headline_without_a_full_stop_is_a_sentence_of_its_own():
+    summary = {"headline": "Public hearings on 2 and 8R Wolf Hill Way", "summary": "The agenda is marked cancelled."}
+    assert document_gaps.says_cancelled(summary, "2026-12-17")
 
 
 def test_a_readers_backlog_older_than_the_window_is_counted_apart_by_its_unit(data_dir):
@@ -185,8 +198,8 @@ def test_the_network_report_adds_up_the_run_records(tmp_path, data_dir):
     assert f"| Meetings likely listed twice | {towns - 1} | {towns - 1} |" in text
     assert f"| Boards named once, at another board's meeting | {towns - 1} | {towns - 1} |" in text
     assert f"| Waiting for their documents, in this window | {290 * (towns - 1)} meetings | {towns - 1} |" in text
-    assert f"| Listed as scheduled, its agenda's summary says cancelled | {towns - 1} | {towns - 1} |" in text
-    assert f"| A status word in a calendar's note, not read | {towns - 1} | {towns - 1} |" in text
+    assert (f"Meetings listed as scheduled, from 2026-08-04 on, that may be cancelled: **{towns - 1}** whose agenda's "
+            f"summary says so, in {towns - 1} towns, and **{2 * (towns - 1)}** calendar notes") in text
     assert "| town00-ma | 2026-11-17 Planning Board | 2026-11-19 Board of Health: meeting canceled |" in text
     assert ("| town00-ma | Board of Water Commissioners (3) | 2026-10-16 Beverly Retirement Board / Contributory "
             "Retirement Board | 2026-10-29 Fisheries Commission / Zoning Board of Appeals | Licensing Board (2) | "

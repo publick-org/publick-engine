@@ -2470,8 +2470,6 @@ GAPS = {
     "no_minutes": "Boards with agendas but no minutes",
     "pairs": "Meetings likely listed twice",
     "beside": "Boards named once, at another board's meeting",
-    "cancel_notices": "Listed as scheduled, its agenda's summary says cancelled",
-    "status_notes": "A status word in a calendar's note, not read",
 }
 
 
@@ -2539,15 +2537,24 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
             ]) + " |")
         if len(listed) > COVERAGE_TOWNS:
             lines.append(f"\nAnd {len(listed) - COVERAGE_TOWNS} more towns.")
-    # A meeting the site may show as scheduled that its town has cancelled: apart from the documents' gaps, with
-    # a few of each town's.
+    # A meeting the site may show as scheduled that its town has cancelled, from the window's start on, upcoming
+    # ones too: apart from the documents' gaps. The towns with an agenda that says so first, then those with a
+    # calendar's note only; a few of each town's.
     status = sorted(((n, g) for n, g in counted
                      if g["counts"].get("cancel_notices") or g["counts"].get("status_notes")),
-                    key=lambda ng: (-ng[1]["counts"].get("cancel_notices", 0) - ng[1]["counts"].get("status_notes", 0), ng[0]))
+                    key=lambda ng: (-ng[1]["counts"].get("cancel_notices", 0), -ng[1]["counts"].get("status_notes", 0),
+                                    ng[0]))
     if status:
-        lines += ["", "Meetings listed as scheduled that may be cancelled: a notice or a stamp no rule reads as the "
-                  "meeting's status.", "",
+        def total(key: str) -> tuple[int, int]:
+            return (sum(g["counts"].get(key, 0) for _, g in counted), sum(1 for _, g in counted if g["counts"].get(key)))
+
+        notices, notes = total("cancel_notices"), total("status_notes")
+        lines += ["", f"Meetings listed as scheduled, from {since} on, that may be cancelled: **{notices[0]}** whose "
+                  f"agenda's summary says so, in {notices[1]} towns, and **{notes[0]}** calendar notes with a status "
+                  f"word no stamp reads, in {notes[1]} towns. Each is a lead to look at: a notice or a stamp no rule "
+                  "reads as the meeting's status.", "",
                   "| Town | Agenda's summary says cancelled | Calendar's note with a status word |", "|---|---|---|"]
+
         def few(g: dict, key: str, show) -> str:
             items, more = g.get(key, []), g["counts"].get(key, 0)
             return "; ".join(show(x) for x in items[:3]) + (f"; and {more - 3} more" if more > 3 else "")
@@ -2556,7 +2563,8 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
             return f"{c['date']} {c['board']}".replace("|", "/")
 
         def note(c: dict) -> str:
-            return f"{c['date']} {c['board']}: {c['note'][:60]}".replace("|", "/")
+            alike = f" (and {c['more']} more like it)" if c.get("more") else ""
+            return f"{c['date']} {c['board']}: {c['note'][:60]}{alike}".replace("|", "/")
 
         for name, g in status[:COVERAGE_TOWNS]:
             lines.append(f"| {name} | {few(g, 'cancel_notices', notice)} | {few(g, 'status_notes', note)} |")

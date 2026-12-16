@@ -75,7 +75,11 @@ def test_a_cancellation_stamped_in_the_description():
     ("Cancelled May 5 meeting will be held at the library", None),
     ("Cancelled 2025 meetings are listed at the clerk's office", None),
     ("October 7 | Cancelled: due to low enrollment", None),
-    ("POSTED: December 1, 2026 || MEETING CANCELLED: December 3, 2026", "scheduled"),
+    # Stamps are read only where they're all the description has.
+    ("POSTED: December 1, 2026 || MEETING CANCELLED: December 3, 2026", None),
+    ("Agenda\n1. Minutes\n2. 5 Elm St variance\nCANCELLED\n3. Other business", None),
+    ("Public hearing: 12 Main St\nPostponed\nPublic hearing: 14 Elm St", None),
+    ("CANCELLED\nThe board lacks a quorum", None),
     ("Click More Details for the Teams Link", None),
     ("", None),
 ])
@@ -88,10 +92,23 @@ def test_stamp_status(description, status):
     ("POSTED: December 1, 2026 || MEETING CANCELLED: December 3, 2026", True),
     ("POSTED: December 14, 2026 || CANCELLED: December 15, 2026", False),  # read as the meeting's status
     ("POSTED: December 1, 2026 @ 10:34 AM", False),
+    ("Agenda\n1. Minutes\n2. 5 Elm St variance\nCANCELLED\n3. Other business", True),
     ("Click More Details for the Teams Link", False),
 ])
 def test_status_note(description, noted):
     assert bool(civicplus.status_note(description)) is noted
+
+
+def test_a_calendars_status_notes_keep_each_text_once_and_the_nearest_first():
+    """A town's boilerplate on every event is one entry, with how many more, so it doesn't fill the list; the
+    nearest upcoming come before past ones, so next week's aren't cut for next month's."""
+    notes = [{"id": str(i), "date": f"2026-12-{i:02d}", "board": "Board", "note": "Meetings may be cancelled due to weather"}
+             for i in range(1, 29)]
+    notes += [{"id": "a", "date": "2026-12-20", "board": "Board of Health", "note": "meeting canceled"},
+              {"id": "b", "date": "2026-11-30", "board": "Conservation Commission", "note": "canceled, see the clerk"}]
+    kept, count = fetch_meetings.status_notes(notes, "2026-12-16")
+    assert count == 3
+    assert [(n["id"], n.get("more")) for n in kept] == [("16", 27), ("a", None), ("b", None)]
 
 
 def test_a_stamp_in_the_description_shown_where_the_hidden_one_is_left_out():
@@ -235,6 +252,7 @@ def test_a_stamped_cancellation_is_recorded_as_the_citys_change_and_a_status_wor
     assert [(h["field"], h["old"], h["new"]) for h in school["history"]] == [("status", "scheduled", "cancelled")]
     assert status["calendars"]["city calendar"]["status_notes"] == [
         {"id": "6395", "date": "2026-10-06", "board": "City Council", "note": "Meeting canceled, see the clerk"}]
+    assert status["calendars"]["city calendar"]["status_notes_count"] == 1
     assert load_store(tmp_path)["6395"]["status"] == "scheduled"
     assert not any("status_note" in m for m in load_store(tmp_path).values())
 

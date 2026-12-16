@@ -466,8 +466,26 @@ class Calendar:
 # a committee their title names (Calendar.filed_by_title), and those filed under the board whose meeting they
 # share their time with (rename()).
 FILED_BY_TITLE = 10
-# How many of a calendar's listings with a status word in their note the run's status keeps, the latest first.
+# How many of a calendar's notes with a status word the run's status keeps (status_notes()).
 STATUS_NOTES = 10
+
+
+def status_notes(notes: list[dict], today: str) -> tuple[list[dict], int]:
+    """A calendar's listings whose note has a status word no stamp reads (civicplus.status_note()), as the run's
+    status keeps them, and how many notes there are, each text once. A text many listings share (a town's
+    "Meetings may be cancelled due to weather" on every event) is one entry, its nearest listing's, with how many
+    more ("more"), so it doesn't fill the list. The nearest upcoming first, then the latest past, STATUS_NOTES of
+    them."""
+    by_text: dict[str, list[dict]] = {}
+    for n in notes:
+        by_text.setdefault(n["note"], []).append(n)
+    def nearest(group: list[dict]) -> dict:
+        ahead = sorted((n for n in group if n["date"] >= today), key=lambda n: (n["date"], n["id"]))
+        return ahead[0] if ahead else max(group, key=lambda n: (n["date"], n["id"]))
+    kept = [dict(nearest(g), **({"more": len(g) - 1} if len(g) > 1 else {})) for g in by_text.values()]
+    ahead = sorted((n for n in kept if n["date"] >= today), key=lambda n: (n["date"], n["id"]))
+    past = sorted((n for n in kept if n["date"] < today), key=lambda n: (n["date"], n["id"]), reverse=True)
+    return (ahead + past)[:STATUS_NOTES], len(kept)
 
 
 def matches(settings: dict, title: str) -> bool:
@@ -1310,8 +1328,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             merge(meeting, {**event, "listed": True}, stamp, track=True)
             meeting["last_seen"] = stamp
         if notes:
-            checked[calendar.name]["status_notes"] = sorted(notes, key=lambda n: (n["date"], n["id"]),
-                                                            reverse=True)[:STATUS_NOTES]
+            checked[calendar.name]["status_notes"], checked[calendar.name]["status_notes_count"] = \
+                status_notes(notes, today.isoformat())
 
         # A future meeting that drops off its calendar while other meetings on
         # or after its date are still listed was most likely removed by the city.

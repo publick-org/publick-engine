@@ -77,9 +77,10 @@ def status_of(text: str) -> str:
 # Board"). Each stamp is a part of the description of its own, set off by "|" or a line break: its word and at most
 # a date and a time, or the word alone. The latest stamp is the notice's status: CANCELLED or POSTPONED is the
 # meeting's, and another (POSTED, REVISED, REPOSTED) leaves it scheduled, so a meeting cancelled and posted again is
-# held. A part with any other words is the city's own ("Rescheduled from December 3", "Postponed June 3 hearing
-# continues tonight", a festival's blurb), not a stamp: a missed stamp leaves the meeting as its name has it, and a
-# wrong one would take a meeting held off the site's lists. "Rescheduled" isn't a stamp: it doesn't say whether this
+# held. The stamps are read only where they're all the description has: a part with any other words is the city's
+# own ("Rescheduled from December 3", "Postponed June 3 hearing continues tonight", a festival's blurb, an agenda
+# typed in with a "CANCELLED" beside one of its items), and the description isn't a log of the notice. A missed
+# stamp leaves the meeting as its name has it, and a wrong one would take a meeting held off the site's lists. "Rescheduled" isn't a stamp: it doesn't say whether this
 # is the meeting moved, or the day it moved to. A description with a status word that isn't read as a stamp is noted
 # (status_note()), for the network's report, so a stamp of another shape is seen rather than missed.
 MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
@@ -99,10 +100,16 @@ def note_text(fragment: str) -> str:
 
 
 def stamp_status(description: str) -> str | None:
-    """A meeting's status from the latest of the clerk's stamps in its event's description, or None where it has
-    none: "cancelled", "postponed", or "scheduled" (posted, or posted again)."""
-    stamps = [STAMP.match(part) for part in re.split(r"\|+|\n", description or "")]
-    words = [m.group(1).lower() for m in stamps if m and m.group(1).lower() in STAMP_WORDS]
+    """A meeting's status from the latest of the clerk's stamps in its event's description, or None where it isn't
+    a log of stamps alone: "cancelled", "postponed", or "scheduled" (posted, or posted again)."""
+    words = []
+    for part in re.split(r"\|+|\n", description or ""):
+        if not part.strip():
+            continue
+        stamp = STAMP.match(part)
+        if not stamp or stamp.group(1).lower() not in STAMP_WORDS:
+            return None
+        words.append(stamp.group(1).lower())
     return STAMP_WORDS[words[-1]] if words else None
 
 
