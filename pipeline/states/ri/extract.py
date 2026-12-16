@@ -89,8 +89,12 @@ VALUE_CLASSES = ("residential", "commercial", "tangible", "motor_vehicles", "tot
 
 def pdf_text(content: bytes) -> str:
     import pdfplumber
+    texts = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        return "\n".join(page.extract_text() or "" for page in pdf.pages)
+        for page in pdf.pages:
+            texts.append(page.extract_text() or "")
+            page.close()  # pdfplumber keeps each page's objects until the file is closed (pdftext._lines())
+    return "\n".join(texts)
 
 
 def fiscal_year(text: str, name: str) -> int:

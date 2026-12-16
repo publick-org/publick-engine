@@ -321,8 +321,12 @@ def _lines(pdf: bytes) -> tuple[list[dict], list[dict]]:
             marks.append({"image_share": min(sum(share for share, _ in images), 1.0),
                           "pictures": min(sum(share for share, decoration in images if not decoration), 1.0),
                           "drawn": drawn, "struck": 0 if drawn else struck_through(page)})
+            page_words = page.extract_words(extra_attrs=["fontname", "size"])
+            # pdfplumber keeps every page's objects until the file is closed: a packet of site plans (hundreds of
+            # thousands of shapes on a page) would hold them all at once, several GB. Each page's are let go once read.
+            page.close()
             rows = defaultdict(list)
-            for w in page.extract_words(extra_attrs=["fontname", "size"]):
+            for w in page_words:
                 key = next((k for k in rows if abs(k - w["top"]) < 2.0), w["top"])
                 rows[key].append(w)
             for top in sorted(rows):

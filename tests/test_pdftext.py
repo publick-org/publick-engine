@@ -128,3 +128,31 @@ def test_warnings_of_failed_readings_stop_at_a_limit(monkeypatch, capsys):
     assert out[-1].endswith("(no more of these are printed this run; each document's record keeps them)")
     assert all(pdf.failures == {"pypdf": pdfs[0].failures["pypdf"]} for pdf in pdfs)
 
+
+
+def test_each_page_is_let_go_once_read_and_the_reading_is_the_same():
+    """A long packet of plans would hold every page's shapes at once (several GB): each page is closed once its words
+    and marks are read, before the next is read, and what's read is what it was with every page kept."""
+    import pdfplumber.page
+
+    real_words, real_close = pdfplumber.page.Page.extract_words, pdfplumber.page.Page.close
+    events = []
+
+    def extract_words(page, *args, **kwargs):
+        events.append(("read", page.page_number))
+        # No page read before this one still holds its parsed objects.
+        earlier = page.pdf.pages[:page.page_number - 1]
+        events.extend(("still held", q.page_number) for q in earlier if hasattr(q, "_layout") or hasattr(q, "_objects"))
+        return real_words(page, *args, **kwargs)
+
+    def close(page):
+        events.append(("closed", page.page_number))
+        real_close(page)
+
+    with mock.patch.object(pdfplumber.page.Page, "extract_words", extract_words), \
+            mock.patch.object(pdfplumber.page.Page, "close", close):
+        lines, marks = pdftext._lines(LEGISTAR)
+    # (Closing the file closes its pages again, after.)
+    assert events[:6] == [("read", 1), ("closed", 1), ("read", 2), ("closed", 2), ("read", 3), ("closed", 3)]
+    with mock.patch.object(pdfplumber.page.Page, "close", lambda page: None):
+        assert pdftext._lines(LEGISTAR) == (lines, marks)
