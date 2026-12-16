@@ -535,3 +535,15 @@ def test_left_out_counts_only_the_configs_not_placed(network):
     assert any("isn't a municipality's" in p for p in problems)
     problems, left_out = [], []
     assert job.sites(network, "MA", ROWS[1:], problems, left_out) == {} and left_out == ["gloucester-ma"]
+
+
+def test_an_unreadable_config_and_a_second_at_one_place_count_as_left_out(network):
+    copy = network / "towns" / "gloucester-copy" / "config"
+    copy.mkdir(parents=True)
+    shutil.copy(network / "towns" / "gloucester-ma" / "config" / "gloucester.toml", copy / "gloucester.toml")
+    broken = network / "towns" / "broken-ma" / "config"
+    broken.mkdir(parents=True)
+    (broken / "broken.toml").write_text("[town\n")
+    problems, left_out = [], []
+    assert list(job.sites(network, "MA", ROWS, problems, left_out)) == ["2526150"]
+    assert sorted(left_out) == ["broken-ma", "gloucester-ma"]

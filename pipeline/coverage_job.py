@@ -159,7 +159,7 @@ def sites(network: Path, state: str, rows: list[dict], problems: list[str],
             config = read_config(path, network)
         except (OSError, ValueError, tomllib.TOMLDecodeError, SystemExit) as e:
             problems.append(f"{path}: its config can't be read: {e}")
-            left_out.append(str(path))
+            left_out.append(path.parent.parent.name)        # its folder: its state can't be read, so it counts in each
             continue
         if str(config.get("town", {}).get("state_abbr", "")).upper() != state.upper():
             continue
