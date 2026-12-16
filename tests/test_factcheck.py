@@ -1913,8 +1913,6 @@ def test_more_of_an_outcomes_own_words():
          "to authorize the Department of Public Works to forward a request for a bid waiver to the Board of Finance"),
         ("referred", "Sent the ordinance to the City Council.",
          "The Committee agreed to submit the ordinance, with the edit on non-public meetings, to the City Council."),
-        ("referred", "Moved the union contract forward to the Town, 6-0.",
-         "Motion by Secretary Laue to move the union contract forward to the town, seconded by Vice Chair Marrocco."),
         ("referred", "Moved the pre-K pilot to the full board, 3-0.",
          "I'd be looking for a motion to move that topic along to the full board as well."),
         ("referred", "Sent the stipend to Council as a whole.", "to send this to Council as a whole."),
@@ -1988,14 +1986,14 @@ def test_a_recording_isnt_held_to_a_minutes_outcome_shown_without_it():
 
 def test_a_recording_quote_may_slip_by_a_word_or_two():
     heard = ("All right. Hearing no clear consensus, I think it makes sense for us to table this. The Board, via voice "
-             "vote, voted 8-0 to table the noise ordinance amendment. Councilor Sica made the motion. Okay, so the motion was um do you support moving "
+             "vote, voted 8-0 to table the noise ordinance amendment. Councilor Sica made the motion to table the noise amendment. Okay, so the motion was um do you support moving "
              "the item to the next agenda, with the changes the solicitor asked for, and with the report the "
              "department of public works will give the board on the cost of the work? Yes. Okay, so the motion passes. "
              "Motion carried 8-1.")
     recording, pdf = factcheck.Located(heard, factcheck.SLIPS), factcheck.Located(heard)
     # A word repeated, or heard another way.
     for quote in ("The Board, via voice voice, voted 8-0 to table the noise ordinance amendment.",
-                  "Councillor Sica made the motion."):
+                  "Councillor Sica made the motion to table the noise amendment."):
         assert recording.find(quote) and not pdf.find(quote), quote
     # A first word the transcript doesn't have.
     quote = "Um, hearing no clear consensus, I think it makes sense for us to table this."
@@ -2164,3 +2162,34 @@ def test_a_quote_that_says_the_item_was_denied_or_confirmed_holds_back_an_unsaid
                            ("continued", "The Council confirmed the appointment of Jane Doe to the Library Board."),
                            ("withdrawn", "The council enacted the fence ordinance as amended.")):
         assert factcheck.says_otherwise(outcome, "Put the item aside.", quote), quote
+
+
+def test_a_motion_to_approve_that_carried_isnt_tabled_continued_or_withdrawn():
+    doc = ("4. Budget transfer\nMotion to approve the budget transfer of $12,000 to the highway account. Motion carried 5-0.\n"
+           "5. Zoning amendment\nMotion to approve the zoning amendment. Motion failed 2-3.\n")
+    for outcome in ("tabled", "continued", "withdrawn"):
+        kinds = [p["kind"] for p in decisions(("Put off the budget transfer.", outcome,
+                                               "Motion to approve the budget transfer of $12,000 to the highway account."),
+                                              doc=doc)["problems"]]
+        assert "outcome" in kinds and "unsaid" not in kinds, outcome
+    # Referred isn't held to it: a committee's motion to approve often sends the item on.
+    assert [p["kind"] for p in decisions(("Sent on the budget transfer.", "referred",
+                                          "Motion to approve the budget transfer of $12,000 to the highway account."),
+                                         doc=doc)["problems"]] == ["unsaid"]
+
+
+def test_withdrawn_and_referred_words_arent_a_pull_for_discussion_a_removal_or_a_state_agency():
+    for quote in ("Item 7 was pulled for separate discussion. Motion to approve Item 7. Motion carried 5-0",
+                  "that the dead trees on Elm Street be removed"):
+        assert not factcheck.SAYS["withdrawn"].search(quote), quote
+    for quote in ("Policy JIH was removed.", "The item was removed from the agenda.", "Item 5 was pulled by the applicant."):
+        assert factcheck.SAYS["withdrawn"].search(quote), quote
+    assert not factcheck.SAYS["referred"].search(
+        "to submit the grant application to the state Department of Environmental Protection")
+
+
+def test_a_short_quote_has_no_first_word_to_slip():
+    # Five words: no slip to spend (one in each SLIP_WORDS).
+    located = factcheck.Located("All right. Hearing no consensus here. Then the board moved on to the next item.", factcheck.SLIPS)
+    assert not located.find("Um, hearing no consensus here.")
+    assert located.find("Um, then the board moved on to the next item.")

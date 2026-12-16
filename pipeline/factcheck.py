@@ -1015,7 +1015,7 @@ IN_COMMITTEE = r"\b(?:kept|keep(?:s|ing)?|remains?|remained|stays?|stayed|leave|
 # the Technology and Utilities SC", "to the manager"). Not any capitalized word: "return to Open Session".
 BODY = (r"(?:the\s+|a\s+)?(?:full\s+|joint\s+)?(?:(?-i:[A-Z][A-Z&]+\b)|(?:[\w&]+\s+){0,4}?(?:city\s+|town\s+)?"
         r"(?:council|committee|subcommittee|sc|board|commission|legal|law\s+department|counsel|solicitor|manager|administrator|"
-        r"administration|department|mayor|town|city|public\s+hearing|planning)\b)")
+        r"administration|public\s+hearing|planning)\b)")
 SAYS = {
     # "Held in the Finance and Property Committee", Somerville's "Kept in committee": a committee keeping an
     # item is tabling it, or continuing it to a later meeting.
@@ -1056,7 +1056,9 @@ SAYS = {
     "recommended": re.compile(r"\b(?:recommend\w*|favou?rabl\w*)", re.I),
     # "Policy JIH was removed", "Policy BBBA is being pulled", "Item pulled", "rescinded his motion", "that's been
     # rescinded". Not an item pulled from the consent agenda to be voted on alone, nor a vote to rescind another.
-    "withdrawn": re.compile(r"\bwithdr\w*|\b(?:was|were|is|are|been|be|being)\s+(?:\w+\s+)?(?:removed|pulled)\b(?![^.;]{0,60}\bconsent\b)|"
+    "withdrawn": re.compile(r"\bwithdr\w*|\b(?:was|were|is|are|been|being)\s+(?:\w+\s+)?(?:removed|pulled)"
+                            r"(?=\s*(?:[.;,)]|$|from\s+(?:the\s+)?(?:agenda|warrant|list|consideration|calendar|docket)\b|"
+                            r"by\s+the\s+(?:applicant|petitioner|sponsor|administration)\b))(?![^.;]{0,60}\bconsent\b)|"
                             r"\bremov\w*\s+(?:\S+\s+){0,8}?(?:from|off)\s+(?:the\s+)?(?:\S+\s+){0,3}?(?:agenda|warrant|list|"
                             r"consideration|calendar|docket)\b|\bremov\w*\s+article\b|:\s*remov(?:e|ed)\b|\bitem\s+pulled\b|"
                             r"\bpulled\s+(?:\S+\s+){0,4}?from\s+(?:the\s+)?agenda\b(?![^.;]{0,60}\bconsent\b)|"
@@ -1309,7 +1311,7 @@ class Located:
         # A recording's quote whose first word the transcript doesn't have, one that says nothing (FILLERS: "Um,
         # hearing no clear consensus" for "All right. Hearing no clear consensus"), or hears another way
         # ("Councillor Sykes" for "Councilor Sykes"): from its second, the first a slip.
-        if not found and self.slips and len(parts[0]) > 3:
+        if not found and self.slips and len(parts[0]) > 3 and min(self.slips, sum(map(len, parts)) // SLIP_WORDS):
             found = self.starting([parts[0][1:], *parts[1:]], 1, parts[0][0])
         return found
 
@@ -1534,6 +1536,24 @@ PUT_ASIDE = re.compile(r"\b(?:motion|it|item|matter|order|request|petition|resol
                        r"(?:withdrawn|tabled|postponed|rescinded|continued)\b", re.I)
 
 
+# A motion to approve the item, named in a quote: "Motion to approve the budget transfer", "moved to adopt the zoning
+# amendment".
+TO_APPROVE = re.compile(r"\b(?:motion|moved?|moves|vote[sd]?)\s+(?:\w+\s+){0,3}?to\s+(?:\w+ly\s+)?"
+                        r"(?:approve|adopt|accept|authorize|grant|award|ratify|enact|ordain|pass)\b", re.I)
+
+
+def approval_carried(outcome: str, quote: str, ended: list) -> str | None:
+    """Where a decision lacks its outcome's own words, and its quote is a motion to approve the item, how that motion
+    ended, where it carried at every place the quote is: the item was approved, not tabled, continued or withdrawn
+    ("Motion to approve the budget transfer", then "Motion carried 5-0", tabled). Not for referred or recommended: a
+    committee's motion to approve is often its recommendation, or sends the item on."""
+    if outcome not in ("tabled", "continued", "withdrawn") or not TO_APPROVE.search(quote):
+        return None
+    if ended and all(r and r[0] for r in ended):
+        return f"{TO_APPROVE.search(quote).group(0)} ... {ended[0][1]}"
+    return None
+
+
 def went_on(outcome: str, doc: str, places: list[tuple[int, int]]) -> str | None:
     """Where a decision lacks its outcome's own words (an "unsaid" outcome, shown without it), what the minutes say
     of how the motion ended, past its passage, that goes against it, wherever the quote is: it failed (RESULT_NO), or
@@ -1663,7 +1683,8 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         # says another outcome where it lacks its own ("JLB: Hold Harmless agreement PASSED", continued).
         if outcome in SAYS and not in_its_words(outcome, text, quote) and not (
                 outcome == "continued" and (held_under_privilege(text, doc, places) or held_for_review(text, quote))):
-            other = says_otherwise(outcome, text, quote) or went_on(outcome, doc, places)
+            other = says_otherwise(outcome, text, quote) or went_on(outcome, doc, places) or (
+                approval_carried(outcome, quote, ended))
             if other:
                 problems.append({"kind": "outcome", "what": f"{outcome}, but the decision or the minutes say: {other[:120]}"})
             else:
