@@ -780,10 +780,11 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         problems += item_section_problems(record, doc, pages)
         problems += comment_problems(record, doc, meeting_date)
     # Text that writes about the document the model was given, not about the meeting (input_problems()).
+    # Not held against the summary's facts ("hard"): it's hidden by its kind (hides()), checked or not.
     problems += input_problems(record, kind)
     # A vote count the minutes don't give, a number or name far from its decision's quote, and a decision
     # whose result the minutes don't give near its quote, are noted.
-    hard = [p for p in problems if p["kind"] not in NOTED and p["field"] not in ("decision_titles", "short_headline")]
+    hard = [p for p in problems if p["kind"] not in (*NOTED, "input") and p["field"] not in ("decision_titles", "short_headline")]
     result = "ok" if not hard else ("failed" if source in ("pdf", "recording") else "weak")
     return {"version": VERSION, "source": source, "result": result, "problems": problems,
             **({"pages": on_page} if on_page is not None else {}),
@@ -2468,31 +2469,33 @@ def sentences(text: str) -> list[str]:
 
 # A summary's text that writes about what the model was given, not about the meeting: "No agenda for this meeting
 # appears in the document provided." (Boston's Retirement Board, 2026-12-22, whose agenda was the city's memo of
-# its 2026 meeting dates), "The document is a memo listing ...", "this PDF", "the attached file", "the details aren't
-# in the transcript.". A reader sees no document "provided" to anyone, so the sentence reads as a broken page. It
+# its 2026 meeting dates), "The document is a memo listing ...", "this PDF", "unclear from the text", "the vote
+# isn't in the document.". A reader sees no document "provided" to anyone, so the sentence reads as a broken page. It
 # happens wherever a town posts something else as a meeting's only file (a schedule, a cancellation notice, a cover
 # letter), so it's caught by its words, not by reading pages. Not words about a meeting's own papers: "documents
-# provided by the developer", "the text of the ordinance", "the document retention policy" (a noun after
-# "document"), "the transcript of the hearing".
-_INPUT = r"(?:document|pdf|transcript)"
+# provided by the developer", "the materials provided were incomplete", "the text of the ordinance", "The document
+# outlines 300 new units" (a reporter's way of naming a plan), "errors in the transcript" (a hearing's), "the PDF of the
+# budget is posted": a word that names a summary's input only where nothing else reads that way, since what's matched
+# isn't shown.
 ABOUT_INPUT = re.compile(
-    # "the document provided", "the text given", "this PDF attached": not "documents provided by the applicant".
-    r"(?i)\b(?:the|this|these)\s+(?:document|text|pdf|file|transcript|input|excerpt|material)s?\s+(?:you\s+)?"
-    r"(?:provided|given|supplied|attached|uploaded|shared|sent|submitted)\b"
-    r"(?!\s+(?:by|to|for|from|with|under|in|on|at|of|as|during|before|after)\b)"
-    # "the provided document", "the attached text", "the supplied file".
-    r"|\b(?:the|this|these)\s+(?:provided|uploaded|supplied|given)\s+(?:document|text|pdf|file|transcript|input|material)s?\b"
-    # "this PDF", "the PDF": a meeting's papers are its agenda, minutes, plans or memo, never named by their format.
-    r"|\b(?:this|the)\s+pdf\b"
-    # "The document is a memo ...", "The transcript doesn't say ...": the document itself as a sentence's subject.
-    rf"|(?:^|[.;:!?]\s+|,\s+(?:but|and|so)\s+)(?:the|this)\s+{_INPUT}\s+(?:is|isn't|does|doesn't|contains|lists|"
-    r"appears|seems|shows|only|gives|says|provides|includes|describes|consists|covers|mentions|presents|refers|"
-    r"outlines|lacks|has\s+no|does\s+not)\b"
-    # "... isn't in the document.", "... from this transcript,": the document as where something is or isn't.
-    rf"|\b(?:in|from|within)\s+(?:the|this)\s+{_INPUT}(?=\s*(?:[.,;:!?]|$))"
-    # "No agenda ... appears", "no agenda was provided": what the model was given, said of its input.
-    r"|\bno\s+agenda\b[^.;]{0,40}?\b(?:appears|is\s+(?:given|provided|included|shown|found|attached)|"
-    r"was\s+(?:given|provided|included|found|attached))\b")
+    # "the document provided.", "in the text given,", "the PDF provided here": what was given, at its clause's end, not
+    # "the documents provided by the applicant" or "the text provided and voted to adopt it".
+    r"(?i)\b(?:the|this)\s+(?:document|text|pdf|transcript|excerpt|input)s?\s+(?:you\s+)?(?:provided|given|supplied|"
+    r"uploaded|shared)(?=\s*(?:[.,;:!?)]|$|\s+(?:here|above|below|to\s+me)\b))"
+    # "the provided document", "based on the given text", "the provided agenda".
+    r"|\b(?:the|this)\s+(?:provided|uploaded|supplied|given)\s+(?:document|text|pdf|file|transcript|excerpt|input|agenda|"
+    r"minutes)\b"
+    # "this PDF".
+    r"|\bthis\s+pdf\b"
+    # "The document is a memo ...", "The transcript doesn't say ...", "The document appears to be a cover letter": the
+    # document itself as a sentence's subject, with what only a reader of it as a file would say of it.
+    r"|(?:^|[.;:!?]\s+|,\s+(?:but|and|so)\s+)(?:the|this)\s+(?:document|pdf|transcript)\s+(?:doesn't|does\s+not|isn't|"
+    r"is\s+not|appears|seems|lacks|has\s+no|only|ends|cuts\s+off)\b"
+    r"|(?:^|[.;:!?]\s+)(?:the|this)\s+(?:document|pdf)\s+is\s+(?:a|an|only)\b"
+    # "It is unclear from the text", "not clear from the document".
+    r"|\b(?:unclear|not\s+clear)\s+from\s+(?:the|this)\s+(?:document|text|pdf|transcript|excerpt)\b"
+    # "... isn't in the document.": the document as where something is or isn't, at its clause's end.
+    r"|\b(?:in|within)\s+(?:the|this)\s+(?:document|pdf)(?=\s*(?:[.,;:!?]|$))")
 
 
 def about_input(text: str) -> str | None:
@@ -2514,9 +2517,11 @@ def input_problems(record: dict, kind: str) -> list[dict]:
         if isinstance(value, list):
             problems += [{"field": field, "entry": i + 1, "kind": "input", "what": words}
                          for i, text in enumerate(value) if isinstance(text, str) and (words := about_input(text))]
+        elif not isinstance(value, str):
+            continue
         elif field == "summary":
             problems += [{"field": field, "kind": "input", "what": s} for s in sentences(value) if about_input(s)]
-        elif isinstance(value, str) and (words := about_input(value)):
+        elif words := about_input(value):
             problems.append({"field": field, "kind": "input", "what": words})
     return problems
 

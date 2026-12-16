@@ -2213,10 +2213,12 @@ def test_text_about_what_the_model_was_given_is_found_by_its_words():
         "No agenda for this meeting appears in the document provided.",
         "The document is a memo listing 2026 meeting dates and a standard agenda.",
         "This PDF lists the board's meeting dates.",
-        "The details of the vote aren't in the transcript.",
+        "The vote count isn't in the document.",
+        "It is unclear from the text who seconded the motion.",
+        "The document appears to be a cover letter.",
         "Based on the provided text, the board meets monthly.",
-        "No agenda was provided for this meeting.",
-        "The text given doesn't list any items.",
+        "Based on the provided agenda, the board meets monthly.",
+        "Items are listed in the text given.",
         "Dates are listed, but the transcript doesn't say who voted.",
     ]
     for text in about:
@@ -2231,6 +2233,16 @@ def test_text_about_what_the_model_was_given_is_found_by_its_words():
         "Public hearing on the Housing Production Plan; the plan is posted as a PDF on the city's website.",
         "No agenda items were taken up after the vote.",
         "Text amendments to the sign bylaw.",
+        "No agenda was provided to members 48 hours in advance, as the Open Meeting Law requires.",
+        "No agenda was included with the posting; the city posted its meeting schedule.",
+        "The document outlines 300 new units on Elm Street.",
+        "The commission reviewed the deed; the document shows a 20-foot easement.",
+        "Members said the materials provided were incomplete.",
+        "The selectboard reviewed the text provided and voted to adopt it.",
+        "The PDF of the budget is posted on the town website.",
+        "He asked that his letter be entered in the transcript.",
+        "Errors were found in the transcript.",
+        "The transcript is available on the town's website.",
     ]
     for text in meeting:
         assert factcheck.about_input(text) is None, text
@@ -2263,14 +2275,17 @@ def test_a_summary_about_its_input_isnt_shown_checked_or_not():
     assert factcheck.shown(fine, fine, "agenda") is fine
 
 
-def test_the_check_fails_a_summary_about_its_input():
+def test_the_check_records_a_summary_about_its_input():
     record = {"kind": "agenda", "headline": "No agenda for this meeting appears in the document provided.",
               "summary": "The document is a memo listing 2026 meeting dates and a standard agenda.", "items": []}
     fc = factcheck.check(record, "agenda", [SCHEDULE_MEMO])
-    assert fc["result"] == "failed"
+    # Recorded, and hidden by its kind, but not held against the summary's facts, which the memo has.
+    assert fc["result"] == "ok"
     assert {(p["field"], p["kind"]) for p in fc["problems"]} == {("headline", "input"), ("summary", "input")}
     # Found once, though shown() looks again.
     shown = factcheck.shown({**record, "fact_check": fc}, {**record, "fact_check": fc}, "agenda")
     assert shown["headline"] == shown["summary"] == ""
     assert factcheck.check({**record, "headline": "The city posted its 2026 meeting schedule here, not an agenda.",
-                            "summary": "Meetings are on Wednesdays at 9:00 a.m."}, "agenda", [SCHEDULE_MEMO])["result"] == "ok"
+                            "summary": "Meetings are on Wednesdays at 9:00 a.m."}, "agenda", [SCHEDULE_MEMO])["problems"] == []
+    # A summary field that isn't text is passed over, not a crash.
+    assert factcheck.input_problems({"headline": 5, "summary": 5, "items": [None, 5]}, "agenda") == []
