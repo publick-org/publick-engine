@@ -21,12 +21,14 @@ Its packages are in requirements-mcp.txt. docs/mcp.md says how to add it to a cl
 # No `from __future__ import annotations`: the tools' argument types carry descriptions made in build_server, for
 # its scope, and the SDK reads them from the annotations, which it can't resolve from strings naming local values.
 import argparse
+import re
 from typing import Annotated, Any
 
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import Icon, ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, Icon, ToolAnnotations
 from pydantic import Field
 
 from pipeline.archive_query import Archive
@@ -83,7 +85,178 @@ model's reading of a scan, either of which can misread words and figures; or, fo
 text: a machine transcript, which isn't the official record (the minutes are, once posted).
 
 archive_coverage says what Publick's archive holds for {coverage_where}, and what it can't hold and why: \
-a site that refuses Publick's reader, or no agendas or minutes posted online."""
+a site that refuses Publick's reader, or no agendas or minutes posted online.
+
+For a staff memo on a matter pending before a town's board (the research memo a council's staff write for its \
+members before a hearing), the staff_memo prompt gives the method in full. In short: find the matter, its \
+sponsors, bodies and next dates; the town's own history on it; {memo_other_towns}; and the legal angle as the \
+record gives it. Before writing that the record shows nothing, search {memo_silence_where} for it, go through \
+every result and open each that could answer it, and only if none does write "a search of Publick found \
+no …". Give the memo a short plain title, then a note that a model wrote it from the towns' public \
+records, that it can miss facts, and that the towns' own documents are the record; a lead of at most three \
+sentences that opens with where the matter stands; then background, what other towns did, the legal angle, \
+issues for the board as plain questions, next steps, and sources and limits, in at most 1,500 words. Cite \
+every claim with a link to the town's document, and write dates as a reader does (Dec. 8)."""
+
+
+# The staff_memo prompt: the research memo a council's staff write for its members before a hearing, run in the
+# reader's own client with these tools. The other placeholders are the scope's (staff_memo_text()): a server for
+# one town can't search the others.
+STAFF_MEMO = """\
+Write a staff memo on a matter pending before a board in {town}:
+
+{matter}
+
+A staff memo is the research memo a council's central staff write for councillors and board members before a \
+hearing: what is proposed and where it stands, what the town tried before, what neighbouring and comparable towns \
+did on the same question and how it went, and the legal angle, with every claim cited to the record.
+
+Use only the Publick meetings tools. Every fact must come from a document you found with them; don't rely on what \
+you remember. Read a document's text (get_document_text) before you state a figure, date, name or vote from it.
+
+How to research it:
+1. The matter itself. Find it in the town's record with upcoming_meetings, search_meetings, search_documents and \
+search_decisions for the town (list_towns gives the town's name as these tools use it). Note its sponsors, the \
+bodies it goes to, and its next dates. Read the matter's own key documents to the end, transcripts included: \
+get_document_text gives a long text in parts, so follow next_offset until there is none.
+2. The town's own history. Search the town's decisions and documents, with no date limit, for this and closely \
+related questions, and how they went.
+3. Other towns. {other_towns}
+4. The legal angle, as it appears in the record: state law cited, counsel's or the Attorney General's views, \
+procedural requirements.
+
+Before you write that the record shows nothing on a point (no outcome, no vote, no action by a town, no earlier \
+discussion, or that you couldn't find or confirm something), search for it: {silence_where}. Then read what came \
+back before you decide:
+- Go through every result in the list, not only the first few: its town, date, board, title and snippet.
+- Open with get_document_text each one that could answer the point: a later meeting of the same board, minutes of \
+the town the point is about, a snippet that mentions a vote, an approval or an adoption.
+- A decision that search_decisions lists is in the record. Open the document it was read from to confirm it; \
+don't write that you couldn't confirm it.
+- If there are too many likely results to open, say how many you didn't read (in Sources and limits), rather than \
+that nothing was found.
+Only if none of what you opened answers the point, write "a search of Publick found no …", never "the record \
+shows no …" or "no town has …". Minutes are often posted weeks after a meeting, so where a recent meeting's \
+minutes aren't posted yet, say that.
+
+Write a step's status as the record states it: introduced, referred, heard, continued, first vote, adopted, \
+failed, withdrawn, approved or disapproved on state review. A vote that is scheduled hasn't happened: write \
+"scheduled for <date>", and say whether the record shows it held.
+
+The memo, in this order:
+- A title of at most 10 words: the matter in plain words. No docket numbers, dates or process words; the hearing \
+date goes in the lead.
+- This note, as written:
+  > Written by an AI model from the towns' public records in Publick. It can miss facts or get them wrong. The \
+towns' own documents are the record: check them before relying on this memo.
+- A lead of at most three sentences, with no heading. Open with where the matter stands in plain words: whether a \
+vote is scheduled, and when one is expected. Then what the record shows{lead_other_towns}. At most one date in a \
+sentence. No recommendation.
+- These sections:
+  1. **Background:** what is proposed (sponsors, bodies) and the town's own history on this and related questions, \
+and how it went.
+  2. **What other towns did:** {other_towns_section}
+  3. **The legal angle.**
+  4. **Issues for the board:** the open questions and options, each as a plain question the board could ask, in its \
+own words, with no stock opening.
+  5. **Next steps:** each coming step with its date and the body that acts, as the record gives them; where the \
+record gives no date, say so.
+  6. **Sources and limits:** what you searched, how many likely results you didn't read, {sources_other_towns}and \
+minutes not yet posted.
+- Keep research notes ("not opened", "snippet only", document ids) out of sections 1 to 5: they go in Sources and \
+limits. Where a gap matters to a point, say it in one sentence at that point: "a search of Publick found no …".
+- Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
+the year of the matter's next date (Dec. 18, 2025).
+- Cite every factual claim inline as a link to the town's document, named by the town's name as people write it \
+(not the id the tools use), board, kind and date: [<Town> <Board> minutes, Dec. 8](link). The tools give each \
+document's record link; where a document has none, link Publick's saved copy and say so. Mark facts from a \
+machine transcript as such.
+- {length}"""
+
+# Step 3 and the search before a silence claim, by scope: a server for one town can't search the others.
+STAFF_MEMO_OTHER_TOWNS = (
+    "list_towns for the state gives the towns Publick covers there. Search the whole state for the matter: "
+    "search_decisions and search_documents with state and no town, with the matter's key words and the names it "
+    "goes by. Read what turns up. Start with the covered towns nearest the town, then any other town in the state "
+    "where it's relevant. For the towns that acted, look for what happened after: a final vote, a decision on "
+    "state review, an appeal, a project approved under it. Look also for why it went the way it did: what changed "
+    "along the way, what members objected to, what they asked for. Where a proposal changed size or scope along "
+    "the way, find the figure it started at and the one that came before the board. If a search of the whole "
+    "state is refused as too large, say so in the memo and name the towns you searched instead; never write that "
+    "a search of Publick found nothing in towns you didn't search.")
+STAFF_MEMO_OTHER_TOWNS_SECTION = (
+    "first a count of the towns you searched that took a step on it (a vote, a filing, a hearing, or a decision "
+    "to drop it). Then a short entry for each of up to about eight of them: the nearest and most comparable, and "
+    "at least one for each outcome. Each opens with the town's name in bold and gives, in the same order: what it "
+    "did, its status and date, what happened after, and why, with what that shows for this town. Where its "
+    "proposal changed size or scope, give the figure it started at and the one that came before the board. Name "
+    "any other towns that took a step in one sentence for each outcome (\"Also adopted: …\"). Include those that "
+    "failed, were withdrawn or were dropped. A town that only discussed it goes in Sources and limits.")
+STAFF_MEMO_LEAD = (
+    ", and what the outcomes in other towns show for this town, without naming the towns or advising")
+STAFF_MEMO_SOURCES = (
+    "towns that only discussed it or came up in search but that you didn't read, ")
+STAFF_MEMO_LENGTH = (
+    "At most 1,500 words, not counting the title and the note, in plain language a part-time councillor reads in "
+    "ten minutes: about 80 for the lead, 300 for Background, 500 for other towns, 200 for the legal angle, 150 "
+    "for issues, 100 for next steps and 150 for sources and limits. Count before you finish; if it runs over, "
+    "shorten the other towns' entries first, but keep every town that took a step, in an entry or in those "
+    "sentences.")
+STAFF_MEMO_OTHER_TOWNS_ONE = (
+    "This server answers about {town} alone, so it can't search other towns' records. Say so under What other "
+    "towns did, and that Publick's server for every town ({network}/mcp) can search them.")
+STAFF_MEMO_OTHER_TOWNS_SECTION_ONE = (
+    "say that this server can't search other towns' records, and that Publick's server for every town "
+    "({network}/mcp) can.")
+STAFF_MEMO_LENGTH_ONE = (
+    "At most 1,000 words, not counting the title and the note, in plain language a part-time councillor reads in "
+    "ten minutes: about 80 for the lead, 350 for Background, 50 for other towns, 200 for the legal angle, 150 for "
+    "issues, 100 for next steps and 70 for sources and limits.")
+STAFF_MEMO_SILENCE = ("search_documents across the whole state (state, no town) with the point's key words, and "
+                      "search_decisions for a vote")
+STAFF_MEMO_SILENCE_ONE = "search_documents for the town with the point's key words, and search_decisions for a vote"
+# The longest matter staff_memo takes: a matter is a line or a short paragraph from an agenda.
+MAX_MATTER_CHARS = 2000
+# The longest town it takes, and the two ways it's named: as its site names it (gloucester-ma), or by its name and
+# state (Gloucester, MA). Either gives the town's state.
+MAX_TOWN_CHARS = 64
+TOWN_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-(?P<state>[a-z]{2})")
+TOWN_NAME = re.compile(r"[^\W\d_][\w .'\u2019-]*,\s*(?P<state>[A-Za-z]{2})")
+
+
+def staff_memo_text(scope: Scope, network: str, town: str | None, matter: str) -> str:
+    """The staff_memo prompt's text for a town and a matter, for a server's scope: a server for one town writes
+    for its own town alone (town is left out), one for a state for a town in that state. ValueError for a town or
+    matter it doesn't take."""
+    matter = matter.strip()
+    if not matter:
+        raise ValueError("matter: the matter pending before the town's board, as its agenda names it")
+    if len(matter) > MAX_MATTER_CHARS:
+        raise ValueError(f"matter: up to {MAX_MATTER_CHARS} characters")
+    if scope.town:
+        # A town's own server writes for its own town; town, as the tools take it, may be given or left out.
+        if town is not None and town.strip() and town.strip().lower() != scope.town:
+            raise ValueError(f"town: this server answers about {scope.town} only; leave town out")
+        town = scope.town
+    else:
+        town = (town or "").strip()
+        named = TOWN_SLUG.fullmatch(town.lower()) or TOWN_NAME.fullmatch(town)
+        if len(town) > MAX_TOWN_CHARS or not named:
+            raise ValueError("town: as its site names it (gloucester-ma), or its name and state (Gloucester, MA)")
+        if scope.state and named["state"].lower() != scope.state:
+            raise ValueError(f"town: this server answers about {scope.state.upper()}'s towns only")
+    if scope.town:
+        other = STAFF_MEMO_OTHER_TOWNS_ONE.format(town=scope.town, network=network)
+        parts = dict(other_towns_section=STAFF_MEMO_OTHER_TOWNS_SECTION_ONE.format(network=network),
+                     lead_other_towns="", sources_other_towns="", length=STAFF_MEMO_LENGTH_ONE,
+                     silence_where=STAFF_MEMO_SILENCE_ONE)
+    else:
+        other = STAFF_MEMO_OTHER_TOWNS
+        parts = dict(other_towns_section=STAFF_MEMO_OTHER_TOWNS_SECTION, lead_other_towns=STAFF_MEMO_LEAD,
+                     sources_other_towns=STAFF_MEMO_SOURCES, length=STAFF_MEMO_LENGTH,
+                     silence_where=STAFF_MEMO_SILENCE)
+    # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
+    return STAFF_MEMO.format(town=town, matter=matter, other_towns=other, **parts)
 
 
 # The most states the instructions name; past it they give how many, and list_towns gives the towns.
@@ -146,7 +319,14 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                            else "in one town or across Publick's towns in a state, a state at a time",
                            documents_state="" if one_town else ", or for every Publick town in a state at once",
                            coverage_where="this town" if one_town
-                           else "every city and town in a state, including those these tools don't cover"),
+                           else "every city and town in a state, including those these tools don't cover",
+                           memo_other_towns=f"other towns can't be searched here ({network}/mcp can)" if one_town
+                           else ("what other towns did on the same question and what happened after, from "
+                                 "search_decisions and search_documents across the state's towns (state); "
+                                 "where a search of the whole state is refused as too large, say so and name the "
+                                 "towns searched instead"),
+                           memo_silence_where="the town's documents and decisions" if one_town
+                           else "the whole state's documents and decisions"),
                        website_url=network,
                        icons=[Icon(src=f"{network}/favicon.svg", mime_type="image/svg+xml", sizes=["any"]),
                               Icon(src=f"{network}/apple-touch-icon.png", mime_type="image/png",
@@ -365,6 +545,36 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             max_chars: Annotated[int, about("How many characters to give, 1000 to 100000; 30000 if left out.")] = 30000,
     ) -> dict[str, Any]:
         return await answer(archive.text, town, document, offset, max_chars)
+
+    MatterArg = Annotated[str, about(
+        "The matter pending before the board, as its agenda or order names it: its title, number and next "
+        "dates, such as an order amending the zoning ordinance to prohibit data centers.")]
+    memo = dict(name="staff_memo", title="Staff memo on a pending matter",
+                description="A research memo for a town's councillors and board members on a matter pending before "
+                            "their board: what is proposed and where it stands, the town's own history on it, "
+                            + ("" if one_town else "what neighbouring towns did and how it went, ")
+                            + "the legal angle, and options for the board, every claim cited to the record. It "
+                            "opens with a note that a model wrote it and the towns' documents are the record.")
+    def _memo(town: str | None, matter: str) -> str:
+        # An MCPError reaches the client with its reason, where the SDK would answer any other error with
+        # "Error rendering prompt" and log it with its traceback.
+        try:
+            return staff_memo_text(scope, network, town, matter)
+        except ValueError as why:
+            raise MCPError(INVALID_PARAMS, str(why)) from None
+
+    if one_town:
+        @server.prompt(**memo)
+        def staff_memo(matter: MatterArg, town: Annotated[str | None, about(town_help)] = None) -> str:
+            return _memo(town, matter)
+    else:
+        @server.prompt(**memo)
+        def staff_memo(town: Annotated[str, about(
+                           "The town whose board has the matter, as its site names it (gloucester-ma) or by its "
+                           "name and state (Gloucester, MA)" + (f", in {scope.state.upper()}" if scope.state else "")
+                           + ".")],
+                       matter: MatterArg) -> str:
+            return _memo(town, matter)
 
     return server
 

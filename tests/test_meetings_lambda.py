@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 
 import pytest
 
@@ -85,6 +86,35 @@ def test_a_tool_call_logs_its_name_but_never_its_arguments(handler, capsys):
     line = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert line["rpc"] == "tools/call" and line["tool"] == "search_decisions" and line["scope"] == "ma"
     assert "PFAS" not in json.dumps(line)
+
+
+def test_a_prompt_logs_its_name_but_never_its_arguments(handler, capsys):
+    out = answer(handler, body=rpc("prompts/list"))
+    assert [p["name"] for p in json.loads(out["body"])["result"]["prompts"]] == ["staff_memo"]
+    out = answer(handler, body=rpc("prompts/get", {"name": "staff_memo",
+                                                   "arguments": {"town": "gloucester-ma", "matter": "Data center ban"}}))
+    assert "Data center ban" in json.loads(out["body"])["result"]["messages"][0]["content"]["text"]
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["rpc"] == "prompts/get" and line["prompt"] == "staff_memo"
+    assert "Data center" not in json.dumps(line) and "gloucester" not in json.dumps(line)
+
+
+def test_a_failed_prompt_logs_neither_what_was_sent_nor_its_traceback(handler, capsys, caplog):
+    caplog.set_level(logging.DEBUG)
+    sent = [{"name": "staff_memo", "arguments": {"town": "gloucester-ma", "matter": "Data center ban", "x": "SECRETQ4"}},
+            {"name": "what did salem vote on SECRETQ4", "arguments": {}}]
+    lines = []
+    for params in sent:
+        out = answer(handler, body=rpc("prompts/get", params))
+        assert "error" in json.loads(out["body"])
+        printed = capsys.readouterr()
+        lines.append(json.loads(printed.out.splitlines()[-1]))
+        assert "SECRETQ4" not in printed.out + printed.err and "Traceback" not in printed.out + printed.err
+    assert "SECRETQ4" not in caplog.text and "Data center" not in caplog.text and "Traceback" not in caplog.text
+    # The innermost error's type: the argument the prompt doesn't take, the prompt it doesn't have.
+    assert "handler for 'prompts/get' raised ValidationError" in caplog.text
+    assert "handler for 'prompts/get' raised ValueError" in caplog.text
+    assert [line["prompt"] for line in lines] == ["staff_memo", "(other)"]
 
 
 def test_the_log_names_the_app_but_nothing_else_it_sent(handler, capsys):

@@ -23,10 +23,10 @@ CloudFront. Environment:
   NETWORK         the network's address (https://publick.org)
   ORIGIN_SECRET   the secret CloudFront's origin adds in x-publick-origin-secret
 
-Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool name and time, and the
+Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool or prompt name and time, and the
 name of the app that sent it: the product its User-Agent names on every request, and on an initialize the
-name it gives itself in clientInfo, each cut to the name alone (APP_NAME). The tool's arguments, and so
-the question, are never logged.
+name it gives itself in clientInfo, each cut to the name alone (APP_NAME). A tool's or prompt's arguments,
+and so the question, are never logged.
 """
 
 from __future__ import annotations
@@ -69,6 +69,26 @@ TRANSPORT = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 # The SDK's lines on each request's session starting and ending, a request at a time, are left out of the log.
 logging.getLogger("mcp").setLevel(logging.WARNING)
+
+
+class _PromptErrorsWithoutArguments(logging.Filter):
+    """The SDK's dispatcher logs a prompts/get that fails (an argument the prompt doesn't take, a prompt it doesn't
+    have) with its exception, whose text quotes what the client sent. It's logged with the type of the innermost
+    exception (the one that failed, under the SDK's own) alone."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args == ("prompts/get",) and record.exc_info:
+            # The SDK wraps the error in a ValueError of its own: the innermost cause's type says what failed.
+            error = record.exc_info[1]
+            while error is not None and error.__cause__ is not None:
+                error = error.__cause__
+            kind = type(error).__name__ if error is not None else "an error"
+            record.msg, record.args, record.exc_info, record.exc_text = "handler for 'prompts/get' raised %s", \
+                (kind,), None, None
+        return True
+
+
+logging.getLogger("mcp.shared.jsonrpc_dispatcher").addFilter(_PromptErrorsWithoutArguments())
 
 
 class NotServed(Exception):
@@ -281,8 +301,8 @@ def _agent(user_agent: str) -> str | None:
 
 
 def _rpc(body: bytes) -> dict:
-    """The JSON-RPC method; for a tool call, the tool's name, never its arguments; and for an initialize, the
-    name the client gives itself in clientInfo (not its version or anything else it sends)."""
+    """The JSON-RPC method; for a tool call or a prompt, its name, never its arguments; and for an initialize,
+    the name the client gives itself in clientInfo (not its version or anything else it sends)."""
     try:
         message = json.loads(body) if body else None
     except (ValueError, UnicodeDecodeError):
@@ -295,6 +315,9 @@ def _rpc(body: bytes) -> dict:
     params = message.get("params")
     if out.get("rpc") == "tools/call" and isinstance(params, dict) and isinstance(params.get("name"), str):
         out["tool"] = params["name"][:64]
+    if out.get("rpc") == "prompts/get" and isinstance(params, dict) and isinstance(params.get("name"), str):
+        # A prompt's name as a name: anything else a client sends there is left out.
+        out["prompt"] = params["name"] if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", params["name"]) else "(other)"
     if out.get("rpc") == "initialize" and isinstance(params, dict) and isinstance(params.get("clientInfo"), dict):
         client = _name(params["clientInfo"].get("name"))
         if client:
