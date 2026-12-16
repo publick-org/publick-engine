@@ -8,7 +8,8 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeResponse
 
-from pipeline import agendacenter, fetch_meetings, fetch_minutes, files, identity
+from pipeline import agendacenter, data_format, fetch_meetings, fetch_minutes, files, identity
+from pipeline.http import BrowserCheck, FetchError, RateLimited, Refused
 from pipeline.meeting_store import load_store
 
 BASE = "https://www.cityofmalden.org"
@@ -453,6 +454,204 @@ def test_minutes_posted_months_late_are_found(malden, tmp_path):
     fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=later)
     fetch_minutes.run_linked(malden, FakeAgendaCenter(), tmp_path, now=later)
     assert load_store(tmp_path)[late["id"]]["minutes"]
+
+
+def test_past_agendas_are_saved_only_where_the_town_asks(malden, tmp_path):
+    """By default a past meeting's agenda isn't saved (only upcoming ones, while they're upcoming); with
+    past_agendas, one with no minutes, saved or posted, is saved once, from PAST_LINK_DAYS ago on."""
+    malden["meetings"]["agenda_center"]["since"] = "2026-06-01"
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    store = load_store(tmp_path)
+    past = [m for m in store.values() if m["date"] < "2026-09-20"]
+    assert past and not any(m.get("agendas") for m in past)
+
+    malden["meetings"]["agenda_center"]["past_agendas"] = True
+    client = FakeAgendaCenter()
+    status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    assert not status["errors"]
+    store = load_store(tmp_path)
+    for m in store.values():
+        if m["date"] >= "2026-09-20":
+            continue
+        wanted = not m.get("minutes_url") and m["date"] >= "2026-06-22"  # NOW less PAST_LINK_DAYS
+        assert bool(m.get("agendas")) == wanted, m["id"]
+        assert bool(m.get("agenda_link_checked")) == wanted, m["id"]
+    saved = [m for m in store.values() if m["date"] < "2026-09-20" and m.get("agendas")]
+    assert saved, "the fixture has past meetings without minutes"
+    assert all(a["source_url"] == m["agenda_url"] for m in saved for a in m["agendas"])
+    # Once: the next run doesn't ask for them again.
+    again = FakeAgendaCenter()
+    fetch_meetings.run(malden, again, tmp_path, now=NOW)
+    assert not any(m["agenda_url"] in u for m in saved for u in again.urls)
+
+
+def test_past_agendas_reach_back_past_link_days(malden, tmp_path):
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+    later = NOW.replace(month=12, day=10)  # PAST_LINK_DAYS back: 2026-09-11
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=later)
+    saved = {m["date"] for m in load_store(tmp_path).values() if m["date"] < "2026-09-20" and m.get("agendas")}
+    assert saved == {"2026-09-15"}, "the Climate Action meetings of 9/09, 8/25 and 8/12 are older"
+
+
+def test_past_agendas_have_a_limit_of_their_own(malden, tmp_path):
+    # Upcoming pages using up max_event_pages don't stop them; their own limit leaves the rest for later.
+    malden["meetings"]["max_event_pages"] = 1
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True, max_past_agendas_per_run=2)
+    status = fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    saved = sorted(m["date"] for m in load_store(tmp_path).values() if m["date"] < "2026-09-20" and m.get("agendas"))
+    assert saved == ["2026-09-15", "2026-09-15"], "the newest first"
+    assert status["calendars"]["Agenda Center"]["past_waiting"] == 4
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    saved = [m for m in load_store(tmp_path).values() if m["date"] < "2026-09-20" and m.get("agendas")]
+    assert len(saved) == 4
+
+
+def test_a_past_agenda_that_isnt_a_pdf_is_tried_on_a_few_runs(malden, tmp_path):
+    # An error page in its place can be the site's for now: asked for on PAST_AGENDA_TRIES runs, then left.
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+
+    class Pages(FakeAgendaCenter):
+        def get(self, url):
+            if "/AgendaCenter/ViewFile/Agenda/" in url:
+                self.urls.append(url)
+                return FakeResponse(b"<html>Not here</html>")
+            return super().get(url)
+
+    past, asked, errors = None, [], []
+    for _ in range(fetch_meetings.PAST_AGENDA_TRIES + 1):
+        client = Pages()
+        errors.append(fetch_meetings.run(malden, client, tmp_path, now=NOW)["errors"])
+        past = past or [m["agenda_url"] for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+        asked.append(sum(1 for u in client.urls if any(url in u for url in past)))
+    assert asked == [6] * fetch_meetings.PAST_AGENDA_TRIES + [0]
+    assert sum(1 for e in errors[0] if "PDF" in e) >= 6 and not any(url in e for e in errors[-1] for url in past)
+
+
+class FailingAgendas(FakeAgendaCenter):
+    """Answers every agenda with the given HTTP status; the search as the Agenda Center does."""
+
+    def __init__(self, status):
+        super().__init__()
+        self.status = status
+
+    def get(self, url):
+        if "/AgendaCenter/ViewFile/Agenda/" in url:
+            self.urls.append(url)
+            raise FetchError(f"HTTP {self.status} for {url}", status=self.status)
+        return super().get(url)
+
+
+@pytest.mark.parametrize("status, runs", [(403, 1), (500, fetch_meetings.PAST_AGENDA_TRIES)])
+def test_a_past_agenda_that_fails_is_tried_on_a_few_runs(malden, tmp_path, status, runs):
+    # A refusal of the file once; another failure on PAST_AGENDA_TRIES runs: the queue isn't held for 90 days.
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+    past = None
+    asked = []
+    for _ in range(fetch_meetings.PAST_AGENDA_TRIES + 1):
+        client = FailingAgendas(status)
+        fetch_meetings.run(malden, client, tmp_path, now=NOW)
+        past = past or [m["agenda_url"] for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+        asked.append(sum(1 for u in client.urls if any(url in u for url in past)))
+    assert asked[:runs] == [6] * runs and not any(asked[runs:])
+
+
+@pytest.mark.parametrize("error", [BrowserCheck, RateLimited])
+def test_a_refusal_or_rate_limit_stops_the_runs_past_agendas_and_counts_no_try(malden, tmp_path, error):
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+
+    class Held(FakeAgendaCenter):
+        def get(self, url):
+            if "/AgendaCenter/ViewFile/Agenda/" in url:
+                self.urls.append(url)
+                raise error(f"held: {url}", status=403 if error is BrowserCheck else 429)
+            return super().get(url)
+
+    for _ in range(fetch_meetings.PAST_AGENDA_TRIES + 1):
+        client = Held()
+        status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+        past = [m for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+        assert sum(1 for u in client.urls if any(m["agenda_url"] in u for m in past)) == 1
+        assert status["calendars"]["Agenda Center"]["past_waiting"] == 5
+    assert not any(m.get("agenda_link_checked") or m.get("past_agenda_tries") for m in past)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_429_or_503_stops_the_runs_past_agendas_and_counts_a_try(malden, tmp_path, status):
+    # The client's retries didn't outlast it: no more this run; the meeting is tried again on the next.
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+    client = FailingAgendas(status)
+    status_ = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    past = [m for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+    assert sum(1 for u in client.urls if any(m["agenda_url"] in u for m in past)) == 1
+    assert status_["calendars"]["Agenda Center"]["past_waiting"] == 5
+    tried = [m for m in past if m.get("past_agenda_tries")]
+    assert len(tried) == 1 and not tried[0].get("agenda_link_checked")
+
+
+def test_a_cool_down_refusal_doesnt_mark_a_past_agenda_checked(malden, tmp_path):
+    malden["meetings"]["agenda_center"].update(since="2026-06-01", past_agendas=True)
+
+    class CoolingDown(FakeAgendaCenter):
+        def get(self, url):
+            if "/AgendaCenter/ViewFile/Agenda/" in url:
+                raise Refused(f"cooling down: {url}", 403)
+            return super().get(url)
+
+    fetch_meetings.run(malden, CoolingDown(), tmp_path, now=NOW)
+    past = [m for m in load_store(tmp_path).values() if m["date"] < "2026-09-20"]
+    assert past and not any(m.get("agenda_link_checked") for m in past)
+
+
+def test_no_past_agendas_are_asked_for_when_the_agenda_center_fails(malden, tmp_path):
+    # Recorded before past_agendas was set, then the Agenda Center is down: its past agendas wait.
+    malden["meetings"]["agenda_center"]["since"] = "2026-06-01"
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    malden["meetings"]["agenda_center"]["past_agendas"] = True
+
+    class Down(FakeAgendaCenter):
+        def get(self, url):
+            self.urls.append(url)
+            raise FetchError(f"HTTP 503 for {url}", status=503)
+
+    client = Down()
+    status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    assert status["failed_calendars"] == ["Agenda Center"]
+    assert not any("/ViewFile/" in u for u in client.urls)
+
+
+def test_a_meeting_another_listing_has_minutes_for_isnt_given_a_past_agenda(malden, tmp_path):
+    # The kept identities place a calendar listing with its minutes saved with the Agenda Center's 9/09 listing:
+    # the site shows that meeting with the minutes, so it isn't given a second document. The others are.
+    malden["meetings"]["agenda_center"]["since"] = "2026-06-01"
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    store, ledger = load_store(tmp_path), identity.load(tmp_path)
+    climate = next(m for m in store.values() if m["date"] == "2026-09-09")
+    other = {**climate, "id": "6201", "source": "calendar", "minutes": [{"id": "m", "sha256": "0" * 64}]}
+    other.pop("minutes_url", None)
+    store["6201"] = other
+    entry = next(e for e in ledger["meetings"].values() if climate["id"] in e["listings"])
+    entry["listings"].append("6201")
+    data_format.save("meetings", tmp_path / "meetings" / "meetings.json", store)
+    identity.save(tmp_path, ledger)
+
+    malden["meetings"]["agenda_center"]["past_agendas"] = True
+    client = FakeAgendaCenter()
+    fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    assert not any(climate["agenda_url"] in u for u in client.urls)
+    saved = {m["date"] for m in load_store(tmp_path).values() if m["date"] < "2026-09-20" and m.get("agendas")}
+    assert saved == {"2026-09-15", "2026-08-25", "2026-08-12"}
+
+
+def test_a_past_meeting_with_minutes_saved_isnt_given_its_agenda(malden, tmp_path):
+    malden["meetings"]["agenda_center"]["past_agendas"] = True
+    calendar = fetch_meetings.agenda_center_calendar(malden)
+    meeting = {"id": "agendacenter-1", "source": "agendacenter", "date": "2026-09-01", "body": "City Council"}
+    assert calendar.past_wants(meeting, {})
+    assert not calendar.past_wants({**meeting, "minutes": [{"id": "x"}]}, {})
+    assert not calendar.past_wants({**meeting, "minutes_url": f"{BASE}/AgendaCenter/ViewFile/Minutes/_x"}, {})
+    assert not calendar.past_wants({**meeting, "agendas": [{"id": "x"}]}, {})
+    assert fetch_meetings.agenda_center_calendar({**malden, "meetings": {
+        "agenda_center": {k: v for k, v in malden["meetings"]["agenda_center"].items() if k != "past_agendas"}}}).past_link is None
 
 
 def test_a_calendar_that_goes_empty_counts_as_failed(malden, tmp_path, monkeypatch):
