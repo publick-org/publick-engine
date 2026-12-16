@@ -54,8 +54,10 @@ pipeline/                   Python package
   document_gaps.py          Each daily run: the last 90 days' meetings missing documents (boards with no agenda or minutes,
                             agendas but no minutes, a calendar listing likely of a meeting listed under another name, a
                             board named once at another board's meeting time (the meetings run's status), and
-                            readers' meetings or documents waiting, by unit, those older than the window apart) -> the
-                            run record (run.json), which network.py documents adds up
+                            readers' meetings or documents waiting, by unit, those older than the window apart), and
+                            meetings listed as scheduled that may be cancelled (an agenda whose summary says so, a
+                            calendar note with a status word no stamp reads) -> the run record (run.json), which
+                            network.py documents adds up
   launch_check.py           Whether the last 60 days' meetings have their agendas: fails below the town's [meetings]
                             min_agenda_share (default 0.7), or when the governing body has none, naming the boards with
                             none. Run by the add-a-town helper and before a town's merge; each fetching run records it in

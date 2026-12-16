@@ -2539,6 +2539,39 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
             ]) + " |")
         if len(listed) > COVERAGE_TOWNS:
             lines.append(f"\nAnd {len(listed) - COVERAGE_TOWNS} more towns.")
+    # A meeting the site may show as scheduled that its town has cancelled, from the window's start on, upcoming
+    # ones too: apart from the documents' gaps. The towns with an agenda that says so first, then those with a
+    # calendar's note only; a few of each town's.
+    status = sorted(((n, g) for n, g in counted
+                     if g["counts"].get("cancel_notices") or g["counts"].get("status_notes")),
+                    key=lambda ng: (-ng[1]["counts"].get("cancel_notices", 0), -ng[1]["counts"].get("status_notes", 0),
+                                    ng[0]))
+    if status:
+        def total(key: str) -> tuple[int, int]:
+            return (sum(g["counts"].get(key, 0) for _, g in counted), sum(1 for _, g in counted if g["counts"].get(key)))
+
+        notices, notes = total("cancel_notices"), total("status_notes")
+        lines += ["", f"Meetings listed as scheduled, from {since} on, that may be cancelled: **{notices[0]}** whose "
+                  f"agenda's summary says so, in {notices[1]} towns, and **{notes[0]}** calendar notes with a status "
+                  f"word no stamp reads, in {notes[1]} towns. Each is a lead to look at: a notice or a stamp no rule "
+                  "reads as the meeting's status.", "",
+                  "| Town | Agenda's summary says cancelled | Calendar's note with a status word |", "|---|---|---|"]
+
+        def few(g: dict, key: str, show) -> str:
+            items, more = g.get(key, []), g["counts"].get(key, 0)
+            return "; ".join(show(x) for x in items[:3]) + (f"; and {more - 3} more" if more > 3 else "")
+
+        def notice(c: dict) -> str:
+            return f"{c['date']} {c['board']}".replace("|", "/")
+
+        def note(c: dict) -> str:
+            alike = f" (and {c['more']} more like it)" if c.get("more") else ""
+            return f"{c['date']} {c['board']}: {c['note'][:60]}{alike}".replace("|", "/")
+
+        for name, g in status[:COVERAGE_TOWNS]:
+            lines.append(f"| {name} | {few(g, 'cancel_notices', notice)} | {few(g, 'status_notes', note)} |")
+        if len(status) > COVERAGE_TOWNS:
+            lines.append(f"\nAnd {len(status) - COVERAGE_TOWNS} more towns.")
     older = [(n, waits(g["backlog"])) for n, g in counted if g.get("backlog")]
     if older:
         named = "; ".join(f"{n}, " + ", ".join(f"{c} {u} ({r})" for c, u, r in w) for n, w in older[:COVERAGE_TOWNS])
