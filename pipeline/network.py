@@ -325,6 +325,8 @@ def with_published(record: dict, published: dict | None) -> dict:
     # The fetching run's seconds stay its own; the publishing run's are its own record's.
     record["published_seconds"] = published.get("seconds")
     record["published_engine"] = published.get("engine")
+    if published.get("checked"):
+        record["checked"] = published["checked"]
     # The publish that first put the town up.
     if published.get("launched_at") and not record.get("launched_at"):
         record["launched_at"] = published["launched_at"]
@@ -1063,11 +1065,25 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["agenda_times"] = built.get("agenda_times")
         build_report.unlink()
     if steps[-1]["ok"]:
-        # The browser checks take most of a town's time, so they run on every core the memory allows (pytest-xdist).
-        steps.append(step("Check site", [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n", check_workers(env),
-                                         str(ENGINE_DIR / "site_checks")],
-                          {**keyed(env), "PUBLICK_SITE_DIR": str(site),
-                           **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))
+        # The build these checks passed on last (its files' digest, the engine, and whether every page was checked),
+        # kept in the run record: the same files checked by the same engine pass the same checks, so they aren't run
+        # again (checked_before()).
+        this = {"digest": site_digest(site), "engine": result["engine"], "pages": "sample" if sample_checks else "all"}
+        last = checked_before(folder_record(town_dir / "data"), this)
+        if last:
+            steps.append({"name": "Check site", "ok": True, "error": None, "seconds": 0.0,
+                          "skipped": f"the same build passed them on {last['at']}"})
+            result["checked"] = last
+            print(f"{name}: Check site skipped: the same build, on the same engine, passed them on {last['at']}.")
+        else:
+            # The browser checks take most of a town's time, so they run on every core the memory allows
+            # (pytest-xdist).
+            steps.append(step("Check site", [python, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-n",
+                                             check_workers(env), str(ENGINE_DIR / "site_checks")],
+                              {**keyed(env), "PUBLICK_SITE_DIR": str(site),
+                               **({"PUBLICK_CHECK_PAGES": "sample"} if sample_checks else {})}, town_dir, BUILD_TIMEOUT))
+            if steps[-1]["ok"]:
+                result["checked"] = {**this, "at": now()}
     checked = any(s["name"] == "Check site" and s["ok"] for s in steps)
     # A town not yet launched is published only once its data passes the launch check (launch_held()); until then it
     # has no site. A network's own lists of towns can leave it out by launched().
@@ -1077,17 +1093,38 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["held_back"] = f"not launched: {held}"
         print(f"::notice::{name}: not published: {result['held_back']}.")
     if deploy and checked and not held:
+        publish_result = town_dir / ".publish-result.json"
+        publish_result.unlink(missing_ok=True)
         steps.append(step("Publish site", [python, "-m", "pipeline.deploy", "publish", "--town", town,
-                                           "--site", str(site)], keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
+                                           "--site", str(site), "--result", str(publish_result)],
+                          keyed(env, PUBLISH_KEYS), town_dir, BUILD_TIMEOUT))
+        try:
+            published_as = json.loads(publish_result.read_text(encoding="utf-8")) if steps[-1]["ok"] else None
+        except (OSError, ValueError):
+            # An engine's deploy that writes no result: published as before, then checked.
+            published_as = None
+        publish_result.unlink(missing_ok=True)
+        unchanged = bool(published_as and published_as.get("unchanged"))
+        if unchanged:
+            # The live build has these files already (pipeline/deploy.py publish()): nothing was written.
+            result["unchanged"] = True
+            print(f"{name}: the live build {published_as.get('build')} has the same files; nothing was published.")
         if steps[-1]["ok"]:
             # The same build in the second bucket, if there is one, before visitors' check, so the two differ as
-            # briefly as can be.
+            # briefly as can be. Even when the first bucket had it already: the second may not (it failed, or is new),
+            # and its own publish writes nothing when it has.
             mirror = mirror_steps(env, town, site, town_dir, python)
             if mirror is not None:
                 result["mirror"] = mirror
-            # What visitors get, through the Worker, is the build just published.
-            steps.append(step("Check live site", [python, "-m", "pipeline.deploy", "check", "--town", town,
-                                                  "--site", str(site)], keyed(env), town_dir, BUILD_TIMEOUT))
+            # What visitors get, through the Worker, is the build just published. A build already live that visitors'
+            # check last passed on isn't checked again; one that failed it, or was never checked, is.
+            last_live = next((s for s in reversed(before.get("steps") or []) if s.get("name") == "Check live site"), None)
+            if unchanged and last_live and last_live.get("ok"):
+                steps.append({"name": "Check live site", "ok": True, "error": None, "seconds": 0.0,
+                              "skipped": "the build is the one already live, and its last check passed"})
+            else:
+                steps.append(step("Check live site", [python, "-m", "pipeline.deploy", "check", "--town", town,
+                                                      "--site", str(site)], keyed(env), town_dir, BUILD_TIMEOUT))
         result["deployed"] = all(s["ok"] for s in steps if s["name"] in ("Publish site", "Check live site"))
     result["ok"] = all(s["ok"] for s in steps)
     result["finished_at"] = now()
@@ -1144,6 +1181,29 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
 PUBLISH_STEPS = ("Build site", "Check site", "Publish site", "Check live site")
 
 
+def checked_before(record: dict, this: dict) -> dict | None:
+    """The record's last passed checks (its "checked") if they were of this build: the same files' digest, on the
+    same engine, and of every page if every page is to be checked now (a sample passed doesn't stand for them all).
+    None otherwise, or for a build whose digest couldn't be taken."""
+    last = record.get("checked") if isinstance(record.get("checked"), dict) else None
+    if not last or not this.get("digest") or not this.get("engine"):
+        return None
+    if last.get("digest") != this["digest"] or last.get("engine") != this["engine"]:
+        return None
+    if this["pages"] == "all" and last.get("pages") != "all":
+        return None
+    return last
+
+
+def site_digest(site: Path) -> str | None:
+    """The built site's digest, as pipeline/deploy.py publish() names its build; None if it can't be read."""
+    from pipeline import deploy
+    try:
+        return deploy.site_digest(site)
+    except OSError:
+        return None
+
+
 def republished(data: Path, result: dict, collect: bool = False) -> None:
     """Record a run that published the town without fetching: its build, checks, and publish, and the fetching run's
     record it followed. A push or a rebuild records them in published.json, which readers see in that record's
@@ -1156,6 +1216,8 @@ def republished(data: Path, result: dict, collect: bool = False) -> None:
                  "steps": [s for s in result["steps"] if s["name"] in PUBLISH_STEPS]}
     if "corrections" in result:
         published["corrections"] = result["corrections"]
+    if "checked" in result:
+        published["checked"] = result["checked"]
     if collect:
         data_format.save("run", data / RUN_RECORD, with_published(record, published))
     else:

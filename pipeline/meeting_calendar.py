@@ -76,6 +76,29 @@ def place(m: dict) -> str:
     return ", ".join(parts) or (m.get("location") or "")
 
 
+def stamp_of(when: str, zone: ZoneInfo) -> str | None:
+    """A time the data gives (ISO 8601, or a date alone, at midnight in the town's zone) as an iCalendar UTC
+    date-time; None if it isn't one."""
+    try:
+        at = datetime.fromisoformat(when)
+    except (TypeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=zone)
+    return at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def last_change(m: dict, zone: ZoneInfo) -> str | None:
+    """When what the meeting's event says last changed, as its DTSTAMP: the latest of when its listing was first
+    seen, each change to the listing since (its history), and each agenda saved (which can give another start
+    time). The same in every build until the meeting changes, so a build with nothing new writes the same file, and a
+    later change has a later one. Still RFC 5545's form, a UTC date-time."""
+    stamps = [m.get("first_seen"), *(h.get("at") for h in m.get("history") or []),
+              *(d.get("fetched_at") for d in m.get("agendas") or [])]
+    found = [s for s in (stamp_of(x, zone) for x in stamps if x) if s]
+    return max(found) if found else None
+
+
 def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stamp: str, format_time=None) -> list[str]:
     """One meeting's VEVENT, as its content lines (not yet folded). format_time: a "HH:MM" time as the site's language
     writes it ("6:00 PM"), for the agenda's own start time where it isn't the listing's (m["agenda_start_time"])."""
@@ -88,7 +111,7 @@ def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stam
         # The board's name, then why the meeting is off, as the site's own lists say it.
         why = pgettext("meeting", "Cancelled") if status == "cancelled" else pgettext("meeting", "Postponed")
         title = f"{title} ({why})"
-    lines = ["BEGIN:VEVENT", f"UID:{slug}.{lang}@{domain}", f"DTSTAMP:{stamp}"]
+    lines = ["BEGIN:VEVENT", f"UID:{slug}.{lang}@{domain}", f"DTSTAMP:{last_change(m, zone) or stamp}"]
     if m.get("start_time"):
         lines.append(f"DTSTART:{utc(m['date'], m['start_time'], zone)}")
         if m.get("end_time") and m["end_time"] > m["start_time"]:
@@ -117,7 +140,9 @@ def write(path: Path, meetings: list[dict], config: dict, base_url: str, built_a
     site = config["site"]
     zone = ZoneInfo(site["timezone"])
     since = (built_at.date() - timedelta(days=DAYS_BACK)).isoformat()
-    stamp = built_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # An event's DTSTAMP is its meeting's last change (last_change()); one with no time in its data has the day's
+    # start, so it too is the same in every build that day.
+    stamp = datetime.combine(built_at.date(), time(0), zone).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     # Wording to translate stays out of f-strings: only Python 3.12 and later find it there.
     name = site["name"] + ": " + _("Meetings")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", f"PRODID:-//Publick//{site['domain']}//{(prefix.strip('/') or 'en').upper()}",

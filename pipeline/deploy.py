@@ -298,6 +298,14 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
     # manifest is written, and uploading it again makes it new. A live build whose blobs are under the
     # other prefix (the site's layout changed) has none here.
     live = get_json(client, bucket, site_key(domain, "current.json"))
+    digest = files_digest(entries)
+    # The saved PDFs' pages' list the manifest would name: written only for a build that has one (document_pages()).
+    pages_named = [f"files/{documents[0]}/{documents[1]}.json"] if documents and (site_dir / DOCUMENT_PAGES).exists() else []
+    if unchanged(live, digest, prefix, redirects, pages_named):
+        # The same files as the live build (a build with nothing new is the same byte for byte): nothing is written,
+        # so no new build, no current.json, and the site's cached pages stay as they are.
+        return {"domain": domain, "build": live["build"], "files": len(entries), "uploaded": 0,
+                "previous": live["build"], "document_pages": len(live.get("document_pages") or []), "unchanged": True}
     known = {e["blob"] for e in live["files"].values()} if live and live.get("blobs", "blobs/") == prefix else set()
     paths = {}
     for rel, entry in entries.items():
@@ -330,7 +338,6 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
     pages = document_pages(site_dir, domain, *documents) if documents else None
     pages_key = f"files/{documents[0]}/{documents[1]}.json" if pages is not None else None
 
-    digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()[:10]
     build = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{digest}"
     manifest = {"format": FORMAT, "domain": domain, "town": town, "build": build,
                 "created_at": now.isoformat(timespec="seconds"), "files": entries,
@@ -341,7 +348,28 @@ def publish(client, bucket: str, site_dir: Path, domain: str, town: str = "",
     if pages_key:
         put_json(client, bucket, pages_key, {"format": DOCUMENT_PAGES_FORMAT, "domain": domain, "build": build, "pages": pages})
     return {"domain": domain, "build": build, "files": len(entries), "uploaded": uploaded,
-            "previous": (live or {}).get("build"), "document_pages": len(pages or {})}
+            "previous": (live or {}).get("build"), "document_pages": len(pages or {}), "unchanged": False}
+
+
+def files_digest(entries: dict) -> str:
+    """A build's files' digest, the end of its name (build_digest()): the same for the same files."""
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()[:10]
+
+
+def site_digest(site_dir: Path) -> str:
+    """The digest publish() would give the built site at site_dir."""
+    return files_digest({rel: {"blob": sha256(path), "type": content_type(rel), "size": path.stat().st_size}
+                         for rel, path in site_files(site_dir).items()})
+
+
+def unchanged(live: dict | None, digest: str, prefix: str, redirects: dict, pages_named: list[str]) -> bool:
+    """Whether the live build is the one about to be published: the same files (its digest), under the same blobs
+    prefix, with the same redirects and naming the same list of saved PDFs' pages (made from the build's meetings,
+    whose data/meetings.json is among its files)."""
+    if not live or not live.get("build"):
+        return False
+    return (live.get("format") == FORMAT and build_digest(live["build"]) == digest and live.get("blobs", "blobs/") == prefix
+            and (live.get("redirects") or {}) == redirects and (live.get("document_pages") or []) == pages_named)
 
 
 # How long check waits for the Worker to serve a new build (it reuses a manifest for 60 seconds).
@@ -677,6 +705,8 @@ def main() -> int:
                                        "site alone only when it's named)")
     parser.add_argument("--domain", help="the site's address (default: the town's [site] domain)")
     parser.add_argument("--site", type=Path, default=TOWN_DIR / "_site", help="the built site (publish)")
+    parser.add_argument("--result", type=Path, help="a file to write publish's result to, as JSON (its "
+                        "\"unchanged\": the live build had the same files, and nothing was written)")
     parser.add_argument("--build", help="the build to make live (rollback; default: the one before)")
     parser.add_argument("--keep", type=int, default=10, help="builds kept per site (prune)")
     parser.add_argument("--slack", type=int, default=0,
@@ -770,6 +800,8 @@ def main() -> int:
         if args.command == "publish":
             result = publish(client, bucket, args.site, domain, town=args.town or "",
                              documents=document_store(config, domain) if config else None, layout=layout)
+            if args.result:
+                args.result.write_text(json.dumps(result) + "\n", encoding="utf-8")
         else:
             result = rollback(client, bucket, domain, args.build)
     print(json.dumps(result, indent=2))

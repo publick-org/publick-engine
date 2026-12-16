@@ -3171,6 +3171,8 @@ def write_feed(path: Path, meetings: list[dict], config: dict, base_url: str, bu
                           summary + " " + credit if summary else _("Minutes posted.")))
     items.sort(key=lambda i: i[0], reverse=True)
     site = config["site"]
+    # The feed's date is its newest item's, not the build's: a build with nothing new writes the same feed.
+    last = format_datetime(datetime.fromisoformat(items[0][0])) if items else None
     entries = "".join(
         f"<item><title>{xml_escape(title)}</title><link>{base_url}{prefix}{m['url']}</link>"
         f"<guid isPermaLink=\"false\">{base_url}{prefix}{m['url']}#{kind}-{xml_escape(posted)}</guid>"
@@ -3185,7 +3187,7 @@ def write_feed(path: Path, meetings: list[dict], config: dict, base_url: str, bu
         '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n'
         f"<title>{xml_escape(site['name'])}: {xml_escape(feed_title)}</title><link>{base_url}{prefix}/</link>"
         f"<description>{xml_escape(feed_description)}</description><language>{prefix.strip('/') or 'en'}</language>"
-        f"<lastBuildDate>{format_datetime(built_at)}</lastBuildDate>\n{entries}</channel></rss>\n",
+        + (f"<lastBuildDate>{last}</lastBuildDate>" if last else "") + f"\n{entries}</channel></rss>\n",
         encoding="utf-8",
     )
 
@@ -3209,6 +3211,9 @@ def write_digest_feed(path: Path, issues: list[dict], config: dict, base_url: st
         f"<description>{xml_escape(i['email'])}</description></item>\n"
         for i, title in ((i, title(i)) for i in issues[:digest.FEED_ISSUES])
     )
+    # Its newest issue's date, not the build's: a build with nothing new writes the same feed.
+    shown = issues[:digest.FEED_ISSUES]
+    last = format_datetime(max(i["send_at"] for i in shown)) if shown else None
     feed_title = _("Weekly digest")
     feed_description = _("Each week, {town}'s public meetings coming up, and what was decided at the meetings whose minutes were posted the week before.").format(town=config["town"]["name"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3216,7 +3221,7 @@ def write_digest_feed(path: Path, issues: list[dict], config: dict, base_url: st
         '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n'
         f"<title>{xml_escape(site['name'])}: {xml_escape(feed_title)}</title><link>{base_url}/digest/</link>"
         f"<description>{xml_escape(feed_description)}</description>"
-        f"<lastBuildDate>{format_datetime(built_at)}</lastBuildDate>\n{entries}</channel></rss>\n",
+        + (f"<lastBuildDate>{last}</lastBuildDate>" if last else "") + f"\n{entries}</channel></rss>\n",
         encoding="utf-8",
     )
 
@@ -3366,6 +3371,26 @@ def document_pages(rows: list[dict], base_url: str) -> dict[str, str]:
     return pages
 
 
+def data_time(meetings: list[dict], zone: ZoneInfo) -> datetime | None:
+    """When the newest thing the meetings hold was seen: a listing first seen or changed, a document saved, a
+    summary written or translated, a correction checked; in the town's time zone. None if none gives a time."""
+    stamps = []
+    for m in meetings:
+        stamps += [m.get("first_seen"), *(h.get("at") for h in m.get("history") or []),
+                   *(d.get("fetched_at") for d in (m.get("agendas") or []) + (m.get("minutes") or [])),
+                   (m.get("transcript_doc") or {}).get("fetched_at"), (m.get("correction") or {}).get("checked"),
+                   *((s or {}).get(at) for s in (m.get("preview"), m.get("minutes_summary"), m.get("recording_summary"))
+                     for at in ("generated_at", "translated_at"))]
+    found = []
+    for s in stamps:
+        try:
+            at = datetime.fromisoformat(s)
+        except (TypeError, ValueError):
+            continue
+        found.append((at if at.tzinfo else at.replace(tzinfo=zone)).astimezone(zone))
+    return max(found) if found else None
+
+
 def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at: datetime, document_url) -> dict:
     """Every meeting the site lists, with its documents, summaries, and decisions joined to it,
     for /data/meetings.json: what the English pages show, in a fixed format (EXPORT_VERSION).
@@ -3400,7 +3425,11 @@ def meetings_export(meetings: list[dict], config: dict, base_url: str, built_at:
     return {
         "format": EXPORT_FORMAT, "version": EXPORT_VERSION, "documentation": f"{base_url}/data/",
         "town": {"name": town["name"], "state": town["state"], "state_abbr": town.get("state_abbr"), "site": base_url + "/"},
-        "built_at": built_at.isoformat(timespec="seconds"),
+        # The newest data's time, not the clock's, so a build with nothing new writes the same file; in the town's
+        # time zone, whose offset the meetings MCP server takes for the town's (meetings_query.today()).
+        "built_at": (data_time(meetings, ZoneInfo(config["site"]["timezone"]))
+                     or datetime.combine(built_at.date(), datetime.min.time(), ZoneInfo(config["site"]["timezone"])))
+        .isoformat(timespec="seconds"),
         "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/", "terms": f"{base_url}/about/#reuse"},
         "meetings": rows,
     }
@@ -3545,12 +3574,13 @@ def write_llms_txt(out_dir: Path, config: dict, langs: list[str]) -> None:
 AGENDA_TIMES_LISTED = 10
 
 
-def agenda_time_report(export: dict) -> dict:
+def agenda_time_report(export: dict, today: str | None = None) -> dict:
     """For the town's run record (run.json, "agenda_times"): of the upcoming meetings in the open data export
     (meetings_export()) that are scheduled and listed, with a listed start time and an agenda whose text was read (one
     with a summary, whose record keeps it), how many have an agenda that gives another time (agenda_start()), and the
-    first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows."""
-    today = (export.get("built_at") or "")[:10]
+    first AGENDA_TIMES_LISTED of them, so a town whose listing is routinely wrong shows. today: the build's date,
+    YYYY-MM-DD; without it, the export's built_at's (the newest data's, which can be days before the build)."""
+    today = today or (export.get("built_at") or "")[:10]
     upcoming = [m for m in export.get("meetings", []) if m["date"] >= today and m.get("start_time")
                 and m.get("status") == "scheduled" and m.get("listed") is not False
                 and (m.get("agenda") or {}).get("summary")]
@@ -3590,7 +3620,8 @@ def main() -> None:
         # For the run record: the upcoming meetings whose agenda gives another start time than their listing.
         export = args.out / "data" / "meetings.json"
         if export.exists():
-            report["agenda_times"] = agenda_time_report(json.loads(export.read_text(encoding="utf-8")))
+            town_today = datetime.now(ZoneInfo(load_config(args.town)["site"]["timezone"])).date().isoformat()
+            report["agenda_times"] = agenda_time_report(json.loads(export.read_text(encoding="utf-8")), town_today)
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for lang, texts in missing.items():
         if texts.get("drafted"):

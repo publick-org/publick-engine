@@ -2629,3 +2629,93 @@ def test_the_plan_command_takes_since_and_prints_the_build_inputs(tmp_path, monk
     monkeypatch.setattr(sys, "argv", ["network", "build-inputs"])
     assert network.main() == 0
     assert capsys.readouterr().out.split() == network.build_inputs()
+
+
+def test_a_build_the_live_site_has_skips_visitors_check_once_it_passed(tmp_path, steps, monkeypatch):
+    calls, failing = steps
+    monkeypatch.setenv("SITES_MIRROR_BUCKET", "second")
+    fake = network.step
+
+    def publish_unchanged(name, cmd, env, cwd, timeout):
+        if name == "Publish site":
+            Path(cmd[cmd.index("--result") + 1]).write_text(json.dumps({"build": "x-abc", "unchanged": True}))
+        return fake(name, cmd, env, cwd, timeout)
+
+    monkeypatch.setattr(network, "step", publish_unchanged)
+    root = make_root(tmp_path)
+    town = root / "towns" / "gloucester-ma"
+    (town / "data").mkdir()
+    run = lambda: network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None)  # noqa: E731
+    # No check of it recorded yet: checked. The second bucket is published to all the same (its own publish writes
+    # nothing if it has the build).
+    result = run()
+    names = [c["name"] for c in calls]
+    assert names[-3:] == ["Publish site to the mirror", "Prune site on the mirror", "Check live site"]
+    assert result["ok"] and result["deployed"] and result["unchanged"]
+    assert not (town / ".publish-result.json").exists()
+    # Its check passed: the same build again isn't checked, and the record keeps a passed check.
+    calls.clear()
+    result = run()
+    assert "Check live site" not in [c["name"] for c in calls] and "Publish site to the mirror" in [c["name"] for c in calls]
+    live = [s for s in result["steps"] if s["name"] == "Check live site"]
+    assert live[0]["ok"] and live[0]["skipped"] and result["deployed"]
+    # A check that failed is run again on the next run, unchanged or not.
+    calls.clear()
+    monkeypatch.setattr(network, "step", fake)
+    failing.add("Check live site")
+    run()
+    failing.clear()
+    monkeypatch.setattr(network, "step", publish_unchanged)
+    calls.clear()
+    run()
+    assert "Check live site" in [c["name"] for c in calls]
+    # A publish that wrote a new build: checked, as before.
+    calls.clear()
+    monkeypatch.setattr(network, "step", fake)
+    result = network.run_town(make_root(tmp_path / "new"), "gloucester-ma", fetch=False, deploy=True, reports=None)
+    assert [c["name"] for c in calls][-1] == "Check live site" and "unchanged" not in result
+
+
+def test_the_checks_are_skipped_for_a_build_they_passed_on_the_same_engine(tmp_path, steps):
+    calls, failing = steps
+    root = make_root(tmp_path)
+    town = root / "towns" / "gloucester-ma"
+    (town / "data").mkdir()
+    (town / "_site").mkdir()
+    (town / "_site" / "index.html").write_text("<h1>Gloucester</h1>")
+    (root / "engine-version").write_text("v1.0.0\n")
+
+    def checks_run():
+        calls.clear()
+        result = network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None, sample_checks=True)
+        assert result["ok"]
+        return "Check site" in [c["name"] for c in calls]
+
+    assert checks_run()
+    record = json.loads((town / "data" / network.RUN_RECORD).read_text())
+    assert record["checked"]["digest"] == network.site_digest(town / "_site") and record["checked"]["engine"] == "v1.0.0"
+    # The same build on the same engine: not checked again, and what was checked is kept.
+    assert not checks_run()
+    assert json.loads((town / "data" / network.RUN_RECORD).read_text())["checked"] == record["checked"]
+    # Another engine, or another build: checked.
+    (root / "engine-version").write_text("v1.0.1\n")
+    assert checks_run()
+    (town / "_site" / "index.html").write_text("<h1>Gloucester, again</h1>")
+    assert checks_run()
+    # Checks that failed aren't a build checked.
+    (town / "_site" / "index.html").write_text("<h1>Gloucester, a third time</h1>")
+    failing.add("Check site")
+    calls.clear()
+    network.run_town(root, "gloucester-ma", fetch=True, deploy=True, reports=None, sample_checks=True)
+    failing.clear()
+    assert checks_run()
+
+
+def test_a_sample_checked_doesn_t_stand_for_every_page():
+    last = {"digest": "abc", "engine": "v1", "pages": "sample", "at": "2026-12-15T10:00:00+00:00"}
+    assert network.checked_before({"checked": last}, {"digest": "abc", "engine": "v1", "pages": "sample"}) == last
+    assert network.checked_before({"checked": last}, {"digest": "abc", "engine": "v1", "pages": "all"}) is None
+    every = {**last, "pages": "all"}
+    assert network.checked_before({"checked": every}, {"digest": "abc", "engine": "v1", "pages": "sample"}) == every
+    assert network.checked_before({}, {"digest": "abc", "engine": "v1", "pages": "sample"}) is None
+    assert network.checked_before({"checked": last}, {"digest": "abc", "engine": None, "pages": "sample"}) is None
