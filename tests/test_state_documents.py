@@ -94,6 +94,32 @@ def test_a_state_is_searched_at_once_through_the_function():
                  "source": "archive", "ocr_pages": {"read": 3, "of": 4}, "snippet": "the «rental» bylaw"}
 
 
+def test_a_state_search_gives_each_town_with_a_match_where_the_function_does(monkeypatch):
+    best = {k: v for k, v in row("salem-ma", "2026-03-01").items() if k not in ("town", "excerpt")}
+    towns = [{"town": "salem-ma", "count": 7, "newest": "2026-12-01", "oldest": "2025-02-01", "best": best},
+             {"town": "amesbury-ma", "count": 3, "newest": "2026-11-01", "oldest": "2026-01-01", "best": best},
+             {"town": "gloucester-ma", "count": 1, "newest": "2026-11-03", "oldest": "2026-11-03", "best": {}}]
+    client = FakeLambda({"total": 11, "results": [row("salem-ma", "2026-12-01")], "by_town": towns})
+    got = make(client).search(None, "rental", state="ma")
+    # Words, and no sort: best match first.
+    assert client.events[0]["sort"] == "best match" and got["full_text"]["sort"] == "best match"
+    # Only the towns these tools list, and only with a best match this reads.
+    assert got["towns_matched"] == 1 and [t["town"] for t in got["by_town"]] == ["salem-ma"]
+    salem = got["by_town"][0]
+    assert (salem["count"], salem["newest"], salem["oldest"]) == (7, "2026-12-01", "2025-02-01")
+    assert salem["best"]["document"] == SHA and salem["best"]["date"] == "2026-03-01"
+    assert "town" not in salem["best"] and "snippet" not in salem["best"]
+    assert "by_town gives each town" in got["note"]
+    monkeypatch.setattr(aq, "BY_TOWN_LIMIT", 0)
+    got = make(FakeLambda({"total": 11, "results": [], "by_town": towns})).search(None, "rental", state="ma")
+    assert got["towns_matched"] == 1 and got["by_town"] == []
+
+
+def test_a_function_from_an_earlier_release_gives_no_towns():
+    got = make(FakeLambda({"total": 1, "results": [row("salem-ma", "2026-12-01")]})).search(None, "rental", state="ma")
+    assert "by_town" not in got and "towns_matched" not in got and "by_town" not in got["note"]
+
+
 def test_a_count_at_the_cap_says_so():
     client = FakeLambda({"total": ds.MAX_MATCHES, "results": [row("salem-ma", "2026-12-01")]})
     got = make(client).search(None, "the", state="ma")

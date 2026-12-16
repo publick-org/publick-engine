@@ -77,7 +77,7 @@ def test_match_query_takes_longer_words_as_starts_and_quoted_phrases_as_they_sta
     assert ds.match_query("Short-term rental") == '"short"* AND "term"* AND "rental"*'
     assert ds.match_query("voted 5-0") == '"voted"* AND "5 0"'
     assert ds.match_query("' _") == '"_"'
-    assert ds.match_query('NEAR(a b) OR col:x ^y') == '"near"* AND "a" AND "b" AND "or" AND "col"* AND "x" AND "y"'
+    assert ds.match_query('NEAR(a b) or col:x ^y') == '"near"* AND "a" AND "b" AND "or" AND "col"* AND "x" AND "y"'
     assert ds.match_query("3.5% of $1,000,000") == '"3 5" AND "of" AND "1 000 000"'
     assert ds.match_query('"order of conditions" wetlands') == '"order of conditions" AND "wetlands"*'
     assert ds.match_query('" "') is None and ds.match_query(None) is None
@@ -144,8 +144,27 @@ def test_a_search_past_its_time_is_stopped_and_the_town_searched_as_before(tmp_p
     assert not got["full_text"]["searched"] and "took longer than -1 seconds" in got["full_text"]["why"]
 
 
+def test_match_query_takes_or_in_capitals_between_alternatives():
+    assert ds.match_query('"data center" OR moratorium') == '("data center") OR ("moratorium"*)'
+    assert ds.match_query("data center OR data centers") == '("data"* AND "center"*) OR ("data"* AND "centers"*)'
+    assert ds.match_query('zoning OR') == '"zoning"*' and ds.match_query("OR") is None
+    assert ds.match_query('"this OR that" OR b') == '("this or that") OR ("b")'  # OR inside quotes is a word
+    assert ds.match_query("a OR a") == '"a"'
+    many = ds.match_query(" OR ".join(f"w{n}x" for n in range(12)))
+    assert many.count(") OR (") == ds.MAX_ALTERNATIVES - 1 and '"w11x"*' in many
+
+
+def test_an_excerpt_of_an_or_search_needs_one_alternative_found_as_written():
+    q = ds.match_query('"data center" OR moratorium')
+    assert ds._excerpt("A moratorium on uses.", ds._pattern(q), needed=ds._needed(q)) == "A «moratorium» on uses."
+    q = ds.match_query("council zoning OR council moratorium")
+    assert ds._excerpt("The council adopted a moratorium.", ds._pattern(q), needed=ds._needed(q)) == \
+        "The «council» adopted a «moratorium»."
+    assert ds._excerpt("The zoning moratorium.", ds._pattern(q), needed=ds._needed(q)) is None
+
+
 def test_a_word_search_reads_the_search_file_with_snippets_newest_first(tmp_path):
-    got = make(SearchReader(), tmp_path).search("gloucester-ma", text="rental")
+    got = make(SearchReader(), tmp_path).search("gloucester-ma", text="rental", sort="newest")
     assert got["full_text"]["searched"] and got["full_text"]["as_of"] == "2026-12-09T03:00:00-05:00"
     assert [d["document"] for d in got["documents"]] == [HELD_SHA, TX, ARCH] and got["count"] == 3
     assert "held_by_site" not in got["documents"][1]  # a transcript is the recording's, not a file the site holds
@@ -323,8 +342,15 @@ def test_the_board_is_narrowed_before_matches_are_counted(tmp_path, monkeypatch)
 
 
 def test_count_is_of_every_match_and_a_page_of_them_is_given(tmp_path):
-    got = make(SearchReader(), tmp_path).search("gloucester-ma", text="rental", limit=1)
+    got = make(SearchReader(), tmp_path).search("gloucester-ma", text="rental", limit=1, sort="newest")
     assert got["count"] == 3 and [d["document"] for d in got["documents"]] == [HELD_SHA]
+
+
+def test_a_search_by_words_is_best_match_first_unless_asked_for_newest(tmp_path):
+    archive = make(SearchReader(), tmp_path)
+    assert archive.search("gloucester-ma", text="rental")["full_text"]["sort"] == "best match"
+    assert archive.search("gloucester-ma", text="rental", sort="newest")["full_text"]["sort"] == "newest"
+    assert archive.search("gloucester-ma", text="rental OR conditions")["count"] == 3
 
 
 def test_site_reader_streams_a_large_file_a_piece_at_a_time():

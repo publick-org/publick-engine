@@ -52,6 +52,12 @@ def state(tmp_path):
 
 
 def run(mount, text, **kw):
+    """The listings and their count."""
+    return search3(mount, text, **kw)[:2]
+
+
+def search3(mount, text, **kw):
+    """The listings, their count and the towns."""
     files = sq.StateFiles(mount)
     db, stats = files.get("ma")
     from pipeline.meetings_query import _has_all
@@ -75,7 +81,7 @@ def test_newest_merges_base_and_delta_without_gone(state):
 
 def test_matches_what_one_file_of_tonight_finds(state):
     mount, full, *_ = state
-    for text in ("budget", "the", "snow", '"public hearing"', "school budget"):
+    for text in ("budget", "the", "snow", '"public hearing"', "school budget", "snow OR budget", "school OR hearing"):
         found, total = run(mount, text)
         db = sq.sqlite3.connect(full)
         want = db.execute("SELECT count(*) FROM fulltext JOIN entries e ON e.text_id = fulltext.rowid "
@@ -97,6 +103,45 @@ def test_best_match_ranks_delta_rows_as_one_file_would(state):
     assert keys(found)[0] == ("alpha-ma", "a3")
 
 
+def test_best_match_of_an_or_search_ranks_delta_rows_as_one_file_would(state):
+    mount, full, *_ = state
+    text = "snow OR budget"
+    found, _ = run(mount, text, sort="best match")
+    db = sq.sqlite3.connect(full)
+    want = [r[0] for r in db.execute(
+        "SELECT w.slug || '/' || e.key FROM fulltext JOIN entries e ON e.text_id = fulltext.rowid "
+        "JOIN towns w ON w.id = e.town_id WHERE fulltext MATCH ? ORDER BY bm25(fulltext)", (sq.guarded_query(text),))]
+    db.close()
+    assert [f"{t}/{k}" for t, k in keys(found)] == want
+
+
+def test_by_town_counts_every_match_of_each_town_with_its_dates_and_best_match(state):
+    mount, full, *_ = state
+    _, _, towns = search3(mount, "budget", limit=1)
+    # alpha: a2 (re-dated, from the delta) and a3 (new); beta: b2 only, b1 being gone.
+    assert [(t["town"], t["count"], t["newest"], t["oldest"]) for t in towns] == [
+        ("alpha-ma", 2, "2026-12-12", "2026-12-10"), ("beta-ma", 1, "2026-11-20", "2026-11-20")]
+    # Each town's best is the one a single file of tonight ranks first for it.
+    db = sq.sqlite3.connect(full)
+    for t in towns:
+        want = db.execute(
+            "SELECT e.key FROM fulltext JOIN entries e ON e.text_id = fulltext.rowid JOIN towns w ON w.id = e.town_id "
+            "WHERE fulltext MATCH ? AND w.slug = ? ORDER BY bm25(fulltext) LIMIT 1", ('"budget"*', t["town"])).fetchone()
+        assert t["best"]["key"] == want[0] and "town" not in t["best"] and "excerpt" not in t["best"]
+    db.close()
+    assert [t["town"] for t in search3(mount, "budget", towns=["beta-ma"])[2]] == ["beta-ma"]
+
+
+def test_by_town_is_left_out_where_there_was_no_time_for_it(state, monkeypatch):
+    mount, *_ = state
+    def late(*a, **k):
+        raise sq.sqlite3.OperationalError("interrupted")
+    monkeypatch.setattr(sq, "by_town", late)
+    monkeypatch.setattr(sq.time, "monotonic", iter([0.0] + [1e9] * 1000).__next__)
+    found, total, towns = search3(mount, "budget")
+    assert total == 3 and len(found) == 3 and towns is None
+
+
 def test_rescore_matches_bm25_for_a_phrase():
     db = sq.sqlite3.connect(":memory:")
     db.execute(f"CREATE VIRTUAL TABLE fulltext USING fts5(text, tokenize='{sq.TOKENIZER}')")
@@ -115,6 +160,7 @@ def test_filters(state):
     assert keys(run(mount, "budget", start="2026-12-11")[0]) == [("alpha-ma", "a3")]
     assert keys(run(mount, "budget", board=["school"])[0]) == [("beta-ma", "b2")]
     assert run(mount, "budget", kind="agenda") == ([], 0)
+    assert search3(mount, "budget", kind="agenda")[2] == []
 
 
 def test_short_words_are_whole_words():
@@ -143,7 +189,7 @@ def test_a_new_pointer_reopens(state, tmp_path):
     assert set(pointer["retired"]) == {name(base), name(delta)}
     db, stats = files.get("ma")
     assert db is not first
-    found, total = sq.search(db, stats, "budget", None, None, None, None, [], "newest", 20, lambda *a: True)
+    found, total, _ = sq.search(db, stats, "budget", None, None, None, None, [], "newest", 20, lambda *a: True)
     assert total == 3 and keys(found)[0] == ("alpha-ma", "a3")
     # An hour on, the next publish deletes them.
     sl.publish(mount, "ma", name(about), None, 2000.0 + sl.GRACE_SECONDS)
@@ -157,6 +203,7 @@ def test_search_handler(state, monkeypatch):
     monkeypatch.setattr(sl, "_files", None)
     answer = sl.search({"state": "MA", "query": "budget", "limit": 2})
     assert answer["total"] == 3 and [r["key"] for r in answer["results"]] == ["a3", "a2"]
+    assert [(t["town"], t["count"]) for t in answer["by_town"]] == [("alpha-ma", 2), ("beta-ma", 1)]
     assert sl.search({"state": "MA", "query": "x", "limit": 500})["reason"] == "request"
     assert sl.search({"state": "Massachusetts"})["reason"] == "request"
     assert sl.search({"state": "ct", "query": "budget"})["reason"] == "unavailable"

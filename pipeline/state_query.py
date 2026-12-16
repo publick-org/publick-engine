@@ -177,8 +177,9 @@ def base_sizes(db: sqlite3.Connection, stats: dict) -> tuple[int, float]:
 
 
 def phrases(query: str) -> list[str]:
-    """A match_query()'s phrases, each as FTS5 reads it ("word"*, "two words")."""
-    return [p for p in query.split(" AND ") if p]
+    """A match_query()'s phrases, each as FTS5 reads it ("word"*, "two words"), as often as the query has it: bm25()
+    adds up every phrase of the query, in each of its alternatives (OR), those a row doesn't match counting nothing."""
+    return re.findall(r'"[^"]*"\*?', query)
 
 
 def rescore(db: sqlite3.Connection, query: str, texts: dict[int, str], stats: dict,
@@ -246,13 +247,14 @@ def _where(prefix: str, towns: list[str] | None, kind, start, end, board_words) 
 
 def search(db: sqlite3.Connection, stats: dict, text: str, towns: list[str] | None, kind: str | None,
            start: str | None, end: str | None, board_words: list[str], sort: str, limit: int, matches,
-           seconds: float | None = None) -> tuple[list[dict], int]:
+           seconds: float | None = None) -> tuple[list[dict], int, list[dict] | None]:
     """The listings of both files whose text matches, within the towns (slugs), kind, dates and board, newest first
-    or best match first: the first limit, each with its town and an excerpt, and how many match in all, counted to
-    MAX_MATCHES. Raises SearchTooLong past seconds (SEARCH_SECONDS if not given)."""
+    or best match first: the first limit, each with its town and an excerpt; how many match in all, counted to
+    MAX_MATCHES; and each town with a match, by_town() (None where there wasn't time for it). Raises SearchTooLong
+    past seconds (SEARCH_SECONDS if not given)."""
     query = guarded_query(text)
     if not query:
-        return [], 0
+        return [], 0, []
     seconds = document_search.SEARCH_SECONDS if seconds is None else seconds
     deadline = time.monotonic() + seconds
     db.set_progress_handler(lambda: time.monotonic() > deadline, PROGRESS_STEPS)
@@ -299,16 +301,13 @@ def _search(db, stats, query, towns, kind, start, end, board_words, sort, limit,
         merged.sort(key=lambda x: x[1][4] or "")
         merged.sort(key=lambda x: (x[1][2] or "", x[1][3] or ""), reverse=True)
     merged = merged[:limit]
-    found = []
-    for prefix, (entry_id, text_id, *_) in merged:
-        cursor = db.execute(f"""
-            SELECT w.slug AS town, t.sha256, {', '.join('e.' + f for f in FIELDS)}
-            FROM {prefix}entries e JOIN {prefix}texts t ON t.id = e.text_id JOIN {prefix}towns w ON w.id = e.town_id
-            WHERE e.rowid = ?""", (entry_id,))
-        names = [c[0] for c in cursor.description]
-        r = dict(zip(names, cursor.fetchone(), strict=True))
-        r["ocr_pages"] = json.loads(r["ocr_pages"]) if r["ocr_pages"] else None
-        found.append((prefix, text_id, r))
+    found = [(prefix, text_id, _listing(db, prefix, entry_id)) for prefix, (entry_id, text_id, *_) in merged]
+    try:
+        towns_found = by_town(db, stats, query, towns, kind, start, end, board_words, deadline)
+    except sqlite3.OperationalError:
+        if time.monotonic() <= deadline:
+            raise
+        towns_found = None
     # The page is found: its excerpts never lose it, whatever the time.
     db.set_progress_handler(None, 0)
     texts = {}
@@ -322,7 +321,56 @@ def _search(db, stats, query, towns, kind, start, end, board_words, sort, limit,
     by_key = {k: excerpts.get(n, "") for n, k in enumerate(texts)}
     for prefix, text_id, r in found:
         r["excerpt"] = by_key.get((prefix, text_id), "")
-    return [r for _, _, r in found], min(total, MAX_MATCHES)
+    return [r for _, _, r in found], min(total, MAX_MATCHES), towns_found
+
+
+def _listing(db, prefix: str, entry_id: int) -> dict:
+    cursor = db.execute(f"""
+        SELECT w.slug AS town, t.sha256, {', '.join('e.' + f for f in FIELDS)}
+        FROM {prefix}entries e JOIN {prefix}texts t ON t.id = e.text_id JOIN {prefix}towns w ON w.id = e.town_id
+        WHERE e.rowid = ?""", (entry_id,))
+    names = [c[0] for c in cursor.description]
+    r = dict(zip(names, cursor.fetchone(), strict=True))
+    r["ocr_pages"] = json.loads(r["ocr_pages"]) if r["ocr_pages"] else None
+    return r
+
+
+def by_town(db, stats, query, towns, kind, start, end, board_words, deadline) -> list[dict]:
+    """Each town with a listing that matches, most matches first: how many (every one, not only MAX_MATCHES), the
+    newest and oldest dates, and its best match (by bm25(), the delta's scored as the base would score them), with
+    the fields a listing has but its excerpt."""
+    count, newest, oldest, best = {}, {}, {}, {}
+    delta_best = {}
+    for prefix in ("main.", "d."):
+        extra, args = _where(prefix, towns, kind, start, end, board_words)
+        for slug, entry_id, text_id, day, score in db.execute(
+                f"SELECT w.slug, e.rowid, f.rowid, e.date, bm25(f.fulltext) FROM {prefix}fulltext f "
+                f"JOIN {prefix}entries e ON e.text_id = f.rowid JOIN {prefix}towns w ON w.id = e.town_id "
+                f"WHERE f.fulltext MATCH ?{extra}", [query, *args]):
+            count[slug] = count.get(slug, 0) + 1
+            if day and (slug not in newest or day > newest[slug]):
+                newest[slug] = day
+            if day and (slug not in oldest or day < oldest[slug]):
+                oldest[slug] = day
+            kept = best if prefix == "main." else delta_best
+            if slug not in kept or score < kept[slug][2]:
+                kept[slug] = (prefix, entry_id, score, text_id)
+    # A town's best in the delta, scored as the base would score it, against its best in the base.
+    if delta_best:
+        ids = sorted({t for *_, t in delta_best.values()})
+        texts = dict(db.execute(f"SELECT id, text FROM d.texts WHERE id IN ({','.join('?' * len(ids))})", ids))
+        scores = rescore(db, query, texts, stats, deadline)
+        for slug, (prefix, entry_id, _, text_id) in delta_best.items():
+            score = scores.get(text_id, 0.0)
+            if slug not in best or score < best[slug][2]:
+                best[slug] = (prefix, entry_id, score, text_id)
+    out = []
+    for slug in sorted(count, key=lambda t: (-count[t], t)):
+        r = _listing(db, best[slug][0], best[slug][1])
+        r.pop("town")
+        out.append({"town": slug, "count": count[slug], "newest": newest.get(slug), "oldest": oldest.get(slug),
+                    "best": r})
+    return out
 
 
 def folder() -> Path:

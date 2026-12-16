@@ -78,12 +78,33 @@ def _tokens(text: str) -> list[str]:
     return [w for w in re.findall(r"[\w']+", text.lower()) if w.strip("'")]
 
 
+# Alternatives a search's words can give, joined by OR in capitals ("data center" OR moratorium): at most this many.
+MAX_ALTERNATIVES = 8
+# OR in capitals between words, outside "quotes".
+_OR = re.compile(r'\s+OR\s+(?=(?:[^"]*"[^"]*")*[^"]*$)')
+
+
+def alternatives(text: str | None) -> list[str]:
+    """text's alternatives, where OR in capitals joins them ("data center" OR moratorium); text whole where it has no
+    OR. Those past MAX_ALTERNATIVES are joined to the last."""
+    parts = [p for p in _OR.split(f" {text or ''} ") if p.strip()]
+    if len(parts) > MAX_ALTERNATIVES:
+        parts = parts[:MAX_ALTERNATIVES - 1] + [" ".join(parts[MAX_ALTERNATIVES - 1:])]
+    return parts
+
+
 def match_query(text: str | None) -> str | None:
     """An FTS5 query for the words of text, all of them: each "quoted phrase" as it stands, a word with marks
     inside it ("5-0", "3.5%") as the phrase of its parts, a word of WHOLE_WORD_CHARS or fewer whole, every other
-    word as the start of a word. None for no words. Each term is quoted, so nothing in text is read as FTS5's own
-    syntax."""
-    text = text or ""
+    word as the start of a word. Where OR in capitals joins words (alternatives()), a document needs all the words of
+    any one of them. None for no words. Each term is quoted, so nothing in text is read as FTS5's own syntax."""
+    groups = list(dict.fromkeys(g for g in (_all_of(part) for part in alternatives(text)) if g))
+    if len(groups) < 2:
+        return groups[0] if groups else None
+    return " OR ".join(f"({g})" for g in groups)
+
+
+def _all_of(text: str) -> str | None:
     parts = []
     for phrase in re.findall(r'"([^"]*)"', text):
         words = _tokens(phrase)
@@ -97,6 +118,11 @@ def match_query(text: str | None) -> str | None:
         else:
             parts += [f'"{w}"' if len(w) <= WHOLE_WORD_CHARS else f'"{w}"*' for w in words]
     return " AND ".join(parts) or None
+
+
+def terms(query: str) -> list[str]:
+    """A match_query()'s terms, each once, as FTS5 reads them ("word"*, "two words")."""
+    return list(dict.fromkeys(re.findall(r'"[^"]*"\*?', query)))
 
 
 class FileError(Exception):
@@ -321,9 +347,10 @@ def _excerpts(query: str, texts: dict[int, str], deadline: float) -> dict[int, s
     "runs", or one with diacritics) is excerpted by snippet() in a small index of those texts alone, if there's time;
     otherwise from its start."""
     pattern = _pattern(query)
+    needed = _needed(query)
     found, unplaced = {}, {}
     for text_id, text in texts.items():
-        excerpt = _excerpt(text, pattern) if pattern else None
+        excerpt = _excerpt(text, pattern, needed=needed) if pattern else None
         if excerpt is None:
             unplaced[text_id] = text
         else:
@@ -349,20 +376,30 @@ def _excerpts(query: str, texts: dict[int, str], deadline: float) -> dict[int, s
 def _pattern(query: str) -> re.Pattern | None:
     """A regular expression for the terms of a match_query() query, each its own group (t0, t1, ...): a phrase's
     words with anything not a word between them, a "term"* as a word that starts with it, a "term" whole."""
-    terms = []
-    for phrase, star in re.findall(r'"([^"]*)"(\*?)', query):
+    found = []
+    for term in terms(query):
+        phrase, star = term.rstrip("*").strip('"'), term.endswith("*")
         words = phrase.split()
         if words:
-            terms.append(f"(?P<t{len(terms)}>(?<![^\\W_])" + r"[\W_]+".join(map(re.escape, words))
+            found.append(f"(?P<t{len(found)}>(?<![^\\W_])" + r"[\W_]+".join(map(re.escape, words))
                          + (r"[^\W_]*" if star else r"(?![^\W_])") + ")")
-    return re.compile("|".join(terms), re.IGNORECASE) if terms else None
+    return re.compile("|".join(found), re.IGNORECASE) if found else None
 
 
-def _excerpt(text: str, pattern: re.Pattern, width: int = EXCERPT_CHARS) -> str | None:
+def _needed(query: str) -> list[set[str]]:
+    """For each of a match_query()'s alternatives, the groups of _pattern() that a text holding it has."""
+    index = {t: f"t{n}" for n, t in enumerate(t for t in terms(query) if t.rstrip("*").strip('"').split())}
+    return [{index[t] for t in terms(part) if t in index} for part in query.split(" OR ")]
+
+
+def _excerpt(text: str, pattern: re.Pattern, width: int = EXCERPT_CHARS,
+             needed: list[set[str]] | None = None) -> str | None:
     """The stretch of text, about 2 × width characters, that holds the most of the query's terms (the first such),
-    on one line, each match in it marked «like this»; None where a term isn't found in the text as written."""
+    on one line, each match in it marked «like this»; None where a term isn't found in the text as written (with
+    alternatives, needed: where none of them has all its terms found)."""
     hits = list(pattern.finditer(text))
-    if {m.lastgroup for m in hits} != set(pattern.groupindex):
+    groups = {m.lastgroup for m in hits}
+    if not any(need <= groups for need in (needed or [set(pattern.groupindex)])):
         return None
     # The window of hits with the most different terms: the first, of those with the most.
     best, best_at, seen, j = 0, (0, 0), {}, 0

@@ -32,7 +32,8 @@ from urllib.parse import urlsplit
 
 from pipeline import document_search, state_search_lambda
 from pipeline.coverage_query import Coverage
-from pipeline.meetings_query import STATE_CODE, Meetings, QueryError, ReadError, Town, _dates, _has_all, _words
+from pipeline.meetings_query import (STATE_CODE, Meetings, QueryError, ReadError, Town, _any_of, _dates, _has_all,
+                                     _has_any, _words)
 
 ARCHIVE_FORMAT = "publick-archive"
 ARCHIVE_VERSIONS = {1}
@@ -86,6 +87,14 @@ WITHHELD_NOTE = ("Publick doesn't give this document's text here. The town's own
 STATE_NOTE = ("Each document is the town's own, or a recording's machine transcript; the snippet marks the words found "
               "«like this». get_document_text (with the document's town) gives the whole text, the record and "
               "Publick's copy: check them before quoting a figure, a date or a name. get_meeting gives the meeting.")
+
+
+# The towns with a match a state's search gives, most matches first: at most this many.
+BY_TOWN_LIMIT = 50
+BY_TOWN_NOTE = ("by_town gives each town whose documents match (most first, at most "
+                f"{BY_TOWN_LIMIT}; towns_matched counts them all): how many of its documents match, the newest and "
+                "oldest dates, and its best match. A town not in it has no document matching these words in the "
+                "state's search file, within the board, kind and dates asked for.")
 
 
 class StateUnavailable(Exception):
@@ -298,7 +307,9 @@ class Archive:
         kind = (kind or "").strip().lower() or None
         if kind and kind not in SEARCH_KINDS:
             raise QueryError(f"kind is agenda, minutes or transcript, not {kind!r}.")
-        sort = (sort or "newest").strip().lower()
+        # Best match first by default where there are words: newest first buries an older record under the newer
+        # documents that mention the same words.
+        sort = (sort or ("best match" if document_search.match_query(text) else "newest")).strip().lower()
         if sort not in document_search.SORTS:
             raise QueryError(f"sort is newest or best match, not {sort!r}.")
         limit = max(1, min(int(limit), 100))
@@ -384,7 +395,8 @@ class Archive:
         """The search, without a search file: the manifests, and each candidate's text read in turn."""
         place, export, base, entries, nothing = self.documents(town, start, end)
         pages, saved = self.site_files(export)
-        words, board_words = _words(text), _words(board)
+        groups, board_words = _any_of(text), _words(board)
+        words = list(dict.fromkeys(w for g in groups for w in g))
         candidates = []
         for e in entries:
             day = e.get("date") or ""
@@ -427,7 +439,7 @@ class Archive:
                 for e, body in pool.map(one, searched):
                     if body is None:
                         unread += 1
-                    elif _has_all(words, e.get("board"), e.get("title"), body):
+                    elif _has_any(groups, e.get("board"), e.get("title"), body):
                         found.append(e)
                         snippets[id(e)] = _snippet(body, words)
             why = []
@@ -543,13 +555,21 @@ class Archive:
         documents = [_state_document(r) for r in answer["results"]
                      if isinstance(r, dict) and r.get("town") in listed and isinstance(r.get("sha256"), str)]
         total = min(answer["total"], document_search.MAX_MATCHES)
-        out = {"state": state.upper(), "towns": len(listed), "count": total, "documents": documents[:limit],
-               "full_text": {"searched": True, "sort": sort,
-                             "why": "Every town's documents in the state's search file, built nightly from the towns' "
-                                    "own: a document saved since then is found by a search of its town."}}
+        out = {"state": state.upper(), "towns": len(listed), "count": total}
+        # Each town with a match, where the function gives them (one from an earlier release doesn't).
+        if isinstance(answer.get("by_town"), list):
+            matched = [_state_town(t) for t in answer["by_town"]
+                       if isinstance(t, dict) and t.get("town") in listed and isinstance(t.get("best"), dict)
+                       and isinstance(t["best"].get("sha256"), str)]
+            out["towns_matched"] = len(matched)
+            out["by_town"] = matched[:BY_TOWN_LIMIT]
+        out.update({"documents": documents[:limit],
+                    "full_text": {"searched": True, "sort": sort,
+                                  "why": "Every town's documents in the state's search file, built nightly from the "
+                                         "towns' own: a document saved since then is found by a search of its town."}})
         if total >= document_search.MAX_MATCHES:
             out["full_text"]["count_capped_at"] = document_search.MAX_MATCHES
-        out["note"] = STATE_NOTE
+        out["note"] = STATE_NOTE + (" " + BY_TOWN_NOTE if "by_town" in out else "")
         return out
 
     def state_by_town(self, state: str, towns: list[Town], text: str, board: str | None, kind: str | None,
@@ -634,6 +654,15 @@ def _state_document(r: dict) -> dict:
         **({"held_by_site": True} if r.get("source") == "site" else {}),
         **({"converted_from": r["converted_from"]} if r.get("converted_from") else {}),
         "snippet": r.get("excerpt") or ""}
+
+
+def _state_town(t: dict) -> dict:
+    """One town of a state search's by_town, as an answer gives it: its best match as a listing is, but its snippet."""
+    best = _state_document({**t["best"], "town": t["town"]})
+    for k in ("town", "snippet"):
+        best.pop(k, None)
+    return {"town": t["town"], "count": t.get("count"), "newest": t.get("newest"), "oldest": t.get("oldest"),
+            "best": best}
 
 
 def _snippet(text: str, words: list[str], width: int = 160) -> str:

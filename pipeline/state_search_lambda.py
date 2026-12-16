@@ -4,7 +4,8 @@
 search: one search of one state's files, for the meetings server, which searches the state town by town if this
     answers with an error or not at all. Event: {"state", "query", "towns" (slugs, optional), "kind", "start",
     "end", "board", "sort", "limit", "seconds" (optional: how long it may run, up to SEARCH_SECONDS)}.
-    Answer: {"total", "results"}, or {"error", "reason"}.
+    Answer: {"total", "results", "by_town"}, or {"error", "reason"}: by_town, each town with a match, as
+    state_query.by_town() gives it, left out where there wasn't time for it.
 
 load: an S3 event for a state's staged.json, which names the state's base and delta under the staging prefix
     (STATE_SEARCH_PREFIX/<st>/, in STATE_SEARCH_BUCKET):
@@ -87,15 +88,15 @@ def search(event, context=None) -> dict:
         return {"total": 0, "results": []}
     try:
         db, stats = _files.get(r["state"])
-        found, total = state_query.search(db, stats, r["text"], r["towns"], r["kind"], r["start"], r["end"],
-                                          r["board_words"], r["sort"], r["limit"], _has_all, r["seconds"])
+        found, total, towns = state_query.search(db, stats, r["text"], r["towns"], r["kind"], r["start"], r["end"],
+                                                 r["board_words"], r["sort"], r["limit"], _has_all, r["seconds"])
     except state_query.SearchTooLong as e:
         return {"error": str(e), "reason": "too long"}
     except (state_query.StateFileError, sqlite3.Error) as e:
         # Opened again on the next search: a connection that failed (a stale file handle, say) isn't kept.
         _files.drop(r["state"])
         return {"error": str(e), "reason": "unavailable"}
-    return {"total": total, "results": found}
+    return {"total": total, "results": found, **({"by_town": towns} if towns is not None else {})}
 
 
 # --- load ---

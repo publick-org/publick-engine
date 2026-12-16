@@ -52,6 +52,8 @@ import requests
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
+from pipeline.document_search import alternatives
+
 NETWORK = "https://publick.org"
 # The documents host, where each state's public coverage file is (coverage/<st>.json).
 FILES = "https://files.publick.org"
@@ -549,8 +551,8 @@ class Meetings:
     def search_decisions(self, text: str, town: str | None = None, state: str | None = None,
                          kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                          limit: int = 25) -> dict:
-        words = _words(text)
-        if not words:
+        groups = _any_of(text)
+        if not groups:
             raise QueryError("Give some words to search the decisions for, such as \"short-term rentals\".")
         start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
@@ -579,7 +581,7 @@ class Meetings:
                 continue
             if kind and (row.get("kind") or "").lower() != kind:
                 continue
-            if not _has_all(words, row.get("decision"), row.get("board")):
+            if not _has_any(groups, row.get("decision"), row.get("board")):
                 continue
             found.append({"town": place.slug, "date": day, "board": row.get("board"), "kind": row.get("kind"),
                           "decision": row.get("decision"), "meeting_page": row.get("meeting_url"),
@@ -621,6 +623,18 @@ def _has_all(words: list[str], *fields) -> bool:
     """Whether every word starts a word in the fields: "rental" finds "rentals", "art" doesn't find "start"."""
     haystack = " ".join(str(f) for f in fields if f).lower()
     return all(re.search(r"(?<![\w'])" + re.escape(w), haystack) for w in words)
+
+
+def _any_of(text: str | None) -> list[list[str]]:
+    """The words of each of text's alternatives, where OR in capitals joins them (document_search.alternatives()):
+    data center OR moratorium gives [["data", "center"], ["moratorium"]]."""
+    groups = [_words(part) for part in alternatives(text)]
+    return [g for n, g in enumerate(groups) if g and g not in groups[:n]]
+
+
+def _has_any(groups: list[list[str]], *fields) -> bool:
+    """Whether the fields have every word of one of the groups (_any_of()), as _has_all() finds them."""
+    return any(_has_all(g, *fields) for g in groups)
 
 
 def _posted(m: dict) -> bool:
