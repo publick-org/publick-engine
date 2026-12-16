@@ -64,6 +64,7 @@ on:
       - evals/recordings.json
       - evals/translations.json
       - evals/digest_subjects.json
+      - evals/planted/**
       - requirements.txt
       - .github/workflows/evaluate.yml
 
@@ -113,6 +114,12 @@ jobs:
           if grep -qxE 'pipeline/(summarize|factcheck|evaluate|evaluate_recordings|transcribe|moments)\.py|evals/recordings\.json' <<< "$changed"; then sets="$sets recordings"; fi
           if grep -qxE 'pipeline/(translate|glossary|evaluate_translations)\.py|evals/translations\.json' <<< "$changed"; then sets="$sets translations"; fi
           if grep -qxE 'pipeline/(digest_subject|evaluate_digest)\.py|evals/digest_subjects\.json' <<< "$changed"; then sets="$sets digest"; fi
+          # A document made for the sets (evals/planted/) runs each set whose file names it.
+          for file in $(grep -E '^evals/planted/' <<< "$changed" || true); do
+            for set in minutes agendas recordings; do
+              if grep -qF "\"${file#evals/}\"" "evals/$set.json" && [[ " $sets " != *" $set "* ]]; then sets="$sets $set"; fi
+            done
+          done
           # The requirements, and this workflow, are under every set: all of them, each once.
           if grep -qxE 'requirements\.txt|\.github/workflows/evaluate\.yml' <<< "$changed"; then sets="minutes agendas recordings translations digest"; fi
           echo "Sets to run: ${sets:-none}"
