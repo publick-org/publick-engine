@@ -55,7 +55,28 @@ def data_dir(tmp_path):
     (tmp_path / "meetings" / "status.json").write_text(json.dumps({"seen_once_beside_another": [
         {"id": "13060", "date": "2026-11-18", "start_time": "18:00", "board": "Ad Hoc Panel", "beside": ["Planning Board"]},
         {"id": "13012", "date": "2026-10-29", "start_time": "19:00", "board": "Fisheries Commission",
-         "beside": ["Zoning Board of Appeals"]}]}))
+         "beside": ["Zoning Board of Appeals"]}],
+        # A calendar's notes with a status word no stamp reads: one ahead, one older than the window.
+        "calendars": {"city calendar": {"updated_at": "2026-11-02T07:00:00-05:00", "listed": 30, "status_notes": [
+            {"id": "687", "date": "2026-11-19", "board": "Board of Health", "note": "meeting canceled"},
+            {"id": "512", "date": "2026-07-01", "board": "Board of Health", "note": "meeting canceled"}]}}}))
+    # Agendas whose summaries say their meeting is cancelled: one listed as scheduled, ahead; one listed cancelled
+    # already; and one that tells of another day's meeting.
+    for sha, summary in (("c" * 64, "The agenda is marked cancelled. The zoning change defines a data center."),
+                         ("d" * 64, "Meeting cancelled; no agenda items will be taken up."),
+                         ("e" * 64, "Review of bylaws. The agenda also says the November 16 regular meeting is cancelled.")):
+        (tmp_path / "summaries").mkdir(exist_ok=True)
+        (tmp_path / "summaries" / f"{sha}.json").write_text(json.dumps(
+            {"kind": "agenda", "headline": "Public hearings on a zoning change.", "summary": summary}))
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    for m in (meeting("13080", "2026-11-17", "Planning Board", source="calendar",
+                      agendas=[{"id": "c", "sha256": "c" * 64, "file": "c.pdf"}]),
+              meeting("13081", "2026-10-21", "Historical Commission", source="calendar", status="cancelled",
+                      agendas=[{"id": "d", "sha256": "d" * 64, "file": "d.pdf"}]),
+              meeting("13082", "2026-11-03", "Commission on Disability", source="calendar",
+                      agendas=[{"id": "e", "sha256": "e" * 64, "file": "e.pdf"}])):
+        store[m["id"]] = m
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
     # A recording waiting to be transcribed isn't a document waiting.
     (tmp_path / "meetings" / "recordings_status.json").write_text(json.dumps({"waiting": ["telvue-1"]}))
     return tmp_path
@@ -71,7 +92,26 @@ def test_each_kind_of_gap_is_found(data_dir):
                               "other": "Contributory Retirement Board"}]
     assert gaps["waiting"] == {"opengov_status": {"count": 290, "unit": "meetings"}} and gaps["backlog"] == {}
     assert gaps["beside"] == [{"date": "2026-10-29", "board": "Fisheries Commission", "other": "Zoning Board of Appeals"}]
-    assert gaps["counts"] == {"no_documents": 1, "no_minutes": 1, "pairs": 1, "beside": 1}
+    assert gaps["status_notes"] == [{"date": "2026-11-19", "board": "Board of Health", "note": "meeting canceled"}]
+    assert gaps["cancel_notices"] == [{"date": "2026-11-17", "board": "Planning Board",
+                                       "headline": "Public hearings on a zoning change."}]
+    assert gaps["counts"] == {"no_documents": 1, "no_minutes": 1, "pairs": 1, "beside": 1, "status_notes": 1,
+                              "cancel_notices": 1}
+
+
+@pytest.mark.parametrize("summary, cancelled", [
+    ("Meeting cancelled for lack of a quorum, so no business will be taken up.", True),
+    ("Regular meeting cancelled; no agenda items will be taken up.", True),
+    ("Approval of tax-increment exemption agreements. The notice is marked cancelled.", True),
+    ("No business is scheduled; the regular session is canceled because the clerk is unavailable.", True),
+    ("Design Advisory Board meeting canceled for October 13, 2026.", True),
+    ("Review of bylaws. The agenda also says the November 16 regular meeting is cancelled.", False),
+    ("Contract amendments, a stairway contract cancellation, and Veterans Pool construction.", False),
+    ("The agenda lists the cancelled hearing on Main St.", False),
+    ("The Quebec Commons extension request has been postponed by the applicant.", False),
+])
+def test_says_cancelled(summary, cancelled):
+    assert document_gaps.says_cancelled({"headline": "", "summary": summary}) is cancelled
 
 
 def test_a_readers_backlog_older_than_the_window_is_counted_apart_by_its_unit(data_dir):
@@ -134,8 +174,9 @@ def test_the_network_report_adds_up_the_run_records(tmp_path, data_dir):
     for i in range(network.COVERAGE_TOWNS + 2):
         run_record(tmp_path / "net", f"town{i:02d}-ma", gaps)
     run_record(tmp_path / "net", "stale-ma", gaps, finished="2026-10-20T12:00:00+00:00")
-    clean = {**gaps, "counts": {"no_documents": 0, "no_minutes": 0, "pairs": 0, "beside": 0}, "no_documents": [],
-             "no_minutes": [], "pairs": [], "beside": [], "waiting": {}}
+    clean = {**gaps, "counts": {"no_documents": 0, "no_minutes": 0, "pairs": 0, "beside": 0, "status_notes": 0,
+                                "cancel_notices": 0}, "no_documents": [], "no_minutes": [], "pairs": [], "beside": [],
+             "status_notes": [], "cancel_notices": [], "waiting": {}}
     run_record(tmp_path / "net", "clean-ma", clean)
     text = network.documents_text(tmp_path / "net", at=datetime(2026, 11, 2, 13, tzinfo=timezone.utc))
     towns = network.COVERAGE_TOWNS + 3
@@ -144,12 +185,15 @@ def test_the_network_report_adds_up_the_run_records(tmp_path, data_dir):
     assert f"| Meetings likely listed twice | {towns - 1} | {towns - 1} |" in text
     assert f"| Boards named once, at another board's meeting | {towns - 1} | {towns - 1} |" in text
     assert f"| Waiting for their documents, in this window | {290 * (towns - 1)} meetings | {towns - 1} |" in text
+    assert f"| Listed as scheduled, its agenda's summary says cancelled | {towns - 1} | {towns - 1} |" in text
+    assert f"| A status word in a calendar's note, not read | {towns - 1} | {towns - 1} |" in text
+    assert "| town00-ma | 2026-11-17 Planning Board | 2026-11-19 Board of Health: meeting canceled |" in text
     assert ("| town00-ma | Board of Water Commissioners (3) | 2026-10-16 Beverly Retirement Board / Contributory "
             "Retirement Board | 2026-10-29 Fisheries Commission / Zoning Board of Appeals | Licensing Board (2) | "
             "290 meetings (opengov) |") in text
     # The report's length doesn't grow with the network, and a town with nothing to look at isn't listed.
-    assert text.count("| town") == network.COVERAGE_TOWNS
-    assert "And 2 more towns." in text
+    assert text.count("| town") == network.COVERAGE_TOWNS * 2  # the documents' table, and the status checks'
+    assert text.count("And 2 more towns.") == 2
     assert "clean-ma" not in text
     assert "Not counted (no run record with a count from the last 48 hours): 1 towns: stale-ma." in text
     assert "Still reading meetings older than the window" not in text

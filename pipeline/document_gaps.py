@@ -27,6 +27,15 @@ the last WINDOW_DAYS days (not today's, and not cancelled ones):
                 under its own name (fetch_meetings.seen_once_beside_another, from
                 meetings/status.json): a meeting listed by its subject, or under a
                 name no other source gives its board
+  status_notes  a listing whose note (a CivicPlus event's description) has a
+                status word its reader didn't read as the meeting's status
+                (civicplus.status_note(), from meetings/status.json): a
+                cancellation written in a way no rule reads yet, or the city's
+                own words about something else
+  cancel_notices  a meeting listed as scheduled, from the window's start on
+                (upcoming ones too), whose latest agenda's summary says the
+                meeting is cancelled (says_cancelled()): a notice posted as its
+                agenda, or an agenda stamped cancelled, where its listing isn't
   waiting       each document reader's meetings still waiting for their
                 documents, from its status file under data/meetings/ (a reader
                 saves only so many documents a run, newest first)
@@ -41,10 +50,11 @@ so the network's report (network.py documents) reads only the run records.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
-from pipeline import identity, listings
+from pipeline import identity, listings, summarize
 from pipeline.absences import NOT_HELD
 from pipeline.meeting_names import distinct_words
 from pipeline.waiting import readers
@@ -56,6 +66,40 @@ MAX_LISTED = 20
 # Sources that list a meeting's date and time, with no documents of their own; and a Drive reader's
 # entries from a district's schedule (from_schedule).
 CALENDARS = identity.CALENDARS
+
+
+# A summary's sentence that says its meeting is cancelled: "Meeting cancelled for lack of a quorum", "The notice is
+# marked cancelled.", "the regular session is canceled because the clerk is unavailable", "Design Advisory Board
+# meeting canceled for October 13, 2026." The meeting, session, notice or agenda is named just before the word, with
+# at most "is", "has been", "marked" between; and not another day's ("The agenda also says the November 16 regular
+# meeting is cancelled").
+CANCELLED_WORD = re.compile(r"\b(?:cancell?ed|canceled)\b", re.I)
+CANCELLED_THING = re.compile(r"\b(?:meeting|session|notice|agenda)((?:\s+(?:is|was|has|have|been|marked|now|hereby))*)\s*$",
+                             re.I)
+ANOTHER_DAY = re.compile(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d", re.I)
+
+
+def says_cancelled(summary: dict | None) -> bool:
+    """Whether an agenda's summary (its headline and summary) says the meeting is cancelled."""
+    text = " ".join(str((summary or {}).get(k) or "") for k in ("headline", "summary"))
+    for sentence in re.split(r"(?<=[.;])\s+", text):
+        for word in CANCELLED_WORD.finditer(sentence):
+            before = sentence[:word.start()]
+            if CANCELLED_THING.search(before) and not ANOTHER_DAY.search(before):
+                return True
+    return False
+
+
+def cancel_notices(data_dir: Path, meetings: dict, since: str) -> list[dict]:
+    """The meetings from since on listed as scheduled whose latest agenda's summary says they're cancelled."""
+    found = []
+    for m in meetings.values():
+        if m["date"] < since or m.get("status", "scheduled") != "scheduled" or not m.get("agendas"):
+            continue
+        summary = summarize.cached(data_dir, m["agendas"][-1]["sha256"], "agenda", current=False)
+        if says_cancelled(summary):
+            found.append({"date": m["date"], "board": m["body"], "headline": summary.get("headline") or ""})
+    return sorted(found, key=lambda f: (f["date"], f["board"]), reverse=True)
 
 
 def has_agenda(meeting: dict) -> bool:
@@ -133,6 +177,11 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
               for b in run_status(data_dir).get("seen_once_beside_another", [])
               if isinstance(b, dict) and since <= b.get("date", "") < today.isoformat()]
 
+    notes = sorted((dict(n, calendar=name) for name, c in (run_status(data_dir).get("calendars") or {}).items()
+                    if isinstance(c, dict) for n in c.get("status_notes", []) if n.get("date", "") >= since),
+                   key=lambda n: (n["date"], n["board"]), reverse=True)
+    notices = cancel_notices(data_dir, meetings, since)
+
     no_documents.sort(key=lambda b: (-b["meetings"], b["board"]))
     no_minutes.sort(key=lambda b: (-b["meetings"], b["board"]))
     return {
@@ -141,10 +190,12 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
         "held": len(held),
         "boards": len(by_board),
         "counts": {"no_documents": len(no_documents), "no_minutes": len(no_minutes), "pairs": len(pairs),
-                   "beside": len(beside)},
+                   "beside": len(beside), "status_notes": len(notes), "cancel_notices": len(notices)},
         "no_documents": no_documents[:MAX_LISTED],
         "no_minutes": no_minutes[:MAX_LISTED],
         "pairs": pairs[:MAX_LISTED],
         "beside": beside[:MAX_LISTED],
+        "status_notes": [{k: n[k] for k in ("date", "board", "note")} for n in notes[:MAX_LISTED]],
+        "cancel_notices": notices[:MAX_LISTED],
         **dict(zip(("waiting", "backlog"), waiting(data_dir, since), strict=True)),
     }

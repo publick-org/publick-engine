@@ -2470,6 +2470,8 @@ GAPS = {
     "no_minutes": "Boards with agendas but no minutes",
     "pairs": "Meetings likely listed twice",
     "beside": "Boards named once, at another board's meeting",
+    "cancel_notices": "Listed as scheduled, its agenda's summary says cancelled",
+    "status_notes": "A status word in a calendar's note, not read",
 }
 
 
@@ -2537,6 +2539,29 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
             ]) + " |")
         if len(listed) > COVERAGE_TOWNS:
             lines.append(f"\nAnd {len(listed) - COVERAGE_TOWNS} more towns.")
+    # A meeting the site may show as scheduled that its town has cancelled: apart from the documents' gaps, with
+    # a few of each town's.
+    status = sorted(((n, g) for n, g in counted
+                     if g["counts"].get("cancel_notices") or g["counts"].get("status_notes")),
+                    key=lambda ng: (-ng[1]["counts"].get("cancel_notices", 0) - ng[1]["counts"].get("status_notes", 0), ng[0]))
+    if status:
+        lines += ["", "Meetings listed as scheduled that may be cancelled: a notice or a stamp no rule reads as the "
+                  "meeting's status.", "",
+                  "| Town | Agenda's summary says cancelled | Calendar's note with a status word |", "|---|---|---|"]
+        def few(g: dict, key: str, show) -> str:
+            items, more = g.get(key, []), g["counts"].get(key, 0)
+            return "; ".join(show(x) for x in items[:3]) + (f"; and {more - 3} more" if more > 3 else "")
+
+        def notice(c: dict) -> str:
+            return f"{c['date']} {c['board']}".replace("|", "/")
+
+        def note(c: dict) -> str:
+            return f"{c['date']} {c['board']}: {c['note'][:60]}".replace("|", "/")
+
+        for name, g in status[:COVERAGE_TOWNS]:
+            lines.append(f"| {name} | {few(g, 'cancel_notices', notice)} | {few(g, 'status_notes', note)} |")
+        if len(status) > COVERAGE_TOWNS:
+            lines.append(f"\nAnd {len(status) - COVERAGE_TOWNS} more towns.")
     older = [(n, waits(g["backlog"])) for n, g in counted if g.get("backlog")]
     if older:
         named = "; ".join(f"{n}, " + ", ".join(f"{c} {u} ({r})" for c, u, r in w) for n, w in older[:COVERAGE_TOWNS])

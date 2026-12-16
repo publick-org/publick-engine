@@ -62,17 +62,51 @@ def test_a_cancellation_stamped_in_the_description():
     ("POSTED: December 14, 2026 @ 10:14 AM  ||  CANCELLED: December 15, 2026 @ 8:11 AM", "cancelled"),
     ("POSTED 12/3/2026 @ 4:15 PM || CANCELED 12/4/2026 @ 9:36 AM", "cancelled"),
     ("POSTED: December 1, 2026 || Cancelled Dec. 3, 2026", "cancelled"),
-    ("CANCELLED", "cancelled"),
+    ("POSTED: December 1, 2026\nCANCELLED: December 3, 2026", "cancelled"),  # a stamp a line
+    ("*CANCELLED*", "cancelled"),
     ("POSTED: November 3, 2026 || POSTPONED: November 5, 2026", "postponed"),
-    # Not a stamp: the city's own words, or another status.
-    ("POSTED: November 24, 2026 @ 12:28 PM || REVISED: December 1, 2026", None),
+    # The latest stamp: a meeting cancelled and posted again is held.
+    ("POSTED: November 3, 2026 || CANCELLED: November 4, 2026 || REPOSTED: November 5, 2026", "scheduled"),
+    ("POSTED: November 3, 2026 || POSTPONED: November 4, 2026 || CANCELLED: November 5, 2026", "cancelled"),
+    ("POSTED: November 24, 2026 @ 12:28 PM || REVISED: December 1, 2026", "scheduled"),
+    # Not a stamp: the city's own words, or a word with more than a date after it.
     ("Rescheduled from the meeting cancelled on December 3", None),
-    ("Cancelled meetings are listed on the clerk's page", None),
+    ("Postponed June 3 hearing continues tonight", None),
+    ("Cancelled May 5 meeting will be held at the library", None),
+    ("Cancelled 2025 meetings are listed at the clerk's office", None),
+    ("October 7 | Cancelled: due to low enrollment", None),
+    ("POSTED: December 1, 2026 || MEETING CANCELLED: December 3, 2026", "scheduled"),
     ("Click More Details for the Teams Link", None),
     ("", None),
 ])
 def test_stamp_status(description, status):
     assert civicplus.stamp_status(description) == status
+
+
+@pytest.mark.parametrize("description, noted", [
+    ("meeting canceled", True),  # Essex's Board of Health, 2026-11-19: no stamp, so the report names it
+    ("POSTED: December 1, 2026 || MEETING CANCELLED: December 3, 2026", True),
+    ("POSTED: December 14, 2026 || CANCELLED: December 15, 2026", False),  # read as the meeting's status
+    ("POSTED: December 1, 2026 @ 10:34 AM", False),
+    ("Click More Details for the Teams Link", False),
+])
+def test_status_note(description, noted):
+    assert bool(civicplus.status_note(description)) is noted
+
+
+def test_a_stamp_in_the_description_shown_where_the_hidden_one_is_left_out():
+    """An event with no named place ("Planning Board Subcommittee - REMOTE MEETING") has no hidden schema.org
+    data: the description shown before its "More Details" link is read (Gloucester's of 2026-11-19 was stamped
+    there)."""
+    page = (FIXTURES / "civicplus_list_gloucester_2026-12.html").read_text(encoding="utf-8")
+    event = page[page.index('id="eventTitle_13120"'):page.index('aria-labelledby="eventTitle_13120')]
+    assert 'itemprop="description"' not in event
+    stamped = page.replace("<p>POSTED: December 8, 2026 @ 11:30 AM</p>",
+                           "<p>POSTED: December 8, 2026 @ 11:30 AM || CANCELLED: December 9, 2026 @ 9:00 AM</p>")
+    assert stamped != page
+    before = {e["id"]: e for e in civicplus.parse_list(page, "https://www.gloucester-ma.gov")}
+    after = {e["id"]: e for e in civicplus.parse_list(stamped, "https://www.gloucester-ma.gov")}
+    assert (before["13120"]["status"], after["13120"]["status"]) == ("scheduled", "cancelled")
 
 
 def test_a_cancellation_stamped_in_the_feed():
@@ -179,6 +213,30 @@ def test_patterns_pick_meetings_from_every_calendar(malden, tmp_path):
     assert "Food Policy Council" in bodies          # on the Main Calendar
     assert "Malden Cultural Council" not in bodies
     assert "Malden Housing Authority" not in bodies
+
+
+def test_a_stamped_cancellation_is_recorded_as_the_citys_change_and_a_status_word_unread_is_noted(malden, tmp_path):
+    """The meeting's name stays as it was: the stamp is the city's change, in the meeting's history. A description
+    with a status word no stamp reads is kept in the run's status for the network's report, and not on the meeting."""
+    def described(page, eid, text):
+        start = page.index(f'id="eventTitle_{eid}"')
+        at = page.index('<p itemprop="description">', start)
+        end = page.index("</p>", at)
+        return page[:at] + f'<p itemprop="description">{text}' + page[end:]
+
+    fetch_meetings.run(malden, FakeMalden(), tmp_path, now=NOW)
+    assert load_store(tmp_path)["6396"]["status"] == "scheduled"
+    page = described(LIST_PAGE, "6396", "POSTED: October 1, 2026 @ 9:00 AM || CANCELLED: October 2, 2026 @ 8:00 AM")
+    page = described(page, "6395", "Meeting canceled, see the clerk")
+    later = NOW.replace(hour=12)
+    status = fetch_meetings.run(malden, FakeMalden(list_page=page), tmp_path, now=later)
+    school = load_store(tmp_path)["6396"]
+    assert school["status"] == "cancelled" and school["title"] == "School Committee Meeting"
+    assert [(h["field"], h["old"], h["new"]) for h in school["history"]] == [("status", "scheduled", "cancelled")]
+    assert status["calendars"]["city calendar"]["status_notes"] == [
+        {"id": "6395", "date": "2026-10-06", "board": "City Council", "note": "Meeting canceled, see the clerk"}]
+    assert load_store(tmp_path)["6395"]["status"] == "scheduled"
+    assert not any("status_note" in m for m in load_store(tmp_path).values())
 
 
 def read_pages(client):

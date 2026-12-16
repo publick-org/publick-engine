@@ -466,6 +466,8 @@ class Calendar:
 # a committee their title names (Calendar.filed_by_title), and those filed under the board whose meeting they
 # share their time with (rename()).
 FILED_BY_TITLE = 10
+# How many of a calendar's listings with a status word in their note the run's status keeps, the latest first.
+STATUS_NOTES = 10
 
 
 def matches(settings: dict, title: str) -> bool:
@@ -1286,11 +1288,17 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             # a board's rows filed anew.
             checked[calendar.name]["filed_by_title"] = {"count": len(calendar.filed_by_title),
                                                          "rows": sorted(calendar.filed_by_title)[:FILED_BY_TITLE]}
+        # Listings whose note (a CivicPlus event's description) has a status word the reader didn't read as the
+        # meeting's status (civicplus.status_note()): kept in the run's status, for the network's report
+        # (pipeline/document_gaps.py), so a cancellation written another way is seen, not missed.
+        notes = []
         for event in events:
             seen[event["id"]] = calendar
             event["body"] = known_body(normalize_body(event["body"], aliases), known, config["town"]["name"])
             known.setdefault(identity.board_key(event["body"], config["town"]["name"]), event["body"])
             event.pop("raw_title", None)
+            if note := event.pop("status_note", None):
+                notes.append({"id": event["id"], "date": event["date"], "board": event["body"], "note": note})
             meeting = store.get(event["id"]) or adopt_drive_meeting(store, event)
             if meeting is None:
                 meeting = store[event["id"]] = {
@@ -1301,6 +1309,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
                 new_count += 1
             merge(meeting, {**event, "listed": True}, stamp, track=True)
             meeting["last_seen"] = stamp
+        if notes:
+            checked[calendar.name]["status_notes"] = sorted(notes, key=lambda n: (n["date"], n["id"]),
+                                                            reverse=True)[:STATUS_NOTES]
 
         # A future meeting that drops off its calendar while other meetings on
         # or after its date are still listed was most likely removed by the city.
