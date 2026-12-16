@@ -147,14 +147,19 @@ def geoid_of(config: dict, rows: list[dict], problems: list[str] | None = None) 
     return found
 
 
-def sites(network: Path, state: str, rows: list[dict], problems: list[str]) -> dict[str, dict]:
-    """{geoid: {site_town, site, archive}} for the state's towns with a site of their own."""
+def sites(network: Path, state: str, rows: list[dict], problems: list[str],
+          left_out: list[str] | None = None) -> dict[str, dict]:
+    """{geoid: {site_town, site, archive}} for the state's towns with a site of their own. left_out, given, gets
+    each config left out (one that can't be read, placed nowhere, or placed where another is); problems gets those
+    and the warnings about towns that were placed."""
+    left_out = left_out if left_out is not None else []
     out = {}
     for path in sorted((network / "towns").glob("*/config/*.toml")):
         try:
             config = read_config(path, network)
         except (OSError, ValueError, tomllib.TOMLDecodeError, SystemExit) as e:
             problems.append(f"{path}: its config can't be read: {e}")
+            left_out.append(str(path))
             continue
         if str(config.get("town", {}).get("state_abbr", "")).upper() != state.upper():
             continue
@@ -162,9 +167,11 @@ def sites(network: Path, state: str, rows: list[dict], problems: list[str]) -> d
         geoid = geoid_of(config, rows, problems)
         if not geoid:
             problems.append(f"{slug}: no municipality of {state.upper()} matches its census_geo or name")
+            left_out.append(slug)
             continue
         if geoid in out:
             problems.append(f"{slug}: placed at {geoid}, as {out[geoid]['site_town']} is: left out")
+            left_out.append(slug)
             continue
         storage, archiving = config.get("storage") or {}, config.get("document_archive")
         archive = (f"{storage['public_url'].rstrip('/')}/{storage.get('prefix', path.stem).strip('/')}/archive/"
@@ -450,8 +457,8 @@ def main(argv: list[str] | None = None) -> int:
     if not rows:
         p.error(f"no municipalities of {a.state.upper()} in {a.municipalities}")
     problems: list[str] = []
-    places = sites(a.network, a.state, rows, problems)
-    unplaced = len(problems)
+    unplaced: list[str] = []
+    places = sites(a.network, a.state, rows, problems, unplaced)
     public_url, network_since = network_archive(a.network)
     client = boto3.client("s3")
     coverage = Store(client, a.bucket)
@@ -486,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"warning: {problem}", file=sys.stderr)
     # One line: the night's counts, with the towns left out (configs not placed, holdings not read, records not in
     # the public file), so a state's log says at a glance what its warnings add up to.
-    print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "sites_left_out": unplaced,
+    print(json.dumps({"state": a.state.upper(), **summary, "sites": len(places), "sites_left_out": len(unplaced),
                       "problems": len(problems)}))
     # The coverage files are saved either way; a state search that failed is the job's failure, so it's seen.
     return STATE_SEARCH_FAILED if search_failed else 0

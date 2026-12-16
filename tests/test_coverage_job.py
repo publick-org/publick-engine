@@ -524,3 +524,14 @@ def test_archive_only_towns_need_the_networks_since(tmp_path):
         job.run("MA", ROWS, {}, lambda url: (None, "HTTP 404"), job.Store(client, "coverage"),
                 job.Store(client, "documents"), tmp_path / "out", TODAY, None, [], 0, "https://files.example")
     assert ("coverage", "state/ma.json") in client.objects   # yesterday's, not overwritten
+
+
+def test_left_out_counts_only_the_configs_not_placed(network):
+    problems, left_out = [], []
+    config = network / "towns" / "gloucester-ma" / "config" / "gloucester.toml"
+    config.write_text(config.read_text().replace('census_geo = "16000US2526150"', 'census_geo = "16000US2599999"'))
+    found = job.sites(network, "MA", ROWS, problems, left_out)
+    assert list(found) == ["2526150"] and left_out == []          # placed by its name: a warning, not left out
+    assert any("isn't a municipality's" in p for p in problems)
+    problems, left_out = [], []
+    assert job.sites(network, "MA", ROWS[1:], problems, left_out) == {} and left_out == ["gloucester-ma"]
