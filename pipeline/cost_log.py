@@ -19,7 +19,17 @@ failed (one that
 stopped early, or whose result couldn't be read or saved), or seed (the month's costs from before its log,
 below). A translation's, draft's, or review's line also has its language, "lang". key names the
 request: its response's id, or for one request of a batch, the batch's id and the request's
-custom_id. A key the month's lines already have isn't written again, so each request counts once
+custom_id.
+
+One kind of line is no request paid for: batch-sent (SENT), written when a batch is sent, keyed by its id
+(sent_key()), with its summaries' and translations' counts and its "estimated_cost", and no "cost":
+
+    {"at": "...", "kind": "batch-sent", "key": "msgbatch_01...:sent", "documents": 16, "translations": 3,
+     "estimated_cost": <dollars>}
+
+Its requests are paid for, and logged, when the batch is collected, so the month's row, the network's total and a
+run's record leave it out (totals(), run_usage()): a batch with a sent line and none of its own (keys starting
+with its id) is one sent but not collected yet. A key the month's lines already have isn't written again, so each request counts once
 however often it's recorded: a batch collected again after a run was stopped partway, or a write
 tried again.
 
@@ -166,7 +176,9 @@ COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced
 TRANSLATING = ("translation", "draft", "review")
 # The record of matters' requests (pipeline/matters.py): counted in the row as matters_cost, which isn't in COSTS.
 MATTERS_KINDS = ("matters", "matters-relook")
-KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording") + TRANSLATING + MATTERS_KINDS
+# A batch sent, before any of its requests is paid for (the module docstring): counted nowhere.
+SENT = "batch-sent"
+KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording", SENT) + TRANSLATING + MATTERS_KINDS
 # What a request cost and the tokens it took, which records saved in the town's data folder don't carry:
 # its lines in the log hold them (the module docstring).
 ON_RECORDS = ("cost", "usage", "replaced_cost", "transcript_cost", "transcript_usage")
@@ -766,6 +778,9 @@ def totals(entries: list[dict]) -> dict:
     translated, drafts, matters = set(), 0, 0.0
     for entry in entries:
         kind, cost = entry["kind"], entry.get("cost", 0.0)
+        if kind == SENT:
+            # Not paid for: its requests' own lines are, when it's collected.
+            continue
         if kind == "seed":
             for key, value in entry.get("totals", {}).items():
                 if key in paid:
@@ -819,7 +834,7 @@ def run_usage(entries: list[dict], run: str) -> dict:
     total: dict = {"requests": 0, "cost": 0.0}
     kinds: dict[str, dict] = {}
     for entry in entries:
-        if entry.get("run") == run:
+        if entry.get("run") == run and entry["kind"] != SENT:
             add(total, entry)
             add(kinds.setdefault(entry["kind"], {}), entry)
     return {**total, "kinds": dict(sorted(kinds.items()))}
@@ -885,6 +900,11 @@ def request_key(response) -> str:
 
 def batch_key(batch_id: str, custom_id: str) -> str:
     return f"{batch_id}:{custom_id}"
+
+
+def sent_key(batch_id: str) -> str:
+    """The key of a batch's sent line (SENT): no request's custom_id is "sent"."""
+    return batch_key(batch_id, "sent")
 
 
 def usage_line(usage: dict) -> dict:
@@ -973,13 +993,15 @@ class Log:
             return
         self.recorded = time.monotonic()
 
-    def add(self, kind: str, key: str, cost: float, **fields) -> bool:
+    def add(self, kind: str, key: str, cost: float | None, **fields) -> bool:
         """Log one request paid for, and save the month's row; False (and nothing written) when the
-        month's lines already have its key. fields: doc, lang, model, usage, and anything else to keep."""
+        month's lines already have its key. fields: doc, lang, model, usage, and anything else to keep. A cost
+        of None (a SENT line, no request paid for) is no "cost" at all."""
         if key in self.keys:
             return False
         entry = {"at": datetime.now(self.tz).isoformat(timespec="seconds"), "kind": kind, "key": key,
-                 **{k: v for k, v in fields.items() if v is not None}, "cost": round(cost, 6)}
+                 **{k: v for k, v in fields.items() if v is not None},
+                 **({"cost": round(cost, 6)} if cost is not None else {})}
         if os.environ.get(RUN_ENV):
             entry["run"] = os.environ[RUN_ENV]
         if "usage" in entry:
@@ -1064,6 +1086,12 @@ class Log:
     def request(self, response, kind: str, cost: float, **fields) -> bool:
         """Log a request answered on its own, by its response's id."""
         return self.add(kind, request_key(response), cost, **fields)
+
+    def sent(self, batch_id: str, documents: int, translations: int, estimated_cost: float) -> bool:
+        """Log a batch as it's sent (SENT): what it holds and what it's estimated to cost, which nothing counts as
+        paid. Saved to the store at once, as any line, so a batch whose job stops before it's collected still shows."""
+        return self.add(SENT, sent_key(batch_id), None, documents=documents, translations=translations,
+                        estimated_cost=round(estimated_cost, 6))
 
     def month_cost(self) -> float:
         return month_cost(self.row)

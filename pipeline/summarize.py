@@ -42,7 +42,12 @@ don't wait for the job's last town. One
 not done by then is cancelled, and what it didn't finish is sent one at a time,
 as without a batch, from the same run's budget: it never costs more than
 sending them one at a time, and comes at most about BATCH_WAIT later. A batch a
-job didn't collect (it was stopped) is collected by the town's next run.
+job didn't collect (it was stopped) is collected by the town's next run. So
+that run has it, a town kept in the town data store alone saves the batch's
+file there as soon as the batch is sent, when its job names the run holding the
+town's lock (TOWN_DATA_RUN, save_batch_file()), and the cost log gets a line
+for the batch as it's sent, which counts nothing paid (cost_log.SENT): its
+requests are logged when it's collected.
 
 A PDF too long or too large to send at once (an agenda with its packet) is summarized in parts, each of
 at most MAX_PAGES pages and MAX_BYTES, then one more request makes its summary from theirs, which is fact
@@ -1848,6 +1853,31 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
     return pending
 
 
+# The run that holds the town's daily lock in the town data store (pipeline/town_data.py's --run), given by a job that
+# keeps the town's data there alone ([town_data] mode = "store"), for save_batch_file().
+TOWN_DATA_RUN_ENV = "TOWN_DATA_RUN"
+
+
+def save_batch_file(config: dict, data_dir: Path) -> str | None:
+    """Save the batch's file (BATCH_FILE) in the town data store the moment the batch is sent, for a town kept there
+    alone whose job names its run (TOWN_DATA_RUN_ENV): a job stopped before its own push then leaves the batch for
+    the town's next run to collect, rather than sent and never collected, with its documents sent again. Returns why
+    it couldn't be saved, or None (saved, or nothing to do): the run goes on either way, and the job's own push
+    saves the file with the rest."""
+    run = os.environ.get(TOWN_DATA_RUN_ENV, "").strip()
+    if not run:
+        return None
+    from pipeline import town_data
+    try:
+        if town_data.mode(config) != "store":
+            return None
+        store = town_data.Store(config, client=town_data.make_client(quick=True))
+        town_data.push(store, data_dir, "daily", run, only=[BATCH_FILE], mid_run=True)
+    except Exception as e:  # never the batch's loss: it's saved with the run's data at the job's end
+        return f"the batch's file couldn't be saved in the town data store yet ({e}); it's saved with the run's data"
+    return None
+
+
 def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict, now: datetime,
                   log: cost_log.Log, clock=utc_now, sleep=time.sleep, wait: bool = True,
                   records: Records | None = None) -> dict:
@@ -2576,19 +2606,21 @@ class SummaryRun:
             self.laid_out += 1
 
     def send_queued(self) -> None:
-        """Send this run's batch, if anything is queued for one. If it can't be sent, the summaries are sent one
-        at a time instead, within the run's limits at their own price; the translations wait for the next batch."""
+        """Send this run's batch, if anything is queued for one, then log it as sent and save its file
+        (save_batch_file()). If it can't be sent, the summaries are sent one at a time instead, within the run's limits
+        at their own price; the translations wait for the next batch."""
         if not (self.queued or self.queued_translations):
             return
+        estimate = sum(self.queued_cost.values()) + self.queued_translation_cost
         try:
-            send_batch(self.client, self.data_dir, self.settings, self.queued, self.older, self.clock(),
-                       self.spent - sum(self.queued_cost.values()) - self.queued_translation_cost,
-                       self.spent_backlog - self.queued_backlog - self.queued_translation_backlog,
-                       self.queued_translations)
+            pending = send_batch(self.client, self.data_dir, self.settings, self.queued, self.older, self.clock(),
+                                 self.spent - estimate,
+                                 self.spent_backlog - self.queued_backlog - self.queued_translation_backlog,
+                                 self.queued_translations)
         except Exception as e:
             self.errors.append(f"the batch of {len(self.queued)} summaries and {len(self.queued_translations)} "
                                f"translations couldn't be sent ({e}); the summaries sent one at a time")
-            self.spent -= sum(self.queued_cost.values()) + self.queued_translation_cost
+            self.spent -= estimate
             self.spent_backlog -= self.queued_backlog + self.queued_translation_backlog
             self.queued_translations = []
             for kind, meeting, doc, pdf in self.queued:
@@ -2601,6 +2633,16 @@ class SummaryRun:
                     break
             self.queued = []
             self.report_too_costly()
+            return
+        # Sent: nothing after this may lose it. Its sent line in the cost log, which counts nothing paid, so a batch
+        # never collected still shows; and its file in the town data store at once, not only at the job's end.
+        try:
+            self.log.sent(pending["id"], len(self.queued), len(self.queued_translations), estimate)
+        except Exception as e:  # the log's file or the private store; the batch is collected and logged as ever
+            self.errors.append(f"the batch {pending['id']} sent couldn't be logged ({e})")
+        unsaved = save_batch_file(self.config, self.data_dir)
+        if unsaved:
+            self.errors.append(unsaved)
 
     def transcribe_scans(self) -> None:
         """The model's transcription of scans, which screen readers can't read, only once every summary

@@ -499,3 +499,59 @@ def test_a_batch_asks_only_for_a_changed_summarys_new_entries_and_keeps_the_rest
     assert '"id": "headline"' not in request["messages"][0]["content"]
     collect(config, client, tmp_path)
     assert translate.shown(tmp_path, "es", sha, english_of(tmp_path, sha), "agenda")["review"] == "ok"
+
+
+def saving_in_the_store(monkeypatch, push=None):
+    """A town kept in the town data store alone, whose job names the run holding its lock: each save of a file alone
+    is recorded, with whether the batch's file was there when it was."""
+    from pipeline import town_data
+    monkeypatch.setenv(summarize.TOWN_DATA_RUN_ENV, "job-1")
+    monkeypatch.setattr(town_data, "mode", lambda config, env=None: "store")
+    monkeypatch.setattr(town_data, "make_client", lambda quick=False: f"client quick={quick}")
+    monkeypatch.setattr(town_data, "Store", lambda config, client=None: f"store with {client}")
+    pushes = []
+
+    def pushed(store, data_dir, writer, run, at=None, only=None, mid_run=False):
+        pushes.append({"store": store, "writer": writer, "run": run, "only": only, "mid_run": mid_run,
+                       "there": (data_dir / summarize.BATCH_FILE).exists()})
+        if push:
+            push()
+    monkeypatch.setattr(town_data, "push", pushed)
+    return pushes
+
+
+def test_a_batch_sent_by_a_town_kept_in_the_store_has_its_file_saved_there_at_once(tmp_path, monkeypatch):
+    pushes = saving_in_the_store(monkeypatch)
+    config = with_minutes(tmp_path)
+    result = first(config, FakeAnthropic(), tmp_path)
+    assert result["queued"] == 16 and result["errors"] == []
+    assert pushes == [{"store": "store with client quick=True", "writer": "daily", "run": "job-1",
+                       "only": [summarize.BATCH_FILE], "mid_run": True, "there": True}]
+
+
+def test_a_batch_file_that_cant_be_saved_at_once_is_kept_for_the_jobs_own_push(tmp_path, monkeypatch):
+    from pipeline import town_data
+
+    def refused():
+        raise town_data.TownDataError("town data: run job-1 doesn't hold nashua-nh's daily lock, so it saves nothing")
+    saving_in_the_store(monkeypatch, push=refused)
+    config = with_minutes(tmp_path)
+    client = FakeAnthropic()
+    result = first(config, client, tmp_path)
+    # Still sent as one batch, its file in the folder, and nothing sent one at a time.
+    assert result["queued"] == 16 and len(client.batches_sent) == 1 and client.calls == []
+    assert (tmp_path / summarize.BATCH_FILE).exists()
+    assert [e for e in result["errors"] if "couldn't be saved in the town data store yet" in e and "doesn't hold" in e]
+    assert collect(config, client, tmp_path)["collected"] == 16
+
+
+def test_a_batch_file_is_saved_at_once_only_for_a_town_kept_in_the_store_whose_job_names_its_run(tmp_path, monkeypatch):
+    from pipeline import town_data
+    pushes = saving_in_the_store(monkeypatch)
+    monkeypatch.delenv(summarize.TOWN_DATA_RUN_ENV)
+    first(with_minutes(tmp_path / "a"), FakeAnthropic(), tmp_path / "a")
+    monkeypatch.setenv(summarize.TOWN_DATA_RUN_ENV, "job-1")
+    monkeypatch.setattr(town_data, "mode", lambda config, env=None: "both")
+    first(with_minutes(tmp_path / "b"), FakeAnthropic(), tmp_path / "b")
+    assert pushes == []
+
