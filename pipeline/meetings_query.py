@@ -75,8 +75,8 @@ EXPORT_VERSIONS = {1}
 
 # A town's site is <town>-<state>.publick.org: the town's name in lowercase words joined by hyphens,
 # then its state's two-letter code.
-TOWN_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z]{2}$")
-STATE_CODE = re.compile(r"^[a-z]{2}$")
+TOWN_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-[a-z]{2}")
+STATE_CODE = re.compile(r"[a-z]{2}")
 
 # A decision's kind, as decisions.csv gives it (build_site.decision_kind()).
 DECISION_KINDS = ("decided", "recommended", "procedural")
@@ -132,7 +132,7 @@ def town_from_site(url: str, network_host: str, scheme: str = "https") -> Town |
     if not host.endswith(suffix):
         return None
     slug = host[: -len(suffix)]
-    if not TOWN_SLUG.match(slug):
+    if not TOWN_SLUG.fullmatch(slug):
         return None
     return Town(slug=slug, site=f"{scheme}://{host}/")
 
@@ -151,7 +151,7 @@ def archive_only_towns(body: bytes, state: str) -> list[Town]:
         if not isinstance(t, dict) or t.get("site") or t.get("status") not in ARCHIVE_HELD:
             continue
         slug, archive = t.get("slug"), t.get("archive")
-        if not isinstance(slug, str) or not TOWN_SLUG.match(slug) or slug[-2:] != state:
+        if not isinstance(slug, str) or not TOWN_SLUG.fullmatch(slug) or slug[-2:] != state:
             continue
         if not isinstance(archive, str) or not archive.startswith("https://") or not archive.endswith("/archive/"):
             continue
@@ -173,9 +173,9 @@ class Scope:
     def __post_init__(self):
         if self.town == "" or self.state == "":
             raise QueryError("Give a town (gloucester-ma) or a state (ma), or neither for every town.")
-        if self.town and not TOWN_SLUG.match(self.town):
+        if self.town and not TOWN_SLUG.fullmatch(self.town):
             raise QueryError(f"{self.town!r} isn't a town's name as its site gives it, such as gloucester-ma.")
-        if self.state and not STATE_CODE.match(self.state):
+        if self.state and not STATE_CODE.fullmatch(self.state):
             raise QueryError(f"{self.state!r} isn't a state's two-letter code, such as ma.")
         if self.town and self.state and self.town[-2:] != self.state:
             raise QueryError(f"{self.town} isn't in {self.state.upper()}.")
@@ -413,7 +413,7 @@ class Meetings:
 
     def towns(self, state: str | None = None) -> list[Town]:
         state = (state or "").strip().lower() or None
-        if state and not STATE_CODE.match(state):
+        if state and not STATE_CODE.fullmatch(state):
             raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
         scope_state = self.scope.state or (self.scope.town or "")[-2:] or None
         if state and scope_state and state != scope_state:
@@ -563,7 +563,7 @@ class Meetings:
             raise QueryError(f"kind is {', '.join(DECISION_KINDS[:-1])} or {DECISION_KINDS[-1]}, not {kind!r}.")
         town = (town or "").strip().lower() or None
         state = (state or "").strip().lower() or None
-        if state and not STATE_CODE.match(state):
+        if state and not STATE_CODE.fullmatch(state):
             raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
         if town or self.scope.town:
             place = self.town(town)

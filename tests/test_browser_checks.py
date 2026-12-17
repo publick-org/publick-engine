@@ -397,6 +397,7 @@ def test_a_request_older_than_the_refusal_isnt_this_ones():
 @pytest.mark.parametrize("requested, says", [
     ({"www": {"district": {"example": "2026-12-03"}}}, '"www.district.example" = '),
     ({"https://www.district.example/": "2026-12-03"}, "isn't a host name"),
+    ({"www.district.example\n": "2026-12-03"}, "isn't a host name"),
     ({"www.district.example": "soon"}, "isn't a date"),
     ("www.district.example", "a table of hosts"),
 ])

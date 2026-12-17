@@ -502,8 +502,9 @@ def test_today_is_the_towns_own_date():
 
 
 def test_a_scope_must_name_something():
+    # A name with a trailing newline is no name ($ alone would match before it).
     for scope in (dict(town=""), dict(state=""), dict(town="Gloucester"), dict(state="mass"),
-                  dict(town="gloucester-ma", state="ct")):
+                  dict(town="gloucester-ma", state="ct"), dict(town="gloucester-ma\n"), dict(state="ma\n")):
         with pytest.raises(mq.QueryError):
             mq.Scope(**scope)
 

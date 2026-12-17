@@ -366,18 +366,23 @@ def links(listed: dict, store: dict, since: str, today: str) -> list[dict]:
 
 
 def listed_links(listed: dict) -> list[dict]:
-    """Each kind of document each meeting the pass listed has (one a kind, the latest), wanted or not (links())."""
+    """Each kind of document each meeting the pass listed has (one a kind, the latest), wanted or not (links()). One
+    its reader made from a web page's text (converted_from "html": an agenda typed into a meeting's notice, a page
+    posted as a document) is marked "page": its address is a page, not a file, and the archive downloads it only
+    where it reads such pages itself (pipeline/document_archive.py's made_from_page())."""
     found = []
     for meeting in listed.values():
         for kind, field, link in KINDS:
-            urls = [u for u in (doc_url(d) for d in meeting.get(field) or []) if u]
+            docs = [d for d in meeting.get(field) or [] if doc_url(d)]
             # A packet that's the meeting's agenda isn't listed again (packets.wanted_url()).
-            url = urls[-1] if urls else packets.wanted_url(meeting) if kind == "packet" else meeting.get(link)
+            url = (doc_url(docs[-1]) if docs else packets.wanted_url(meeting) if kind == "packet"
+                   else meeting.get(link))
             if url:
                 found.append({"key": f"{meeting['id']}|{kind}|{url}", "kind": kind, "url": url,
                               "meeting": {k: meeting.get(k) for k in MEETING_FIELDS if meeting.get(k) is not None},
                               # Its start, to tell a board's meetings of a day apart (portal_copies()).
-                              **({"start_time": meeting["start_time"]} if meeting.get("start_time") else {})})
+                              **({"start_time": meeting["start_time"]} if meeting.get("start_time") else {}),
+                              **({"page": True} if docs and docs[-1].get("converted_from") == "html" else {})})
     return found
 
 
