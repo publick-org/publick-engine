@@ -372,7 +372,8 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
         problems.append(f"{STATE}/{st}.json was written today already: nothing done but the state's search")
         towns_list = archive_only_mod.towns(previous, rows, since or "", today)
         return {"done_already": True,
-                "search_towns": state_search_job.towns_of(places, towns_list, public_url, off)}
+                "search_towns": state_search_job.towns_of(places, towns_list, public_url, off),
+                "search_sites": state_search_job.sites_of(places, off)}
     holdings, failed = fetch_holdings({g: p for g, p in places.items() if g not in off}, get, problems)
     if len(failed) > max(1, (len(holdings) + len(failed)) * HOLDINGS_FAILURE_SHARE):
         raise coverage_state.InputError(f"{len(failed)} of {len(holdings) + len(failed)} towns' holdings can't be read")
@@ -433,7 +434,7 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
             "verifications": len(verifications),
             "public_left_out": len(left_out),
             "events": {e: sum(1 for x in events if x["event"] == e) for e in coverage_state.EVENTS},
-            "search_towns": search_towns}
+            "search_towns": search_towns, "search_sites": state_search_job.sites_of(places, off)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -478,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     search_towns = summary.pop("search_towns", None)
+    search_sites = summary.pop("search_sites", None)
     search_failed = False
     if a.state_search and not a.dry_run and search_towns is not None:
         # After the night is saved, so a failure here never stops the coverage files; it's named, and the state's
@@ -486,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             summary["state_search"] = state_search_job.night(
                 a.state, search_towns, state_search_job.Staging(coverage, a.state), work,
-                state_search_job.now_utc(), problems, allow_remove=a.allow_drop)
+                state_search_job.now_utc(), problems, allow_remove=a.allow_drop, sites=search_sites)
             search_failed = bool(summary["state_search"].get("stalled"))
         except Exception as e:  # noqa: BLE001 - reported, and the job's own outputs are already saved
             problems.append(f"state search: {type(e).__name__}: {e}")

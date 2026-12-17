@@ -23,6 +23,15 @@ Tables, format FORMAT, version VERSION (in meta), in both files:
 - entries(town_id, text_id, key, meeting, kind, date, board, title, record, copy, text_from, source, ocr_pages,
   converted_from): each town file's listings, with its town.
 - gone(town, key): in a delta, the base's listings it replaces or removes; empty in a base.
+- decision_towns(id, slug, digest): each town whose decisions (its site's decisions.csv, meetings_query.DECISIONS_PATH)
+  the file holds, with the digest of the file they were read from (NO_DECISIONS for a site with none); in a delta,
+  each town whose decisions differ from the base's, which stand for the base's whole.
+- decisions(id, town_id, meeting_date, board, kind, decision, meeting_url, minutes_url, source, recording_url,
+  document_sha256, words): each town's decisions.csv rows, in the file's order, and words, the decision and the
+  board in lower case, as the meetings server matches words in them (meetings_query._has_all()).
+
+A file built with no decisions given has the two tables empty, and no "decisions" in its meta or manifest. A base or
+delta from a release before them has neither table.
 
 A file is built aside (.part) and renamed into place, and its name should never be reused: a reader opens it
 immutable.
@@ -35,8 +44,10 @@ immutable.
 from __future__ import annotations
 
 import argparse
+import csv
 import gzip
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -45,6 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from pipeline import fulltext_index
+from pipeline.meetings_query import DECISION_COLUMNS
 
 FORMAT, VERSION = "publick-statesearch", 1
 MANIFEST_FORMAT = "publick-statesearch-manifest"
@@ -52,6 +64,8 @@ TOKENIZER = fulltext_index.TOKENIZER
 # The town files' columns, after text_id, as fulltext_index.build() writes them.
 COLUMNS = ("key", "meeting", "kind", "date", "board", "title", "record", "copy", "text_from", "source", "ocr_pages",
            "converted_from")
+# A town's decisions digest where its site has no decisions.csv: held, with none.
+NO_DECISIONS = "none"
 # SQLite's page cache while building, in KiB.
 CACHE_KIB = 262144
 
@@ -111,6 +125,9 @@ def _create(db: sqlite3.Connection) -> None:
                               kind TEXT, date TEXT, board TEXT, title TEXT, record TEXT, copy TEXT, text_from TEXT,
                               source TEXT, ocr_pages TEXT, converted_from TEXT);
         CREATE TABLE gone (town TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (town, key)) WITHOUT ROWID;
+        CREATE TABLE decision_towns (id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, digest TEXT NOT NULL);
+        CREATE TABLE decisions (id INTEGER PRIMARY KEY, town_id INTEGER NOT NULL,
+                                {', '.join(f'{c} TEXT' for c in DECISION_COLUMNS)}, words TEXT NOT NULL);
         CREATE TEMP TABLE wanted (key TEXT PRIMARY KEY) WITHOUT ROWID;
     """)
 
@@ -152,6 +169,43 @@ class _Attached:
         return False
 
 
+def decisions_digest(body: bytes | None) -> str:
+    """The digest of a town's decisions.csv, or NO_DECISIONS for a site with none."""
+    return NO_DECISIONS if body is None else hashlib.sha256(body).hexdigest()
+
+
+def decision_rows(body: bytes | None) -> list[tuple]:
+    """A decisions.csv's rows, as the decisions table has them (DECISION_COLUMNS, then words); none for no file.
+    ValueError for a file that isn't one (not UTF-8, or not CSV)."""
+    if body is None:
+        return []
+    try:
+        reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
+        rows = list(reader)
+    except (UnicodeDecodeError, csv.Error) as e:
+        raise ValueError(f"its decisions.csv can't be read ({type(e).__name__})") from None
+    return [(*(r.get(c) or None for c in DECISION_COLUMNS),
+             " ".join(str(f) for f in (r.get("decision"), r.get("board")) if f).lower()) for r in rows]
+
+
+def _add_decisions(db: sqlite3.Connection, slug: str, digest_: str, rows: list[tuple]) -> None:
+    town_id = db.execute("INSERT INTO decision_towns (slug, digest) VALUES (?, ?)", (slug, digest_)).lastrowid
+    db.executemany(f"INSERT INTO decisions (town_id, {', '.join(DECISION_COLUMNS)}, words) "
+                   f"VALUES (?, {', '.join('?' * (len(DECISION_COLUMNS) + 1))})", [(town_id, *r) for r in rows])
+
+
+def _read_decisions(decisions: dict[str, bytes | None], problems: list[str]) -> dict[str, tuple[str, list[tuple]]]:
+    """Each town's decisions (slug: its decisions.csv, or None for a site with none), read: slug: (digest, rows). A
+    file that can't be read is named in problems and left out."""
+    out = {}
+    for slug, body in sorted(decisions.items()):
+        try:
+            out[slug] = (decisions_digest(body), decision_rows(body))
+        except ValueError as e:
+            problems.append(f"{slug}: {e}")
+    return out
+
+
 def _finish(db: sqlite3.Connection, about: dict) -> dict:
     """Index, describe and compact the file; gives its meta."""
     db.execute("INSERT INTO fulltext (fulltext) VALUES ('rebuild')")
@@ -159,6 +213,7 @@ def _finish(db: sqlite3.Connection, about: dict) -> dict:
     db.execute("CREATE INDEX entries_text ON entries (text_id)")
     db.execute("CREATE INDEX entries_date ON entries (date)")
     db.execute("CREATE INDEX entries_town_key ON entries (town_id, key)")
+    db.execute("CREATE INDEX decisions_town ON decisions (town_id)")
     about = {**about, "towns": db.execute("SELECT count(*) FROM towns").fetchone()[0],
              "documents": db.execute("SELECT count(*) FROM texts").fetchone()[0],
              "entries": db.execute("SELECT count(*) FROM entries").fetchone()[0]}
@@ -176,11 +231,13 @@ def _open_aside(out: Path) -> tuple[sqlite3.Connection, Path]:
 
 
 def build_base(out: Path, state: str, files: dict[str, Path], problems: list[str],
-               built_at: str | None = None) -> tuple[dict, dict]:
-    """Merge the towns' files (by slug) into a base at out. A file that can't be read is named in problems and left
-    out. Gives the base's meta and its manifest."""
+               built_at: str | None = None, decisions: dict[str, bytes | None] | None = None) -> tuple[dict, dict]:
+    """Merge the towns' files (by slug) into a base at out, with the towns' decisions, where given (slug: its
+    decisions.csv, None for a site with none). A file that can't be read is named in problems and left out. Gives
+    the base's meta and its manifest."""
     db, part = _open_aside(out)
     towns: dict[str, dict] = {}
+    held = _read_decisions(decisions, problems) if decisions is not None else None
     try:
         for slug, path in sorted(files.items()):
             try:
@@ -194,14 +251,29 @@ def build_base(out: Path, state: str, files: dict[str, Path], problems: list[str
                 problems.append(f"{slug}: {e}")
                 continue
             towns[slug] = {"digest": meta["digest"], "prints": prints}
-        state_digest = digest({"towns": {s: t["digest"] for s, t in towns.items()}})
+        parts = {"towns": {s: t["digest"] for s, t in towns.items()}}
+        if held is not None:
+            db.execute("BEGIN")
+            for slug, (digest_, rows) in held.items():
+                _add_decisions(db, slug, digest_, rows)
+            db.execute("COMMIT")
+            parts["decisions"] = {s: d for s, (d, _) in held.items()}
+        state_digest = digest(parts)
         about = _finish(db, {"format": FORMAT, "version": VERSION, "kind": "base", "state": state.upper(),
-                             "built_at": built_at or _now(), "digest": state_digest})
+                             "built_at": built_at or _now(), "digest": state_digest,
+                             "decisions": None if held is None else _count(db, "decisions")})
     finally:
         db.close()
     os.replace(part, out)
-    return about, {"format": MANIFEST_FORMAT, "version": VERSION, "state": state.upper(), "digest": state_digest,
-                   "built_at": about["built_at"], "entries": about["entries"], "towns": towns}
+    manifest = {"format": MANIFEST_FORMAT, "version": VERSION, "state": state.upper(), "digest": state_digest,
+                "built_at": about["built_at"], "entries": about["entries"], "towns": towns}
+    if held is not None:
+        manifest["decisions"] = parts["decisions"]
+    return about, manifest
+
+
+def _count(db: sqlite3.Connection, table: str) -> int:
+    return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
 
 def _previous(previous: Path | None, manifest: dict, problems: list[str]) -> dict[str, str]:
@@ -224,15 +296,37 @@ def _previous(previous: Path | None, manifest: dict, problems: list[str]) -> dic
     return towns
 
 
+def _previous_decisions(previous: Path | None, manifest: dict) -> list[str]:
+    """The towns whose decisions the last delta holds, if it's a delta of the same base and has them; else none."""
+    if previous is None:
+        return []
+    try:
+        db = sqlite3.connect(_uri(previous), uri=True)
+        try:
+            meta = dict(db.execute("SELECT key, value FROM meta"))
+            if meta.get("kind") != "delta" or meta.get("base") != manifest["digest"]:
+                return []
+            return [s for (s,) in db.execute("SELECT slug FROM decision_towns")]
+        finally:
+            db.close()
+    except sqlite3.Error:
+        # A delta from before the table, or one that can't be read (_previous() names it).
+        return []
+
+
 def build_delta(out: Path, state: str, manifest: dict, files: dict[str, Path], problems: list[str],
                 removed: set[str] | frozenset = frozenset(), previous: Path | None = None,
-                built_at: str | None = None) -> dict:
+                built_at: str | None = None, decisions: dict[str, bytes | None] | None = None) -> dict:
     """What changed since the base whose manifest is given, as a delta at out: for each town given (by slug, its
     file), its listings new or changed since the base, and in gone, the base's listings it changed or no longer
     lists; for each town named in removed, all of its base listings gone. A town neither given nor removed (one not
     downloaded tonight, or whose file can't be read) keeps what the previous delta had for it, if previous is a
     delta of this base, or else the base's listings; a file that can't be read is named in problems. Gives the
-    delta's meta."""
+    delta's meta.
+
+    decisions, where given (slug: its decisions.csv, None for a site with none): each town's whose digest differs from
+    the base's (the manifest's) is held whole; a town not given (one whose file couldn't be fetched tonight) keeps
+    what the previous delta held for it, if it's of this base, or else the base's."""
     if manifest.get("format") != MANIFEST_FORMAT or manifest.get("version") != VERSION:
         raise ValueError(f"not a manifest this reads: {manifest.get('format')} {manifest.get('version')}")
     base: dict[str, dict] = manifest.get("towns") or {}
@@ -287,15 +381,58 @@ def build_delta(out: Path, state: str, manifest: dict, files: dict[str, Path], p
                 raise
             finally:
                 db.execute("DETACH p")
-        state_digest = digest({"base": manifest["digest"], "towns": read, "removed": sorted(set(removed) & set(base)),
-                               "carried": carried})
+        parts = {"base": manifest["digest"], "towns": read, "removed": sorted(set(removed) & set(base)),
+                 "carried": carried}
+        if decisions is not None:
+            parts["decisions"] = _delta_decisions(db, manifest, decisions, removed, previous, problems)
+        state_digest = digest(parts)
         about = _finish(db, {"format": FORMAT, "version": VERSION, "kind": "delta", "state": state.upper(),
                              "built_at": built_at or _now(), "digest": state_digest, "base": manifest["digest"],
-                             "gone": gone})
+                             "gone": gone, "decisions": None if decisions is None else _count(db, "decisions")})
     finally:
         db.close()
     os.replace(part, out)
     return about
+
+
+def _delta_decisions(db: sqlite3.Connection, manifest: dict, decisions: dict[str, bytes | None],
+                     removed: set[str] | frozenset, previous: Path | None, problems: list[str]) -> dict[str, str]:
+    """Write the delta's decisions: tonight's for each town whose digest differs from the base's, and the previous
+    delta's for each town it holds that wasn't read tonight. Gives each town's digest, as the delta holds it."""
+    base = manifest.get("decisions") or {}
+    read = _read_decisions(decisions, problems)
+    held: dict[str, str] = {}
+    db.execute("BEGIN")
+    try:
+        for slug, (digest_, rows) in read.items():
+            if slug not in removed and digest_ != base.get(slug):
+                _add_decisions(db, slug, digest_, rows)
+                held[slug] = digest_
+        db.execute("COMMIT")
+    except sqlite3.Error:
+        db.execute("ROLLBACK")
+        raise
+    keep = [s for s in _previous_decisions(previous, manifest) if s not in read and s not in removed]
+    if keep:
+        db.execute("ATTACH ? AS p", (_uri(previous),))
+        db.execute("BEGIN")
+        try:
+            cols = ", ".join(DECISION_COLUMNS)
+            for slug in keep:
+                town_id, digest_ = db.execute("SELECT id, digest FROM p.decision_towns WHERE slug = ?",
+                                              (slug,)).fetchone()
+                new_id = db.execute("INSERT INTO decision_towns (slug, digest) VALUES (?, ?)",
+                                    (slug, digest_)).lastrowid
+                db.execute(f"INSERT INTO decisions (town_id, {cols}, words) SELECT ?, {cols}, words "
+                           f"FROM p.decisions WHERE town_id = ? ORDER BY id", (new_id, town_id))
+                held[slug] = digest_
+            db.execute("COMMIT")
+        except sqlite3.Error:
+            db.execute("ROLLBACK")
+            raise
+        finally:
+            db.execute("DETACH p")
+    return dict(sorted(held.items()))
 
 
 def manifest_bytes(manifest: dict) -> bytes:

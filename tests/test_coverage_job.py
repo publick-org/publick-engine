@@ -227,7 +227,10 @@ def test_a_night_runs_once(tmp_path):
     state = client.objects[("coverage", "state/ma.json")]
     summary, problems = run(client, tmp_path)       # a retry after the state was written: nothing done
     # But the search files: the run before may have stopped while building them, after the state was saved.
-    assert summary == {"done_already": True, "search_towns": first["search_towns"]} and "today already" in problems[0]
+    assert summary == {"done_already": True, "search_towns": first["search_towns"],
+                       "search_sites": first["search_sites"]} and "today already" in problems[0]
+    # The towns with a site, whose decisions the state's files hold.
+    assert first["search_sites"] == {"gloucester-ma": "https://g.org"}
     assert first["search_towns"] == {"gloucester-ma": "https://files.example/g/archive/"}
     assert client.objects[("coverage", "state/ma.json")] == state
 
@@ -245,8 +248,8 @@ def test_a_retried_night_still_builds_the_state_search(tmp_path, monkeypatch):
     monkeypatch.setattr(job, "http_json", lambda url: (holdings(), None))
     built = []
 
-    def night(state, towns, staging, work, now, problems, allow_remove=0):
-        built.append(towns)
+    def night(state, towns, staging, work, now, problems, allow_remove=0, sites=None):
+        built.append((towns, sites))
         return {"kind": "delta"}
     monkeypatch.setattr(state_search_job, "night", night)
     rows = tmp_path / "municipalities.csv"
@@ -257,7 +260,7 @@ def test_a_retried_night_still_builds_the_state_search(tmp_path, monkeypatch):
             "--documents-bucket", "documents", "--today", TODAY.isoformat(), "--state-search"]
     assert job.main(argv) == 0
     assert job.main(argv) == 0                      # the retry: the state isn't merged again, the search is built
-    assert built == [{"gloucester-ma": "https://files.example/g/archive/"}] * 2
+    assert built == [({"gloucester-ma": "https://files.example/g/archive/"}, {"gloucester-ma": "https://g.org"})] * 2
 
 
 def test_a_night_that_stops_part_way_runs_again_from_the_same_state(tmp_path):
