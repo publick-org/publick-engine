@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-from pipeline import dates
+from pipeline import dates, packets
 # The library's service, shared with CivicLive's sites (pipeline/contentitems.py), and named here too for this
 # module's callers.
 from pipeline.contentitems import (LIBRARY, SERVICE, changed, is_folder, items, library,  # noqa: F401
@@ -83,6 +83,35 @@ def parse_agenda_name(name: str) -> dict | None:
     if not found:
         return None
     return {"date": max(f.day for f in found).isoformat(), "special": "special" in words(name).split()}
+
+
+def parse_packet_name(name: str) -> dict | None:
+    """A packet file's meeting from its name, which names a packet (and not the agenda with its packet, which
+    parse_agenda_name() takes) and gives the date anywhere: 'SC Packet 7-13-26', 'November 17, 2026 School Committee
+    Meeting Packet' -> {"date": "2026-11-17", "special": False}. With two dates, the later is the meeting's. None
+    for a name without both, or an executive session's."""
+    name = ORDER_NUMBER.sub("", name).replace("_", " ")
+    if not packets.is_packet(name) or AGENDA.search(name) or re.search(r"\bexecutive session\b", name, re.I):
+        return None
+    found = dates.find_dates(name)
+    if not found:
+        return None
+    return {"date": max(f.day for f in found).isoformat(), "special": "special" in words(name).split()}
+
+
+def packet_files(found: list[dict], settings: dict) -> list[dict]:
+    """The packets among an agendas library's items, for packets.attach(): {"board" (the reader's board), "date",
+    "special", "url", "title"}."""
+    exclude = settings.get("exclude_pattern")
+    out = []
+    for item in found:
+        name = str(item.get("Name") or "").strip()
+        if is_folder(item) or not item.get("DownloadLink") or (exclude and re.search(exclude, name, re.I)):
+            continue
+        meeting = parse_packet_name(name)
+        if meeting:
+            out.append({**meeting, "board": settings["body"], "url": item["DownloadLink"], "title": name})
+    return out
 
 
 def agenda_files(found: list[dict], settings: dict, timezone_name: str) -> tuple[list[dict], list[str]]:

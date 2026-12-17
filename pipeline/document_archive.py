@@ -31,8 +31,8 @@ What's kept, under the town's [storage] prefix:
   with their tries. Only a year with a change is written again, every SAVE_EVERY documents and SAVE_SECONDS
   as the run goes, so a job stopped partway keeps what it saved.
 
-A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda or minutes
-(agenda_url, minutes_url) and holds none of that kind in the town's data, or that the town's listings gave when read
+A document is archived for a past meeting (from `since` to yesterday, not cancelled) that links an agenda, minutes or
+packet (agenda_url, minutes_url, packet_url) and holds none of that kind in the town's data, or that the town's listings gave when read
 back to since by the listing pass, run once a town before its first run with that since
 (pipeline/archive_listing.py), and the data doesn't hold or link; a state portal's copy (Rhode Island's Open Meetings portal) of a meeting's
 agenda or minutes the town's own listings give, held or still to come, isn't (archive_listing.portal_copies(): the
@@ -82,6 +82,14 @@ can't give now is a failed try, and the last try keeps the agenda as it is. An A
 "cover_checked" (before packets were kept) is looked at once, from the archive's own copy (no request to the town), up
 to max_texts_per_run a run: one that's a list of files or blank is downloaded again, as its packet; any other is
 marked checked.
+
+A meeting's packet (packet_url: the papers that go with its agenda, posted as a file of their own; pipeline/packets.py)
+is archived as its agenda and minutes links are, as kind "packet", for a past meeting, unless it's the meeting's
+agenda (a town that posts one file); the daily run never downloads one, and nothing summarizes it. One longer than
+MAX_PACKET_BYTES isn't read further, and one of a page with no words on it isn't kept: each is left unsupported
+(fetch_packet()). The summary's "packets_archived" counts those listed
+this run ("packets" counts the Agenda Center covers kept as their packets, below). A packet the archive already keeps
+as its meeting's agenda (such a cover's) isn't downloaded again (without_covers()).
 
 A Word file (.docx) is kept as a PDF of its text (pipeline/wordfile.py), as the daily run keeps it, and so are an
 older Word file (.doc) and an email saved as a file (.eml) (pipeline/oldfiles.py). A file of a kind that isn't read
@@ -140,11 +148,11 @@ from zoneinfo import ZoneInfo
 import requests
 
 from pipeline import (agendacenter, archive_holdings, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
-                      meeting_sources, oldfiles, pdftext, recordings, rhythms, wordfile)
+                      meeting_sources, oldfiles, packets, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
 from pipeline.http import (GATE_ERROR_KIND, VENDOR_BUSY_KIND, VENDOR_GATE_ENV, BrowserCheck, FetchError, RateLimited, Refused, VendorGate, dry_run, gate_slug,
-                           vendor_client)
+                           read_limited, vendor_client)
 from pipeline.meeting_store import load_store, meetings_dir, sha256
 
 TABLE = "document_archive"
@@ -169,8 +177,11 @@ RETRY_HOURS = 20
 # The manifests are saved as the run goes, after this many documents or seconds, whichever comes first.
 SAVE_EVERY = 25
 SAVE_SECONDS = 300
-# The kinds of document archived: the manifest's kind, the meeting's saved documents, and its link.
-KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"))
+# The kinds of document archived: the manifest's kind, the meeting's saved documents, and its link. A packet
+# (pipeline/packets.py) is never saved by the daily run, so it has no saved documents: only its link.
+KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"), ("packet", "packets", packets.FIELD))
+# A packet longer than this isn't downloaded (a runaway answer, not a long packet): its link is left unsupported.
+MAX_PACKET_BYTES = agendacenter.MAX_PACKET_BYTES
 # A manifest changes as documents come; readers through the files host see it within minutes, not a day.
 MANIFEST_CACHE = "public, max-age=300"
 # Below this many letters, a PDF's text layer is taken as a scan's.
@@ -179,6 +190,11 @@ MIN_TEXT = 200
 OCR_PAGES = 60
 OCR_DPI = 200
 OCR_SECONDS = 300
+
+
+class TooLarge(FetchError):
+    """A file not kept for its size: longer than its kind's limit (MAX_PACKET_BYTES), or an empty packet
+    (fetch_packet()). Left unsupported, not asked for again."""
 
 
 class NotPublic(FetchError):
@@ -576,13 +592,21 @@ def wanted(store: dict, since: str, today: str) -> list[dict]:
         if not since <= day < today or meeting.get("status") == "cancelled":
             continue
         for kind, field, link in KINDS:
-            url = meeting.get(link)
+            # A packet that's the meeting's agenda isn't kept again (packets.wanted_url()).
+            url = packets.wanted_url(meeting) if kind == "packet" else meeting.get(link)
             if not url and kind == "agenda" and meeting.get("unavailable_links"):
                 url = max(meeting["unavailable_links"].items(), key=lambda u: u[1])[0]
             if url and not meeting.get(field):
                 found.append({"key": f"{meeting['id']}|{kind}|{url}", "kind": kind, "url": url, "meeting": meeting})
     found.sort(key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True)
     return found
+
+
+def without_covers(found: list[dict], by_url: dict) -> list[dict]:
+    """The wanted links but a packet the archive already keeps as its meeting's agenda (an Agenda Center agenda that's
+    only a list of its files, archived as its packet: agendacenter.agenda_packet()), listed under another key."""
+    as_agendas = {d.get("source_url") for k, d in by_url.items() if d.get("kind") == "agenda" and d.get("source_url")}
+    return [w for w in found if not (w["kind"] == "packet" and w["key"] not in by_url and w["url"] in as_agendas)]
 
 
 def ocr_available() -> bool:
@@ -754,13 +778,19 @@ def not_public(url: str, where: str, content: bytes) -> bool:
     return bool(SIGN_IN_PATH.search(urlsplit(where).path or "")) or bool(PASSWORD_INPUT.search(content[:262144]))
 
 
-def fetch_file(client, url: str) -> bytes:
+def fetch_file(client, url: str, limit: int | None = None) -> bytes:
     """A file's content from its address. Where Google answers with a page instead of the file: a large Drive file's
     confirmation form is followed once (the download a reader's browser offers after the same page); a sign-in (where
     Google sends a reader for a file that isn't public) is a failed try saying so; any other page is a failed try
-    saying it was a page, not "not a PDF"."""
-    response = client.get(url)
-    content = response.content
+    saying it was a page, not "not a PDF". With limit, a file longer than limit bytes is TooLarge, read no further."""
+    if limit is None:
+        response = client.get(url)
+        content = response.content
+    else:
+        response = client.get(url, stream=True)
+        content = read_limited(response, limit)
+        if content is None:
+            raise TooLarge(f"{url}: longer than {limit // (1024 * 1024)} MB: not archived")
     where = getattr(response, "url", None) or url
     if not_public(url, where, content):
         raise NotPublic(f"{url}: not public: it answered with a sign-in page ({urlsplit(where).hostname})")
@@ -778,6 +808,22 @@ def fetch_file(client, url: str) -> bytes:
             return answer.content
         raise FetchError(f"{url}: Google's download of a large file, confirmed, still answered with a page")
     raise FetchError(f"{url}: Google answered with a page, not the file")
+
+
+def fetch_packet(client, url: str) -> bytes:
+    """A meeting's packet (pipeline/packets.py) from its address, as fetch_file() gives a file, up to MAX_PACKET_BYTES.
+    A PDF of one page with no words on it is an empty packet (an Agenda Center agenda with no files attached offers
+    one), not kept: unsupported, as a file of a kind that isn't read is."""
+    content = fetch_file(client, url, MAX_PACKET_BYTES)
+    if content.startswith(b"%PDF"):
+        pdf = pdftext.read(content)
+        try:
+            empty = page_count(pdf) == 1 and letters(pdftext.plain_text(pdf)) < MIN_TEXT
+        except Exception:  # pypdf's errors reading a PDF are of many types: it's read as any other file is
+            empty = False
+        if empty:
+            raise TooLarge(f"{url}: an empty packet (one page, no text): not archived")
+    return content
 
 
 def packet_wanted(item: dict, url: str, converted: str | None) -> bool:
@@ -1037,7 +1083,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     def failed_entry(item: dict) -> dict | None:
         return manifests.get(item["meeting"]["date"][:4], {}).get("failed", {}).get(item["key"])
 
-    own = wanted(store, since, today)
+    own = without_covers(wanted(store, since, today), by_url)
     keys = {w["key"] for w in own}
     listed = [w for w in archive_listing.still_wanted((listing or {}).get("links") or [], store, since, today)
               if w["key"] not in keys]
@@ -1087,8 +1133,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
         failed = manifest["failed"].setdefault(item["key"], {"tries": 0})
         # The same address gives the same file of a kind that isn't read, or the same sign-in: it isn't tried again,
         # and it isn't a failure.
-        reason = (UNSUPPORTED if isinstance(e, wordfile.Unreadable) else UNAVAILABLE if isinstance(e, NotPublic)
-                  else None)
+        reason = (UNSUPPORTED if isinstance(e, (wordfile.Unreadable, TooLarge)) else UNAVAILABLE
+                  if isinstance(e, NotPublic) else None)
         tries = MAX_TRIES if reason else failed["tries"] + 1
         error = str(e) if isinstance(e, FetchError) else f"{type(e).__name__}: {e}"
         failed.update(tries=tries, error=error[:300], at=stamp, meeting=item["meeting"]["id"], kind=item["kind"])
@@ -1283,7 +1329,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                     content, converted = page_document(client, item["url"])
                 else:
                     url = file_link(item["url"])
-                    content, converted = oldfiles.as_pdf(fetch_file(client, url), url)
+                    content, converted = oldfiles.as_pdf(
+                        fetch_packet(client, url) if item["kind"] == "packet" else fetch_file(client, url), url)
                     if packet_wanted(item, url, converted):
                         # Its last try keeps the agenda as it is, where the packet can't be had.
                         last = (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES - 1
@@ -1397,6 +1444,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "backfill": backfilling, "max_documents": max_documents,
             "unsupported": reasons.count(UNSUPPORTED), "unavailable": reasons.count(UNAVAILABLE),
             "held_reasons": dict(sorted(held_reasons.items())),
+            # Meetings' packets listed this run (pipeline/packets.py).
+            "packets_archived": sum(1 for m in manifests.values() for d in m["documents"].values()
+                                    if d.get("kind") == "packet" and d.get("archived_at") == stamp),
             # The documents the archive lists in all, this run's and earlier runs'.
             "kept": sum(len(m["documents"]) for m in manifests.values()),
             # A run now would have documents to download: what this run's cap, deadline or bucket left.

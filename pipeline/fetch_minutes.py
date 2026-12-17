@@ -12,7 +12,12 @@ matching meeting in data/meetings/meetings.json. A meeting that was never on
 the calendar feed (usually because it predates this site) gets a record
 built from its minutes. With [archive] agendas_since, the agenda collections'
 agendas dated on or after it are saved too, each as the agenda of its board's
-meeting that day, for a town whose calendar doesn't link its agendas.
+meeting that day, for a town whose calendar doesn't link its agendas. The
+packets the collections list apart from the agendas (a board's packet
+collection, or packets filed among its agendas) are linked on their board's
+meeting that day, from agendas_since (else minutes_since) on, for the document
+archive to keep (pipeline/packets.py); one that no recorded meeting matches is
+counted in the run's summary (packets), not guessed at.
 
 A town with an Agenda Center ([meetings.agenda_center]), a CivicClerk portal
 ([meetings.civicclerk]), a Legistar system ([meetings.legistar]), a PrimeGov portal
@@ -42,7 +47,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import civicplus, meeting_status, wordfile
+from pipeline import civicplus, meeting_status, packets, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import fetch_agenda, normalize_body
@@ -157,8 +162,11 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             added += 1
 
     agendas = save_agendas(config, client, collections, store, storage, stamp, errors) if settings.get("agendas_since") else {}
+    packets_found = attach_packets(config, collections, store, str(settings.get("agendas_since") or since))
     save_store(data_dir, store, config)
     return {"minutes_added": added, "meetings_created": created, "meetings_redated": redated, **agendas, **read,
+            # The packets the collections list apart from the agendas (pipeline/packets.py), and those skipped.
+            "packets": packets_found,
             # Minutes that more than one meeting of their board that day could go with: check these by hand.
             "ambiguous_minutes": ambiguous, "errors": errors}
 
@@ -281,6 +289,40 @@ def board_name(store: dict, body: str) -> str:
 def wanted_item(item: dict) -> bool:
     title = item["title"]
     return not NOT_AN_AGENDA.search(title) or bool(AGENDA_WORD.search(title))
+
+
+def packet_items(collections: list[dict], config: dict, since: str) -> list[dict]:
+    """The packets the Archive Center lists apart from the agendas, dated since or later, each with its board and
+    date for packets.attach(): every item of a board's packet collection ("Select Board Agenda Packets"), and an
+    item of its agenda collection that names a packet and not the agenda ("December 3, 2026 Packet", beside
+    "December 3, 2026 Agenda"). An item that names both is the agenda ("Agenda/Info Packet"), as save_agendas()
+    takes it. A collection that names no board ("2026 Packets") gives none."""
+    found = []
+    for collection in collections:
+        kind = civicplus.collection_body(collection["name"])[1]
+        if kind not in ("packets", "agendas"):
+            continue
+        body = body_for(collection["name"], config)
+        if not re.search(r"[^\W\d_]", body):
+            continue
+        for item in collection["items"]:
+            title = item["title"]
+            if kind == "agendas" and not (packets.is_packet(title) and not AGENDA_WORD.search(title)):
+                continue
+            if CANCELLED_ITEM.search(title) or (item["date"] and item["date"] < since):
+                continue
+            found.append({"board": body, "date": item["date"], "url": item["url"], "title": title,
+                          "special": bool(re.search(r"\bspecial\b", title, re.I)) or None})
+    return found
+
+
+def attach_packets(config: dict, collections: list[dict], store: dict, since: str) -> dict:
+    """Link each packet the Archive Center lists apart from the agendas (packet_items()) on its board's meeting that
+    day (packets.attach()), for the document archive to keep; nothing is downloaded here. Returns attach()'s
+    counts."""
+    town = config.get("town", {}).get("name", "")
+    return packets.attach(store, [{**p, "board": board_name(store, p["board"])}
+                                  for p in packet_items(collections, config, since)], town)
 
 
 def posted_number(agenda: dict) -> int | None:

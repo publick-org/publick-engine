@@ -132,7 +132,7 @@ import re
 from datetime import date
 from urllib.parse import unquote, urljoin, urlsplit
 
-from pipeline import agenda_minutes, apptegy, dates, finalsite
+from pipeline import agenda_minutes, apptegy, dates, finalsite, packets
 from pipeline.meeting_names import find_board, parse_name, words
 
 SOURCE = "page"
@@ -547,8 +547,9 @@ def kind_of(label: str, settings: dict) -> str | None:
 
 def meeting_fields(links: list[dict], settings: dict) -> dict:
     """What a meeting's links are: its agenda and minutes (agenda_url, minutes_url; documents_url
-    is the agenda), its recording (video_id, and video_start in seconds), and every other link,
-    kept as `links` with the page's own label. The page lists the newest first, so the first
+    is the agenda), its recording (video_id, and video_start in seconds), its packet where a file's
+    label names one (packet_url, the first: pipeline/packets.py), and every other link, kept as
+    `links` with the page's own label. The page lists the newest first, so the first
     listed of each wins ("Amended Agenda" above "Agenda", "Agenda - 2" above "Agenda - 1"), and
     the others are kept as links."""
     fields, others = {}, []
@@ -559,12 +560,17 @@ def meeting_fields(links: list[dict], settings: dict) -> dict:
             fields.update(video)
         elif kind and f"{kind}_url" not in fields:
             fields[f"{kind}_url"] = link["url"]
-        elif link not in others:
-            others.append(link)
+        else:
+            if (not kind and packets.FIELD not in fields and finalsite.is_document(link["url"])
+                    and packets.is_packet(link["text"])):
+                # A packet's file, kept by the document archive (pipeline/packets.py), and as a link as before.
+                fields[packets.FIELD] = link["url"]
+            if link not in others:
+                others.append(link)
     if fields.get("agenda_url"):
         fields["documents_url"] = fields["agenda_url"]
     fields["links"] = others
-    return fields
+    return packets.with_packet(fields, fields.pop(packets.FIELD, None))
 
 
 def names_another_body(name: str, default: str | None) -> bool:

@@ -173,16 +173,20 @@ def pick_documents(documents: list[dict], settings: dict) -> dict:
     each with the address to download and the portal's last-modified mark. The agenda is the
     published agenda printed to PDF, or the agenda package when the agenda is HTML only; the
     minutes are the adopted minutes, or the published ones: their PDF, else their Word document
-    printed to PDF."""
+    printed to PDF. Where the agenda is the printed one and there's a package too, the package is
+    the meeting's packet ("packet"), which isn't saved: its address is linked (pipeline/packets.py)."""
     base = base_url(settings)
     by_type = {}
     for doc in documents:
         by_type.setdefault(doc.get("DocumentType"), doc)
     picked = {}
-    agenda = by_type.get(AGENDA_HTML)
+    agenda, package = by_type.get(AGENDA_HTML), by_type.get(AGENDA_PACKAGE)
     if agenda and printable(agenda):
         picked["agenda"] = {"url": f"{base}/document/{agenda['Id']}/?printPdf=true", "doc": agenda}
-    elif package := by_type.get(AGENDA_PACKAGE):
+        if package:
+            # Beside the agenda, the package is the meeting's packet: linked, for the document archive to keep.
+            picked["packet"] = {"url": f"{base}/document/{package['Id']}", "doc": package}
+    elif package:
         picked["agenda"] = {"url": f"{base}/document/{package['Id']}", "doc": package}
     if minutes := by_type.get(ADOPTED_MINUTES_PDF) or by_type.get(MINUTES_PDF):
         picked["minutes"] = {"url": f"{base}/document/{minutes['Id']}", "doc": minutes}

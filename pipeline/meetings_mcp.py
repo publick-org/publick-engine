@@ -446,14 +446,16 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     @server.tool(title="Search a town's document archive", annotations=read_only("Search a town's document archive"),
                  description=("The full text of a town's documents: every agenda and minutes Publick holds for it "
-                              "(those its site saved, and past meetings' documents in its archive beyond them) and its "
-                              "recordings' machine transcripts. " if one_town else
+                              "(those its site saved, and past meetings' documents in its archive beyond them), the "
+                              "packets it posts beside its agendas, and its recordings' machine transcripts. "
+                              if one_town else
                               "The full text of a town's documents, or of every Publick town's in a state at once "
                               "(state): every agenda and minutes Publick holds (those the town's site saved, and past "
-                              "meetings' documents in its archive beyond them) and recordings' machine transcripts. ")
+                              "meetings' documents in its archive beyond them), the packets towns post beside their "
+                              "agendas, and recordings' machine transcripts. ")
                              + "Narrowed by any of: all the words in text (each as the start of a word, though a word "
                              "of one or two letters is matched whole where a search file is read; \"a phrase\" in "
-                             "quotes as it stands), the board (board), kind (agenda, minutes or transcript) and dates "
+                             "quotes as it stands), the board (board), kind (agenda, minutes, packet or transcript) and dates "
                              "(date_from, date_to, YYYY-MM-DD); OR in capitals between words gives alternatives "
                              "(\"data center\" OR moratorium). With words, best match first, or sort=\"newest\". "
                              "limit: up to 100, 20 if left out. "
@@ -480,9 +482,9 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             board: Annotated[str | None, about(
                 "Words that must all be in the board's name or the meeting's title, such as planning.")] = None,
             kind: Annotated[str | None, about(
-                "agenda, minutes or transcript. Left out, every kind where a search file is read; "
-                "otherwise agendas and minutes, and its answer says so (full_text): ask for transcript to search "
-                "those.")] = None,
+                "agenda, minutes, packet (the papers a town posts with an agenda, not summarized) or transcript. "
+                "Left out, every kind where a search file is read; otherwise agendas and minutes, and its answer "
+                "says so (full_text): ask for packet or transcript to search those.")] = None,
             date_from: DateFrom = None,
             date_to: DateTo = None,
             limit: Annotated[int, about("How many documents to give, up to 100; 20 if left out.")] = 20,
@@ -531,7 +533,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
         return await answer(coverage_files.answer, town, state, status, offset, limit)
 
     @server.tool(title="One archived document's text", annotations=read_only("One archived document's text"),
-                 description="The full text of one document: the town's own agenda or minutes as read from the "
+                 description="The full text of one document: the town's own agenda, minutes or packet as read from the "
                              "PDF (by text extraction, or for a scan by OCR or a language model's reading, which it "
                              "says), or a recording's machine transcript, which isn't the official record (the "
                              "minutes are, once posted). Not a summary. With the town's address for it (record) and "

@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 
+from pipeline import packets
 from pipeline.finalsite import recording
 from pipeline.meeting_names import parse_name
 
@@ -58,7 +59,8 @@ def stamp(published: str | None) -> str:
 
 def documents(meeting: dict, client: str, agenda: str = AGENDA, minutes: str = MINUTES) -> dict:
     """The agenda and minutes a meeting has published (the first PDF template whose name matches
-    each pattern), as fields for its meeting record."""
+    each pattern), as fields for its meeting record, and its packet's address (packet_url: the first PDF template
+    named a packet, "Packet", "Pre-Meeting Packet", kept by the document archive; pipeline/packets.py)."""
     found = {}
     for kind, pattern in (("agenda", agenda), ("minutes", minutes)):
         doc = next((d for d in meeting.get("documentList") or [] if d.get("compileOutputType") == PDF
@@ -67,7 +69,9 @@ def documents(meeting: dict, client: str, agenda: str = AGENDA, minutes: str = M
             when = stamp(doc.get("publishDate"))
             found[f"{kind}_id"] = f"primegov-{doc['id']}" + (f"-{when}" if when else "")
             found[f"{kind}_url"] = document_url(client, doc["templateId"])
-    return found
+    packet = next((d for d in meeting.get("documentList") or [] if d.get("compileOutputType") == PDF
+                   and packets.is_packet(d.get("templateName"))), None)
+    return packets.with_packet(found, document_url(client, packet["templateId"]) if packet else None)
 
 
 def page_url(meeting: dict, client: str) -> str:

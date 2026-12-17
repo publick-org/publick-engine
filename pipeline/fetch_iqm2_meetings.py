@@ -38,8 +38,9 @@ Each run:
   the run's downloads, keeping the links, and the next run tries again. So does a server error, a timeout or a
   lost connection, but a document that does so STALLED_RUNS runs in a row (stalled_documents) waits as a missing
   one does, so the documents after it aren't held up for good. A
-  cancelled meeting's documents aren't saved. Links a row gives besides the agenda and the minutes (and their
-  packets and video) are listed in the status (other_links), not read.
+  cancelled meeting's documents aren't saved. The agenda's packet is linked on the meeting (packet_url), for the
+  document archive to keep (pipeline/packets.py), not downloaded. Links a row gives besides the agenda and the
+  minutes (and their packets and video) are listed in the status (other_links), not read.
   A document is asked for once more where it fails, not three times. The meetings and the run's status are saved
   every SAVE_EVERY documents, so a run stopped for time keeps what it read and what failed.
 - stops reading history and documents once it has run `max_run_minutes` (default 25), keeping what it read: the
@@ -63,7 +64,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import iqm2, meeting_reader
+from pipeline import iqm2, meeting_reader, packets
 from pipeline.filelist import title_for
 from pipeline.files import save_json
 from pipeline.http import BrowserCheck, FetchError, RateLimited, listing
@@ -212,6 +213,7 @@ def record(store: dict, row: dict, board: str, settings: dict, stamp: str) -> tu
     for _, _, link in DOCUMENTS:
         if row[link]:
             fields[link] = row[link]
+    packets.with_packet(fields, row.get("packet_url"))
     if row["video_url"]:
         fields["video_url"] = row["video_url"]
     merge(meeting, fields, stamp, track=True)

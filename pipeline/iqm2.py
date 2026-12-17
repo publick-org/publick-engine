@@ -14,8 +14,9 @@ meeting's id on the portal), and its title attribute gives the rest, one line ea
 
 Its links, beside it, are its agenda ("Agenda", FileOpen.aspx?Type=14&ID=13173), its agenda packet, its minutes
 ("Minutes", Type=15) and its minutes packet, each a link with no address where there's none yet, and its video,
-a window opening SplitView.aspx?Mode=Video&MeetingID=16149 where there's one. The packets are left out: an
-agenda with every attachment, often hundreds of pages. A file is served as itself, a PDF.
+a window opening SplitView.aspx?Mode=Video&MeetingID=16149 where there's one. The packets aren't saved: an
+agenda with every attachment, often hundreds of pages. The agenda's packet is linked (packet_url), for the document
+archive to keep (pipeline/packets.py); the minutes' packet isn't. A file is served as itself, a PDF.
 
 A row's Type is either what kind of meeting it is ("Regular Meeting", "Special Meeting", "Public Hearing") or,
 for a board that files its committees' meetings under its own name, the committee ("Finance Committee" of the
@@ -55,8 +56,9 @@ FIELD = re.compile(r"^(Board|Type|Status):\s*(.*)$", re.I)
 # from 10/1/2026 to 12/31/2026 for All Meeting Groups".
 SUMMARY = re.compile(r'id="ContentPlaceholder1_lblFilterSummary"[^>]*>\s*Displaying\s+(\d+)\s+meetings?\s+from\s+'
                      r'(\d{1,2})/(\d{1,2})/(\d{4})\s+to\s+(\d{1,2})/(\d{1,2})/(\d{4})([^<]*)<', re.I)
-# The documents a row links, by their labels: the agenda and the minutes, not their packets.
-DOCUMENTS = {"agenda": "agenda_url", "minutes": "minutes_url"}
+# The documents a row links, by their labels: the agenda and the minutes, and the agenda's packet (only linked:
+# pipeline/packets.py). Not the minutes' packet: the minutes with the agenda's papers again.
+DOCUMENTS = {"agenda": "agenda_url", "minutes": "minutes_url", "agenda packet": "packet_url"}
 # A Type, without a last word "Meeting", that names a committee, commission or task force is the board's committee
 # ("Finance Committee", "Public Safety Committee Meeting", "Special Committee on Education"); so is one that ends in
 # a council, board or authority ("Advisory Board"). Not one that, without a first word naming a kind of meeting,
@@ -80,7 +82,7 @@ OCCASION_START = re.compile(r"^(?:(?:regular|special|emergency)\s+)+", re.I)
 NAMED_COMMITTEE = re.compile(r"(?:committee|sub-?committee|commission|task force)\b", re.I)
 BARE_BODY = re.compile(r"(?:committee|sub-?committee|commission|task force|council|board|authority)", re.I)
 # The links a row may have besides its agenda and minutes, which aren't read: not reported as unknown.
-KNOWN_LINKS = {"agenda packet", "minutes packet", "video", "audio/video", "audio"}
+KNOWN_LINKS = {"minutes packet", "video", "audio/video", "audio"}
 # A row's Status, other than scheduled, as the site's statuses.
 STATUSES = (("cancel", "cancelled"), ("postpon", "postponed"), ("reschedul", "rescheduled"))
 
@@ -110,7 +112,7 @@ def _lines(title: str) -> list[str]:
 
 def parse_row(row: str, host: str) -> dict | None:
     """A meeting's row: {"id", "date", "start_time", "board", "type", "status", "location", "agenda_url",
-    "minutes_url", "video_url"}, or None for one that can't be read (no meeting page, date or board)."""
+    "minutes_url", "packet_url", "video_url"}, or None for one that can't be read (no meeting page, date or board)."""
     detail = DETAIL.search(row)
     if not detail:
         return None
@@ -152,7 +154,7 @@ def parse_row(row: str, host: str) -> dict | None:
             "board": fields["board"], "type": fields.get("type", ""),
             "status": next((s for word, s in STATUSES if fields.get("status", "").lower().startswith(word)), "scheduled"),
             "location": ", ".join(place), "agenda_url": links.get("agenda_url"),
-            "minutes_url": links.get("minutes_url"), "video_url": video_url(host, video.group(1)) if video else None,
+            "minutes_url": links.get("minutes_url"), "packet_url": links.get("packet_url"), "video_url": video_url(host, video.group(1)) if video else None,
             "other_links": others}
 
 
