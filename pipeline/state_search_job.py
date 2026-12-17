@@ -15,6 +15,12 @@ STAGED is written. Objects STAGED no longer names are deleted after it's written
 
 A base that more than FETCH_FAILURE_SHARE of the towns' files can't be fetched for isn't written: the night builds a
 delta of the current base instead, if there is one.
+
+Each night also reads the decisions.csv of each of the state's towns with a site (slug: the site's address), and
+puts them in tonight's file: a base holds every town's; a delta, each town's that differs from the base's. A town
+whose decisions.csv can't be fetched keeps what it had: a base that's due is put off (a delta instead) while a town
+whose decisions it holds can't be fetched. Each file is saved under the night's folder and read one town at a time.
+A base from a release before decisions (no decisions in its manifest) is built again the first night.
 """
 
 from __future__ import annotations
@@ -32,10 +38,14 @@ from pathlib import Path
 import requests
 
 from pipeline import document_search, state_search
+from pipeline.meetings_query import DECISIONS_PATH
 from pipeline.state_search_lambda import STAGED, STAGED_FORMAT, STAGED_VERSION
 
 PREFIX = "statesearch"
 BASE_DAYS = 7
+# A base that's due is put off while a town's decisions can't be fetched, but not past this age: then it's built
+# without them (that town's decisions are read from its site until a night fetches them).
+BASE_MAX_DAYS = 14
 BASE_SHARE = 0.05
 FETCH_FAILURE_SHARE = 0.2
 # More of the state's towns than this missing from tonight's list stages nothing: a short list, not towns gone.
@@ -45,6 +55,8 @@ FETCH_TIMEOUT = (10, 120)
 USER_AGENT = "Publick state search job"
 # A town whose archive has no search file yet (a 404): not a failure.
 MISSING = "no search file yet"
+# A town's decisions.csv longer than this isn't read (a year of minutes is about 200 KB).
+MAX_DECISIONS_BYTES = 32 << 20
 
 _local = threading.local()
 
@@ -91,6 +103,63 @@ def fetch_file(archive: str, path: Path) -> str | None:
         return type(e).__name__
     part.replace(path)
     return None
+
+
+def fetch_decisions(site: str, path: Path) -> str | None:
+    """A site's decisions.csv, saved to path (through a .part file): None, MISSING for a site with none (a 404), or
+    why it can't be fetched."""
+    part = path.with_name(path.name + ".part")
+    try:
+        with _session().get(site.rstrip("/") + DECISIONS_PATH, timeout=FETCH_TIMEOUT, stream=True) as response:
+            if response.status_code == 404:
+                return MISSING
+            if response.status_code != 200:
+                return f"HTTP {response.status_code}"
+            size = 0
+            with open(part, "wb") as f:
+                for chunk in response.iter_content(1 << 16):
+                    size += len(chunk)
+                    if size > MAX_DECISIONS_BYTES:
+                        part.unlink(missing_ok=True)
+                        return f"longer than {MAX_DECISIONS_BYTES} bytes"
+                    f.write(chunk)
+    except requests.RequestException as e:
+        part.unlink(missing_ok=True)
+        return type(e).__name__
+    part.replace(path)
+    return None
+
+
+def _fetch_decisions(sites: dict[str, str], folder: Path, fetch: Callable[[str, Path], str | None],
+                     problems: list[str]) -> dict[str, Path | None]:
+    """Each site's decisions.csv, saved in folder: slug: its file, or None for a site with none. One that can't be
+    fetched is named and left out."""
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def one(item):
+        slug, site = item
+        path = folder / f"{slug}.csv"
+        try:
+            return slug, path, fetch(site, path)
+        except Exception as e:  # noqa: BLE001 - one town's failure is that town's alone
+            return slug, path, type(e).__name__
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        results = list(pool.map(one, sorted(sites.items())))
+    got = {}
+    for slug, path, error in results:
+        if error is None:
+            try:
+                # Read once here, so a file that can't be read counts as one that can't be fetched.
+                state_search.decision_rows(path)
+            except ValueError as e:
+                error = str(e)
+        if error is None:
+            got[slug] = path
+        elif error == MISSING:
+            got[slug] = None
+        else:
+            problems.append(f"{slug}: its decisions can't be fetched: {error}: kept as they were")
+    return got
 
 
 class Staging:
@@ -146,6 +215,14 @@ def _base_due(staged: dict | None, now: datetime) -> str | None:
     return None
 
 
+def _base_age(staged: dict | None, now: datetime) -> timedelta:
+    """How old the staged base is; past any limit where that isn't known."""
+    try:
+        return now - datetime.fromisoformat(staged["base_built_at"])
+    except (KeyError, TypeError, ValueError):
+        return timedelta.max
+
+
 def _fetch_all(towns: dict[str, str], folder: Path, fetch: Callable[[str, Path], str | None],
                problems: list[str], held: set[str] = frozenset()) -> tuple[dict[str, Path], set[str]]:
     """Each town's file, fetched: those fetched, and those that failed. A town with no search file yet (404) that
@@ -170,8 +247,10 @@ def _fetch_all(towns: dict[str, str], folder: Path, fetch: Callable[[str, Path],
 
 
 def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: datetime, problems: list[str],
-          fetch_about_=fetch_about, fetch_file_=fetch_file, allow_remove: int = 0) -> dict:
-    """Build and stage tonight's base or delta for the state's towns (slug: archive address). Gives a summary.
+          fetch_about_=fetch_about, fetch_file_=fetch_file, allow_remove: int = 0, sites: dict[str, str] | None = None,
+          fetch_decisions_=fetch_decisions) -> dict:
+    """Build and stage tonight's base or delta for the state's towns (slug: archive address), with the decisions of
+    the towns with a site (sites, slug: the site's address; None for none). Gives a summary.
 
     A base again is built only when every town the state's files hold could be fetched; otherwise the night builds a
     delta, so no town drops out for a night. A night that would remove more than REMOVE_SHARE of the base's towns
@@ -197,6 +276,8 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
             manifest = None
             problems.append(f"state search: the base's manifest can't be read ({type(e).__name__}): a base again")
     why = _base_due(staged, now) if manifest else "no base yet" if not staged else "no manifest for the base"
+    if not why and sites is not None and "decisions" not in manifest:
+        why = "the base has no decisions"
     built_at = now.astimezone(timezone.utc).replace(microsecond=0).isoformat()
     held = set((manifest or {}).get("towns") or {}) | set((staged or {}).get("delta_towns") or {})
     removed = held - set(towns)
@@ -204,6 +285,14 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
         problems.append(f"state search: tonight's towns leave out {len(removed)} of the {len(held)} the state's files "
                         f"hold: nothing staged (--allow-drop to go ahead)")
         return {"kind": None, "reason": "too many towns left out", "removed": len(removed), "stalled": True}
+    decisions = _fetch_decisions(sites, work / "decisions", fetch_decisions_, problems) if sites is not None else None
+    read = {} if decisions is None else {"decisions": len(decisions), "decisions_failed": len(sites) - len(decisions)}
+    # A town whose decisions the base holds and can't be fetched tonight would lose them in a base: a delta instead.
+    unfetched = set((manifest or {}).get("decisions") or {}) & set(sites or {}) - set(decisions or {})
+    if why and manifest is not None and unfetched and _base_age(staged, now) < timedelta(days=BASE_MAX_DAYS):
+        problems.append(f"state search: {len(unfetched)} towns' decisions can't be fetched: a delta tonight, "
+                        f"not a base")
+        why = None
     if why:
         got, failed = _fetch_all(towns, files, fetch_file_, problems, held)
         if manifest is None and (not got or len(failed) > max(1, len(towns) * FETCH_FAILURE_SHARE)):
@@ -215,7 +304,7 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
                             f"not a base")
         else:
             out = work / "base.sqlite"
-            about, built = state_search.build_base(out, st, got, problems, built_at)
+            about, built = state_search.build_base(out, st, got, problems, built_at, decisions)
             name = _name(about)
             if not (staged and staged.get("base") == name):
                 staging.upload(out, name)
@@ -226,7 +315,7 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
             new = {"base": name, "delta": None, "base_built_at": built_at, "base_entries": about["entries"],
                    "delta_changes": 0, "delta_towns": {}}
             return _stage(staging, st, new, {"kind": "base", "reason": why, "towns": about["towns"],
-                                             "entries": about["entries"], "file": name})
+                                             "entries": about["entries"], "file": name, **read})
     # A delta of the current base.
     previous = None
     if staged.get("delta"):
@@ -250,7 +339,7 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
             wanted[slug] = towns[slug]
     got, _ = _fetch_all(wanted, files, fetch_file_, problems)
     out = work / "delta.sqlite"
-    about = state_search.build_delta(out, st, manifest, got, problems, removed, previous, built_at)
+    about = state_search.build_delta(out, st, manifest, got, problems, removed, previous, built_at, decisions)
     name = _name(about)
     if staged.get("delta") != name:
         staging.upload(out, name)
@@ -266,7 +355,7 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
     new = {**{k: staged[k] for k in ("base", "base_built_at", "base_entries")}, "delta": name,
            "delta_changes": about["entries"] + about["gone"], "delta_towns": delta_towns}
     return _stage(staging, st, new, {"kind": "delta", "fetched": len(got), "entries": about["entries"],
-                                     "gone": about["gone"], "removed": len(removed), "file": name})
+                                     "gone": about["gone"], "removed": len(removed), "file": name, **read})
 
 
 def _delta_towns(path: Path) -> dict[str, str]:
@@ -301,6 +390,13 @@ def towns_of(places: dict[str, dict], archive_towns: dict, public_url: str | Non
         if public_url and town.get("slug") and town.get("prefix") and town.get("geoid") not in off:
             out[town["slug"]] = f"{public_url.rstrip('/')}/{town['prefix'].strip('/')}/archive/"
     return out
+
+
+def sites_of(places: dict[str, dict], off: dict) -> dict[str, str]:
+    """The state's towns with a site of their own (coverage_job.sites()'s places), slug: the site's address, less
+    the switched-off ones: the towns whose decisions the state's files hold."""
+    return {p["site_town"]: p["site"] for geoid, p in places.items()
+            if p.get("site_town") and p.get("site") and geoid not in off}
 
 
 def now_utc() -> datetime:

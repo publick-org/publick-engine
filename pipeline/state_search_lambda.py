@@ -10,6 +10,14 @@ search: one search of one state's files, for the meetings server, which searches
     first town_limit towns with a match, as state_query.by_town() gives them, and towns_matched, how many there are,
     both left out where there wasn't time for them.
 
+    With "decisions" (the words, as search_decisions takes them) in place of "query", a search of the decisions the
+    state's files hold (state_query.decisions()): {"state", "decisions", "towns" (optional), "kind", "start", "end",
+    "limit", "seconds" (optional)}. Answer: {"decisions": true, "total", "results" (decisions.csv's columns and
+    "town"), "by_town" (every town with a match: "town", "count", "newest", "oldest"), "missing" (the towns asked
+    for that the files hold no decisions for)}, or {"error", "reason"}: reason "no decisions" for files from a
+    release before them. A release before decisions reads such an event as a search of no words, and answers with
+    no "decisions".
+
 load: an S3 event for a state's staged.json, which names the state's base and delta under the staging prefix
     (STATE_SEARCH_PREFIX/<st>/, in STATE_SEARCH_BUCKET):
     {"format": STAGED_FORMAT, "version": 1, "state": "MA", "base": "<file>", "delta": "<file>" or null}
@@ -32,7 +40,7 @@ from pathlib import Path
 from urllib.parse import unquote_plus
 
 from pipeline import document_search, state_query
-from pipeline.meetings_query import _has_all, _words
+from pipeline.meetings_query import DECISION_KINDS, QueryError, _any_of, _has_all, _has_any, _words
 
 STAGED_FORMAT, STAGED_VERSION = "publick-statesearch-staged", 1
 STAGED = "staged.json"
@@ -86,8 +94,70 @@ def _request(event: dict) -> dict:
             "sort": sort, "limit": limit, "seconds": seconds, "town_limit": town_limit}
 
 
+def _decisions_request(event: dict) -> dict:
+    """A search of decisions, checked as the meetings server checks search_decisions' arguments."""
+    state = str(event.get("state") or "").lower()
+    if not re.fullmatch(r"[a-z]{2}", state):
+        raise BadRequest("state: two letters")
+    text = event.get("decisions")
+    if not isinstance(text, str):
+        raise BadRequest("decisions: a string")
+    try:
+        groups = _any_of(text)
+    except QueryError as e:
+        raise BadRequest(str(e)) from None
+    if not groups:
+        raise BadRequest("decisions: no words")
+    limit = event.get("limit") or 25
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
+        raise BadRequest(f"limit: 1 to {MAX_LIMIT}")
+    towns = event.get("towns")
+    if towns is not None and (not isinstance(towns, list) or len(towns) > MAX_TOWNS
+                              or not all(isinstance(t, str) for t in towns)):
+        raise BadRequest(f"towns: up to {MAX_TOWNS} slugs")
+    kind = event.get("kind")
+    if kind is not None and kind not in DECISION_KINDS:
+        raise BadRequest(f"kind: one of {', '.join(DECISION_KINDS)}")
+    for field in ("start", "end"):
+        value = event.get(field)
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+            raise BadRequest(f"{field}: a date, YYYY-MM-DD")
+    seconds = event.get("seconds")
+    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                                or not 0 < seconds <= document_search.SEARCH_SECONDS):
+        raise BadRequest(f"seconds: more than 0, up to {document_search.SEARCH_SECONDS}")
+    return {"state": state, "groups": groups, "towns": towns, "kind": kind, "start": event.get("start"),
+            "end": event.get("end"), "limit": limit, "seconds": seconds}
+
+
+def _search_decisions(event: dict) -> dict:
+    global _files
+    try:
+        r = _decisions_request(event)
+    except BadRequest as e:
+        return {"error": str(e), "reason": "request"}
+    if _files is None:
+        _files = state_query.StateFiles(state_query.folder())
+    if r["towns"] == []:
+        return {"decisions": True, "total": 0, "results": [], "by_town": [], "missing": []}
+    try:
+        db, _ = _files.get(r["state"])
+        found, total, by_town, missing = state_query.decisions(db, r["groups"], r["towns"], r["kind"], r["start"],
+                                                               r["end"], r["limit"], _has_any, r["seconds"])
+    except state_query.NoDecisions as e:
+        return {"error": str(e), "reason": "no decisions"}
+    except state_query.SearchTooLong as e:
+        return {"error": str(e), "reason": "too long"}
+    except (state_query.StateFileError, sqlite3.Error) as e:
+        _files.drop(r["state"])
+        return {"error": str(e), "reason": "unavailable"}
+    return {"decisions": True, "total": total, "results": found, "by_town": by_town, "missing": missing}
+
+
 def search(event, context=None) -> dict:
     global _files
+    if isinstance(event, dict) and "decisions" in event:
+        return _search_decisions(event)
     try:
         r = _request(event)
     except BadRequest as e:

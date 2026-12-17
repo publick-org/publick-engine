@@ -25,11 +25,13 @@ A Scope narrows every answer to one town or one state: a server for gloucester-m
 Gloucester, one for "ma" only about Massachusetts's towns. A town's server reads only that town's
 files, not the network's town list.
 
-Searching decisions across towns asks the reader for the towns' decisions (Reader.decisions()).
-SiteReader reads each town's decisions.csv (about 200 KB for a town with a year of minutes), eight at a
-time, and refuses a search over more than its max_towns towns at once; a town it can't read is left out
-and named in the answer. A reader with one index of every town's decisions gives decisions() from it,
-with no such limit.
+Searching decisions across towns asks the state search function (pipeline/state_search_lambda.py, through the
+state_search Meetings is given) for each state's towns: it searches the decisions each state's search files hold,
+read nightly from the towns' sites (pipeline/state_search.py). The towns it has no decisions for (a town new since),
+and every town of a state it can't answer for (not set up, a release before decisions, files without them, an
+error), are read from the reader (Reader.decisions()). SiteReader reads each town's decisions.csv (about 200 KB for
+a town with a year of minutes), eight at a time, and refuses a search over more than its max_towns towns at once; a
+town it can't read is left out and named in the answer. One town is always read from its own site.
 """
 
 from __future__ import annotations
@@ -80,6 +82,19 @@ STATE_CODE = re.compile(r"[a-z]{2}")
 
 # A decision's kind, as decisions.csv gives it (build_site.decision_kind()).
 DECISION_KINDS = ("decided", "recommended", "procedural")
+# decisions.csv's columns (build_site.meeting_downloads()), as the state's search files keep them too.
+DECISION_COLUMNS = ("meeting_date", "board", "kind", "decision", "meeting_url", "minutes_url", "source",
+                    "recording_url", "document_sha256")
+# The towns with a matching decision a search across towns gives, most matches first: at most this many.
+DECISIONS_BY_TOWN_LIMIT = 50
+DECISIONS_NOTE = "Each decision is as a language model read it from the record linked beside it."
+# A search of decisions across towns that asks the state search function ends within this (its wait and the towns
+# then read one at a time together), inside the hosted server's own deadline (meetings_lambda.DEADLINE_SECONDS).
+DECISIONS_TOTAL_SECONDS = 38
+# Towns read one at a time in each step of such a search (SiteReader reads eight at a time): it stops between steps.
+READ_AT_ONCE = 8
+STATE_FILE_NOTE = ("These states' decisions were searched in Publick's search file for the state, read nightly from "
+                   "the towns' sites: a decision added since is found by a search of its town.")
 
 # How many towns one search of decisions may read file by file (SiteReader). A reader with one index of
 # every town's decisions has no such limit.
@@ -216,6 +231,17 @@ class Reader(Protocol):
 
 class ReadError(QueryError):
     """A file that couldn't be read or understood: the site down, or an answer that isn't the file."""
+
+
+class StateUnavailable(Exception):
+    """The state search function couldn't answer: the state is searched town by town instead."""
+
+
+class StateDecisions(Protocol):
+    def decisions(self, state: str, text: str, towns: list[str], kind: str | None, start: str | None,
+                  end: str | None, limit: int) -> dict:
+        """The state search function's answer for the towns' decisions: {"decisions": true, "total", "results"
+        (decisions.csv's rows, each with its town), "by_town", "missing"}; StateUnavailable where it can't give one."""
 
 
 class _Cache:
@@ -404,10 +430,13 @@ class SiteReader:
 class Meetings:
     """The questions, over a Reader, within a Scope."""
 
-    def __init__(self, reader: Reader, scope: Scope = Scope(), today: date | None = None):
+    def __init__(self, reader: Reader, scope: Scope = Scope(), today: date | None = None,
+                 state_search: StateDecisions | None = None):
         self.reader = reader
         self.scope = scope
         self._today = today
+        # The state search function, for decisions across towns; None reads every town's file.
+        self.state_search = state_search
 
     # The towns.
 
@@ -565,7 +594,8 @@ class Meetings:
         state = (state or "").strip().lower() or None
         if state and not STATE_CODE.fullmatch(state):
             raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
-        if town or self.scope.town:
+        one = bool(town or self.scope.town)
+        if one:
             place = self.town(town)
             # A town's server reads only its own files, so a state is checked against the town, not the town list.
             if state and state != place.state:
@@ -576,8 +606,34 @@ class Meetings:
         else:
             # An archive-only town has no decisions: it's left out, not named as unread.
             towns = [t for t in self.towns(state) if t.site]
-        found = []
-        rows, unread = self.reader.decisions(towns)
+        limit = max(1, min(int(limit), 100))
+        found, total, counts = [], 0, {}
+        answered, missing, left, whys, skipped = [], [], towns, {}, []
+        asked = not one and self.state_search is not None
+        began = time.monotonic()
+        if asked:
+            answered, missing, left, whys, total = self._from_state_files(towns, text, kind, start, end, limit, found,
+                                                                          counts)
+        most = getattr(self.reader, "max_towns", None)
+        if most is not None and len(missing) > most:
+            # More towns than can be read one at a time aren't in the state's files yet: named, not read.
+            skipped, missing = missing, []
+        if whys and most is not None and len(left) + len(missing) > most:
+            why = "; ".join(f"{st.upper()}: {w}" for st, w in sorted(whys.items()))
+            raise QueryError(f"Publick's search of the state's decisions couldn't be used just now ({why}), and "
+                             f"reading {len(left) + len(missing)} towns' decisions one at a time is more than {most} "
+                             "at once: name a town, or try again shortly.")
+        left = left + missing
+        late: list[str] = []
+        if not left:
+            rows, unread = [], []
+        elif asked:
+            rows, unread, late = self._read_within(left, DECISIONS_TOTAL_SECONDS - (time.monotonic() - began))
+            if len(late) == len(left) and not answered:
+                raise QueryError(f"Reading {len(left)} towns' decisions one at a time took too long just now: name "
+                                 "a town, or try again shortly.")
+        else:
+            rows, unread = self.reader.decisions(left)
         for place, row in rows:
             day = row.get("meeting_date") or ""
             if (start and day < start) or (end and day > end):
@@ -586,19 +642,124 @@ class Meetings:
                 continue
             if not _has_any(groups, row.get("decision"), row.get("board")):
                 continue
-            found.append({"town": place.slug, "date": day, "board": row.get("board"), "kind": row.get("kind"),
-                          "decision": row.get("decision"), "meeting_page": row.get("meeting_url"),
-                          "record": row.get("minutes_url") or None, "from": row.get("source") or None,
-                          "recording": row.get("recording_url") or None,
-                          # Its document's full text, for get_document_text (a decisions.csv from before it has none).
-                          "document": row.get("document_sha256") or None})
+            found.append(_decision(place.slug, row))
+            total += 1
+            _count(counts, place.slug, 1, day, day)
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
-        limit = max(1, min(int(limit), 100))
-        out = {"towns_searched": len(towns) - len(unread), "count": len(found), "decisions": found[:limit],
-               "note": "Each decision is as a language model read it from the record linked beside it."}
-        if unread:
-            out["not_searched"] = {"towns": unread, "why": "their decisions couldn't be read just now"}
+        out = {"towns_searched": len(towns) - len(unread) - len(skipped) - len(late), "count": total,
+               "decisions": found[:limit], "note": DECISIONS_NOTE}
+        if not one:
+            top = sorted(counts, key=lambda t: (-counts[t][0], t))[:DECISIONS_BY_TOWN_LIMIT]
+            out["towns_matched"] = len(counts)
+            out["by_town"] = [{"town": t, "count": counts[t][0], "newest": counts[t][1] or None,
+                               "oldest": counts[t][2] or None} for t in top]
+        if answered:
+            out["state_file"] = {"states": [st.upper() for st in sorted(answered)], "note": STATE_FILE_NOTE}
+        if whys:
+            out["town_by_town"] = {"states": [st.upper() for st in sorted(whys)],
+                                   "why": "Publick's search of these states' decisions couldn't be used just now ("
+                                          + "; ".join(f"{st.upper()}: {w}" for st, w in sorted(whys.items()))
+                                          + "), so their towns' decisions were read one at a time."}
+        if unread or late:
+            out["not_searched"] = {"towns": sorted(unread + late),
+                                   "why": "their decisions couldn't be read just now" + (", or in time" if late else "")}
+        if skipped:
+            out["not_in_state_file"] = {
+                "towns": sorted(t.slug for t in skipped),
+                "why": "Publick's search file for their state doesn't hold their decisions yet (it's built nightly), "
+                       f"and there are more than {most} to read one at a time: search them by town."}
         return out
+
+    def _read_within(self, towns: list[Town], seconds: float
+                     ) -> tuple[list[tuple[Town, dict]], list[str], list[str]]:
+        """reader.decisions() for the towns, a few at a time, for at most seconds (at least one): the rows read, the
+        towns that couldn't be read, and those not read in time. The reads go on in the background only to the end of
+        the few under way."""
+        ends = time.monotonic() + max(1.0, seconds)
+        lock, stop = threading.Lock(), threading.Event()
+        rows: list[tuple[Town, dict]] = []
+        unread: list[str] = []
+        done: set[str] = set()
+
+        def work():
+            for i in range(0, len(towns), READ_AT_ONCE):
+                if stop.is_set():
+                    return
+                part = towns[i:i + READ_AT_ONCE]
+                try:
+                    got, bad = self.reader.decisions(part)
+                except Exception:  # noqa: BLE001 - those towns are named as unread
+                    got, bad = [], [t.slug for t in part]
+                with lock:
+                    if stop.is_set():
+                        return
+                    rows.extend(got)
+                    unread.extend(bad)
+                    done.update(t.slug for t in part)
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(max(0.0, ends - time.monotonic()))
+        with lock:
+            stop.set()
+            return list(rows), list(unread), [t.slug for t in towns if t.slug not in done]
+
+    def _from_state_files(self, towns: list[Town], text: str, kind: str | None, start: str | None, end: str | None,
+                          limit: int, found: list[dict], counts: dict
+                          ) -> tuple[list[str], list[Town], list[Town], dict, int]:
+        """Each state's decisions from the state search function, added to found (its first limit) and counts (each
+        town's). Gives the states it answered for, the towns it holds no decisions for, every town of a state it
+        couldn't answer for, why for each such state, and the decisions counted."""
+        by_state: dict[str, list[Town]] = {}
+        for t in towns:
+            by_state.setdefault(t.state, []).append(t)
+
+        def ask(st: str):
+            slugs = sorted(t.slug for t in by_state[st])
+            try:
+                return st, self.state_search.decisions(st, text, slugs, kind, start, end, limit), None
+            except StateUnavailable as why:
+                return st, None, str(why)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(by_state)))) as pool:
+            answers = list(pool.map(ask, sorted(by_state)))
+        answered, missing, left, whys, total = [], [], [], {}, 0
+        for st, answer, why in answers:
+            if answer is None:
+                whys[st] = why
+                left += by_state[st]
+                continue
+            listed = {t.slug: t for t in by_state[st]}
+            answered.append(st)
+            total += answer["total"]
+            found += [_decision(r["town"], r) for r in answer["results"]
+                      if isinstance(r, dict) and r.get("town") in listed]
+            for t in answer.get("by_town") or []:
+                if isinstance(t, dict) and t.get("town") in listed and isinstance(t.get("count"), int):
+                    _count(counts, t["town"], t["count"], t.get("newest") or "", t.get("oldest") or "")
+            held_not = {s for s in answer.get("missing") or [] if isinstance(s, str)}
+            missing += [t for slug, t in listed.items() if slug in held_not]
+        return answered, missing, left, whys, total
+
+
+def _decision(slug: str, row: dict) -> dict:
+    """One of decisions.csv's rows, as search_decisions gives it."""
+    return {"town": slug, "date": row.get("meeting_date") or "", "board": row.get("board"), "kind": row.get("kind"),
+            "decision": row.get("decision"), "meeting_page": row.get("meeting_url"),
+            "record": row.get("minutes_url") or None, "from": row.get("source") or None,
+            "recording": row.get("recording_url") or None,
+            # Its document's full text, for get_document_text (a decisions.csv from before it has none).
+            "document": row.get("document_sha256") or None}
+
+
+def _count(counts: dict, slug: str, n: int, newest: str, oldest: str) -> None:
+    """Add n matches to a town's [count, newest, oldest]."""
+    c = counts.setdefault(slug, [0, "", ""])
+    c[0] += n
+    if newest and newest > c[1]:
+        c[1] = newest
+    if oldest and (not c[2] or oldest < c[2]):
+        c[2] = oldest
 
 
 def _date(value: str | None, name: str) -> str | None:

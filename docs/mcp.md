@@ -79,8 +79,8 @@ meeting's decisions. `recordings` lists every recording matched to the meeting, 
 The server's instructions send a question about what was decided to `search_decisions` first: it reads
 the decisions in `decisions.csv` (from the minutes, or the agenda or recording until the minutes are
 summarized), where `search_meetings` reads the summaries and `search_documents` the documents' full text, and
-either can miss a decision that `search_decisions` finds. They suggest one town or one state at a time,
-since a search over more towns than `MAX_TOWNS_PER_SEARCH` is refused. Each decision carries the `document` it was
+either can miss a decision that `search_decisions` finds. They suggest one town or one state at a time
+(a search of a state's decisions is below, under "A search by state"). Each decision carries the `document` it was
 read from (`decisions.csv`'s `document_sha256`: the minutes', or the recording's transcript file's), for
 `get_document_text`, which finds it where the town's archive lists it with its text (a meeting from the archive's
 `since` on, once a run has read it); a recording in parts, and a town whose `decisions.csv` was written before the
@@ -197,6 +197,29 @@ isn't searched), for at most `STATE_FALLBACK_SECONDS` (20), and within `STATE_TO
 question, inside the hosted server's deadline. That answer is newest first, has no `by_town`, has `full_text.searched` false and
 why, and `partial`: the towns searched, how many weren't, and that only part of the state was searched. Where
 no town could be searched, it's an error that says so.
+
+`search_decisions` with no `town` searches each state's decisions the same way, through the same function, with
+`decisions` (the words) in its event in place of `query`. The state's search files hold each town's `decisions.csv`,
+read nightly from its site (below), and the function matches words as a town's own file is matched: every word of
+an alternative, each as the start of a word, in the decision or the board's name. It gives the first `limit`
+decisions, newest first, how many match in all, every town with a match (its count, newest and oldest dates), and
+the towns asked for that the files hold no decisions for. Those towns (a site new since the night's files) are read
+from their own sites, as is every town of a state the function can't answer for: not set, an error, a release
+before decisions (which reads the event as a search of no words and answers without `decisions`), or files built
+without decisions (no `decisions` in their meta). Where a state's function can't answer, reading its towns still
+refuses more than `MAX_TOWNS_PER_SEARCH` (100) at once, with why the state's files couldn't be used; where it
+answered but more than 100 towns aren't in its files yet, they're named under `not_in_state_file`, not read. The
+function's wait and those reads together end within `DECISIONS_TOTAL_SECONDS` (38): the towns are read eight at a
+time, and those not read in time are named under `not_searched` (an error where nothing was answered). A search with no state asks the function for each state at once. The answer gives `by_town` (most matches
+first, at most 50; `towns_matched` counts them all), `state_file` (the states searched in their files) and, where
+it was read town by town instead, `town_by_town` with why. One town is always read from its own site.
+
+The night's files (`pipeline/state_search.py`, built by `pipeline/state_search_job.py`) keep the decisions in two
+more tables, `decision_towns` and `decisions`. A base holds every town's; a delta, each town's that differs from the
+base's (by the digest of its `decisions.csv`), which stand for its whole. Each file is saved to disk and read one
+town at a time. A town whose file can't be fetched keeps what it had: a base that's due waits for a night when every
+town whose decisions it holds can be fetched and read, up to `BASE_MAX_DAYS` (14) old. A base from a release before
+decisions is built again the first night.
 
 ## Coverage
 
@@ -387,8 +410,8 @@ bucket, for one) gives the same four methods.
 
 `SiteReader.decisions()` reads each town's `decisions.csv`, eight at a time; a town with a year of
 minutes has about 200 KB. It refuses a search over more than `max_towns` towns at once
-(`MAX_TOWNS_PER_SEARCH`, 100), asking for a town or a smaller state. A reader with one index of every
-town's decisions answers `decisions()` from it instead, with no such limit.
+(`MAX_TOWNS_PER_SEARCH`, 100), asking for a town or a smaller state. A search across towns reads only the
+towns the state's search files can't answer for (above).
 
 A file that can't be read (the site down, an answer that isn't the file) is an error that says so. In
 a search across towns, a town whose decisions can't be read is left out, and the answer names it under

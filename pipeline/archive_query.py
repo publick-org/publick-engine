@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from pipeline import document_search, state_search_lambda
 from pipeline.coverage_query import Coverage
-from pipeline.meetings_query import (STATE_CODE, Meetings, QueryError, ReadError, Town, _any_of, _dates, _has_all,
+from pipeline.meetings_query import (STATE_CODE, Meetings, QueryError, ReadError, StateUnavailable, Town, _any_of, _dates, _has_all,
                                      _has_any, _words)
 
 ARCHIVE_FORMAT = "publick-archive"
@@ -109,10 +109,6 @@ BY_TOWN_NOTE = ("by_town gives each town whose documents match (most first, at m
                 "state's search file, within the board, kind and dates asked for.")
 
 
-class StateUnavailable(Exception):
-    """The state search function couldn't answer: the state is searched town by town instead."""
-
-
 class StateSearch:
     """The state search function, invoked by its name (STATE_SEARCH_ENV); or, with no name, none."""
 
@@ -140,11 +136,30 @@ class StateSearch:
                end: str | None, board: str | None, sort: str, limit: int) -> dict:
         """{"total", "results"} from the function; StateUnavailable where it isn't set up, fails, answers with an
         error, or doesn't answer within its seconds."""
+        out = self._invoke({"state": state, "query": text, "towns": towns, "kind": kind, "start": start, "end": end,
+                            "board": board, "sort": sort, "limit": limit, "seconds": STATE_FUNCTION_SECONDS,
+                            "town_limit": BY_TOWN_LIMIT})
+        if " OR " in (document_search.match_query(text) or "") and out.get("alternatives") is not True:
+            raise StateUnavailable("its release reads OR as a word, not as alternatives")
+        return out
+
+    def decisions(self, state: str, text: str, towns: list[str], kind: str | None, start: str | None,
+                  end: str | None, limit: int) -> dict:
+        """{"decisions": true, "total", "results", "by_town", "missing"} from the function's search of the state's
+        decisions; StateUnavailable as search() gives it, and where its release or the state's files have no
+        decisions."""
+        if len(towns) > state_search_lambda.MAX_TOWNS:
+            raise StateUnavailable(f"the state has more towns than one search names ({len(towns)})")
+        out = self._invoke({"state": state, "decisions": text, "towns": towns, "kind": kind, "start": start,
+                            "end": end, "limit": limit, "seconds": STATE_FUNCTION_SECONDS})
+        if out.get("decisions") is not True:
+            raise StateUnavailable("its release doesn't search decisions")
+        return out
+
+    def _invoke(self, event: dict) -> dict:
+        """The function's answer to event, with "total" and "results"; StateUnavailable where there's none."""
         if not self.function:
             raise StateUnavailable("it isn't set up for this server")
-        event = {"state": state, "query": text, "towns": towns, "kind": kind, "start": start, "end": end,
-                 "board": board, "sort": sort, "limit": limit, "seconds": STATE_FUNCTION_SECONDS,
-                 "town_limit": BY_TOWN_LIMIT}
 
         def invoke():
             answer = self.client().invoke(FunctionName=self.function, InvocationType="RequestResponse",
@@ -172,8 +187,6 @@ class StateSearch:
             raise StateUnavailable("it answered with an error" + (f" ({why})" if isinstance(why, str) else ""))
         if not isinstance(out.get("total"), int) or not isinstance(out.get("results"), list):
             raise StateUnavailable("its answer wasn't one this reads")
-        if " OR " in (document_search.match_query(text) or "") and out.get("alternatives") is not True:
-            raise StateUnavailable("its release reads OR as a word, not as alternatives")
         return out
 
 

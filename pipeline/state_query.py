@@ -15,6 +15,11 @@ the delta's are scored again with the base's statistics (its rows, their average
 phrase), since bm25() in the small delta weighs words by the delta's own counts. The words are the engine's
 match_query(), with a word of one or two letters matched whole (not as the start of a longer word). The search stops
 after document_search.SEARCH_SECONDS.
+
+A search of decisions (decisions()) reads the base's decisions of the towns the delta holds none for, and the
+delta's: a town's decisions in the delta stand for its whole in the base. It matches words as the meetings server
+does in a town's decisions.csv (meetings_query._has_any()), over each decision's words column: the rows holding each
+word of an alternative (instr()) are checked by that function, so a match is the same one a town's own file gives.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from pathlib import Path
 
 from pipeline import document_search
 from pipeline.document_search import MAX_MATCHES, PROGRESS_STEPS, TOKENIZER, match_query
+from pipeline.meetings_query import DECISION_COLUMNS
 
 POINTER_FORMAT, POINTER_VERSION = "publick-statesearch-pointer", 1
 FORMAT, VERSION = "publick-statesearch", "1"
@@ -412,6 +418,89 @@ def by_town(db, stats, query, towns, kind, start, end, board_words, deadline,
         out.append({"town": slug, "count": count[slug], "newest": newest.get(slug), "oldest": oldest.get(slug),
                     "best": r})
     return out, len(count)
+
+
+class NoDecisions(StateFileError):
+    """A state's files from a release before decisions: the towns' own files are read instead."""
+
+
+def _holds_decisions(db: sqlite3.Connection, schema: str) -> bool:
+    """Whether a file was built with the towns' decisions: its meta counts them (a file built without them, or by a
+    release before them, doesn't)."""
+    if db.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None:
+        return False  # the empty delta of a pointer that names none
+    return db.execute(f"SELECT 1 FROM {schema}.meta WHERE key = 'decisions'").fetchone() is not None
+
+
+def decisions(db: sqlite3.Connection, groups: list[list[str]], towns: list[str] | None, kind: str | None,
+              start: str | None, end: str | None, limit: int, has_any, seconds: float | None = None
+              ) -> tuple[list[dict], int, list[dict], list[str]]:
+    """The decisions of both files that have every word of one of groups (each as the start of a word, has_any
+    deciding), within the towns (slugs), kind and dates, newest first: the first limit, each with decisions.csv's
+    columns and its town; how many match in all; each town with a match (its count, newest and oldest dates), most
+    first; and the towns asked for that the files hold no decisions for. NoDecisions where neither file has them;
+    SearchTooLong past seconds (SEARCH_SECONDS if not given)."""
+    halves = [prefix for prefix in ("main.", "d.") if _holds_decisions(db, prefix.rstrip("."))]
+    if not halves:
+        raise NoDecisions("the state's files have no decisions yet")
+    seconds = document_search.SEARCH_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
+    db.set_progress_handler(lambda: time.monotonic() > deadline, PROGRESS_STEPS)
+    db.create_function("has_any", 2, lambda g, words: has_any(json.loads(g), words), deterministic=True)
+    try:
+        return _decisions(db, halves, groups, towns, kind, start, end, limit)
+    except sqlite3.OperationalError as error:
+        if time.monotonic() > deadline:
+            raise SearchTooLong(f"the state's search took longer than {seconds:g} seconds") from None
+        raise error
+    finally:
+        db.set_progress_handler(None, 0)
+
+
+def _decisions(db, halves, groups, towns, kind, start, end, limit):
+    words = " OR ".join("(" + " AND ".join(["instr(x.words, ?) > 0"] * len(g)) + ")" for g in groups)
+    where, args = [f"({words})", "has_any(?, x.words)"], [w for g in groups for w in g] + [json.dumps(groups)]
+    if towns is not None:
+        where.append("w.slug IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps(towns))
+    if kind:
+        where.append("lower(coalesce(x.kind, '')) = ?")
+        args.append(kind)
+    if start:
+        where.append("coalesce(x.meeting_date, '') >= ?")
+        args.append(start)
+    if end:
+        where.append("coalesce(x.meeting_date, '') <= ?")
+        args.append(end)
+    matches = []
+    for prefix in halves:
+        replaced = (" AND w.slug NOT IN (SELECT slug FROM d.decision_towns)"
+                    if prefix == "main." and "d." in halves else "")
+        matches += [(prefix, *r) for r in db.execute(
+            f"SELECT x.id, w.slug, coalesce(x.meeting_date, '') FROM {prefix}decisions x "
+            f"JOIN {prefix}decision_towns w ON w.id = x.town_id WHERE {' AND '.join(where)}{replaced}", args)]
+    # Newest first, then the town (as a town-by-town search sorts them), each town's in its file's order.
+    matches.sort(key=lambda m: (m[0] != "main.", m[1]))
+    matches.sort(key=lambda m: (m[3], m[2]), reverse=True)
+    counts: dict[str, list] = {}
+    for _, _, slug, day in matches:
+        c = counts.setdefault(slug, [0, day, day])
+        c[0] += 1
+        c[1], c[2] = max(c[1], day), min(c[2], day)
+    by_town = [{"town": t, "count": c[0], "newest": c[1] or None, "oldest": c[2] or None}
+               for t, c in sorted(counts.items(), key=lambda x: (-x[1][0], x[0]))]
+    found = []
+    cols = ", ".join(f"x.{c}" for c in DECISION_COLUMNS)
+    for prefix, row_id, slug, _ in matches[:limit]:
+        row = db.execute(f"SELECT {cols} FROM {prefix}decisions x WHERE x.id = ?", (row_id,)).fetchone()
+        found.append({"town": slug, **dict(zip(DECISION_COLUMNS, row, strict=True))})
+    missing = []
+    if towns:
+        held = set()
+        for prefix in halves:
+            held |= {s for (s,) in db.execute(f"SELECT slug FROM {prefix}decision_towns")}
+        missing = sorted(set(towns) - held)
+    return found, len(matches), by_town, missing
 
 
 def folder() -> Path:

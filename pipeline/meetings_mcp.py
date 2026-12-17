@@ -31,7 +31,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, Icon, ToolAnnotations
 from pydantic import Field
 
-from pipeline.archive_query import Archive
+from pipeline.archive_query import Archive, StateSearch
 from pipeline.coverage_query import Coverage
 from pipeline.meetings_query import (MAX_TOWNS_PER_SEARCH, NETWORK, Meetings, QueryError, Reader, Scope,
                                      SiteReader)
@@ -295,10 +295,12 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     """The server for a scope. Its instructions name the states its towns are in as the town list gives them when
     it's built: a server kept for a long time names a new state only once it's built again."""
     reader = reader or SiteReader(network)
-    meetings = Meetings(reader, scope)
+    # The state search function, for a search by state of documents and of decisions.
+    state_search = StateSearch.from_env()
+    meetings = Meetings(reader, scope, state_search=state_search)
     covered, states = coverage(reader, scope)
     coverage_files = Coverage(meetings)
-    archive = Archive(meetings, coverage=coverage_files)
+    archive = Archive(meetings, state_search=state_search, coverage=coverage_files)
     one_town = scope.town is not None
     town_help = (f"Always {scope.town}; may be left out." if one_town
                  else "The town, as its site names it: gloucester-ma.")
@@ -421,7 +423,10 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "The place to look for what was decided. "
                              + ("" if one_town else "Narrow it to a town (town) or a state (state, ma). ")
                              + "kind: decided, recommended or procedural; dates as YYYY-MM-DD. "
-                             "towns_searched counts the towns whose decisions were read.")
+                             "towns_searched counts the towns whose decisions were read"
+                             + ("." if one_town else
+                                "; by_town gives each town with a match (most first, at most 50, with how many and "
+                                "the newest and oldest dates), and towns_matched counts them all."))
     async def search_decisions(
             text: Annotated[str, about(
                 "Words that must all be found, each as the start of a word, in the decision or the board's name, "
@@ -434,8 +439,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             state: Annotated[str | None, about(
                 f"{scope.town}'s state's two-letter code; may be left out." if one_town else
                 "A state's two-letter code, such as ma, to search the decisions of Publick's towns in it (not the "
-                "state's other towns). A search of more than "
-                f"{MAX_TOWNS_PER_SEARCH} towns at once may be refused: then name a town.")] = None,
+                "state's other towns), from Publick's search file for the state. Where that can't be used just now, "
+                f"a search of more than {MAX_TOWNS_PER_SEARCH} towns at once is refused: then name a town.")] = None,
             kind: Annotated[str | None, about(
                 "decided, recommended or procedural; every kind if left out.")] = None,
             date_from: DateFrom = None,
