@@ -313,6 +313,79 @@ def test_a_title_naming_the_meeting_taken_off_is_its_own():
     assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
 
 
+def caucus_taken_off(off_at=None):
+    # The 18:45 listing taken off is a caucus by its page's address alone; the 19:00 one is the regular meeting.
+    meetings = removed_meetings(off_at)
+    meetings["ical-5974"]["source_url"] = "https://www.somerville.k12.ma.us/event/school-committee-caucus-for-2027/"
+    meetings["ical-938"]["source_url"] = "https://www.somerville.k12.ma.us/event/regular-school-committee-meeting-8/"
+    return meetings
+
+
+@pytest.mark.parametrize("off_at", [None, "2026-12-07T19:30:00-05:00", "2026-12-09T09:05:00-05:00"])
+def test_a_listing_taken_off_that_names_another_kind_of_meeting_isnt_the_recordings(off_at):
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Meeting - December 7, 2026"}
+    assert recordings.match(recording, caucus_taken_off(off_at), alone=True) == ("ical-938", "matched")
+    # Not where the source has another recording of the board that day: it may be the caucus's.
+    assert recordings.match(recording, caucus_taken_off(off_at)) == (None, "2 meetings that day")
+
+
+def test_a_title_naming_what_the_listing_taken_off_names_is_its_own_or_a_tie():
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Caucus 12/7/26"}
+    assert recordings.match(recording, caucus_taken_off(), alone=True) == (None, "2 meetings that day")
+    recording["title"] = "School Committee Caucuses - December 7, 2026"
+    assert recordings.match(recording, caucus_taken_off(), alone=True) == (None, "2 meetings that day")
+
+
+@pytest.mark.parametrize("listed_url, taken_url", [
+    # The meeting still listed says the same: nothing tells them apart.
+    ("https://example.org/event/school-committee-caucus/", "https://example.org/event/school-committee-caucus-2/"),
+    # An address that doesn't name the board says nothing.
+    ("https://example.org/Calendar.aspx?ID=1", "https://example.org/Calendar.aspx?ID=2"),
+    ("https://example.org/event/regular-meeting/", "https://example.org/event/caucus-for-2027/"),
+    # Words before the board's name (a town's, a district's) aren't read.
+    ("https://example.org/event/school-committee/", "https://example.org/event/westbrook-school-committee/"),
+    # Words for the page, or how the meeting is held, not which meeting it is.
+    ("https://example.org/event/school-committee/", "https://example.org/event/school-committee-agenda-details/"),
+    ("https://example.org/event/school-committee/", "https://example.org/event/school-committee-meeting-zoom.pdf"),
+    # The meeting still listed names something the recording's title doesn't: the title names neither more.
+    ("https://example.org/event/school-committee-budget-hearing/", "https://example.org/event/school-committee-caucus/"),
+    # No address.
+    (None, None),
+])
+def test_a_listing_taken_off_that_names_nothing_else_stays_a_tie(listed_url, taken_url):
+    meetings = removed_meetings(None)
+    meetings["ical-938"]["source_url"] = listed_url
+    meetings["ical-5974"]["source_url"] = taken_url
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Meeting - December 7, 2026"}
+    assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
+
+
+def test_a_recording_with_no_title_stays_a_tie():
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": " "}
+    assert recordings.match(recording, caucus_taken_off(), alone=True) == (None, "2 meetings that day")
+
+
+def test_only_a_listing_taken_off_is_left_out_for_naming_another_kind():
+    # Both still listed, the caucus by its address alone: still a tie, as a listed meeting may be held.
+    meetings = caucus_taken_off()
+    meetings["ical-5974"]["listed"] = True
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Meeting - December 7, 2026"}
+    assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
+    # Both taken off: none still listed to go to.
+    meetings = caucus_taken_off()
+    meetings["ical-938"]["listed"] = False
+    assert recordings.match(recording, meetings, alone=True) == (None, "2 meetings that day")
+
+
+def test_a_listing_taken_off_named_by_its_title_is_left_out_too():
+    meetings = removed_meetings(None)
+    meetings["ical-5974"]["title"] = "School Committee Budget Workshop"
+    recording = {"board": "School Committee", "date": "2026-12-07", "title": "School Committee Meeting - December 7, 2026"}
+    assert recordings.match(recording, meetings, alone=True) == ("ical-938", "matched")
+    recording["title"] = "School Committee Budget Workshop - December 7, 2026"
+    assert recordings.match(recording, meetings, alone=True) == ("ical-5974", "matched")
+
+
 def test_a_short_name_of_the_board_is_read_only_as_a_word():
     meetings = kind_meetings()
     for m in meetings.values():
