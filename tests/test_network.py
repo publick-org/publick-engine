@@ -1198,6 +1198,12 @@ def test_canaries_cover_every_kind_of_town_with_the_fewest(tmp_path):
     # Salem and Keene have nothing the others don't (aliases aren't a source).
     assert network.canaries(root) == ["beverly-ma", "gloucester-ma", "manchester-nh"]
     assert network.canaries(root, ["salem-ma", "keene-nh"]) == ["keene-nh", "salem-ma"]
+    # A town whose daily runs on another runner (the daily worker's AWS) is a kind of town of its own.
+    salem = root / "towns" / "salem-ma" / "config" / "salem.toml"
+    salem.write_text(salem.read_text() + '[runs]\ndaily = "aws"\nmemory = 7168\n')
+    assert network.town_features(network.town_config(root, "salem-ma")) == {
+        "state:Massachusetts", "table:meetings", "meetings:civicplus", "table:runs", "runs:daily=aws"}
+    assert network.canaries(root) == ["beverly-ma", "gloucester-ma", "manchester-nh", "salem-ma"]
 
 
 def test_collecting_a_towns_batch_of_summaries_publishes_it_again(tmp_path, steps, monkeypatch):
@@ -2815,15 +2821,64 @@ def test_an_engine_move_with_other_inputs_and_versions_that_can_t_be_told(tmp_pa
     canaries = network.canaries(root)
     (root / "engine-version").write_text("v1.150.10\n")
     assert planned(["engine-version"], since=since, engine_canaries=True) == sorted(canaries)
-    # With a state's layer: the canaries and that state's towns; with the daily worker: every town.
+    # With a state's layer: the canaries and that state's towns; with the daily worker: the canaries alone.
     assert planned(["engine-version", "defaults/states/nh.toml"], since=since, engine_canaries=True) \
         == sorted(set(canaries) | {"manchester-nh", "keene-nh"})
-    assert len(planned(["engine-version", "workers/daily-town.sh"], since=since, engine_canaries=True)) == 4
+    assert planned(["engine-version", "workers/daily-town.sh"], since=since, engine_canaries=True) == sorted(canaries)
     # The same version, or a commit to compare with that isn't there: every town.
     (root / "engine-version").write_text("v1.150.9 \n")
     assert len(planned(["engine-version"], since=since, engine_canaries=True)) == 4
     (root / "engine-version").write_text("v1.150.10\n")
     assert len(planned(["engine-version"], since="0" * 40, engine_canaries=True)) == 4
+
+
+def test_a_daily_worker_change_s_publish_takes_the_canaries_alone(tmp_path, capsys):
+    root = make_root(tmp_path, ("gloucester-ma", "salem-ma", "manchester-nh", "keene-nh"))
+    for name, text in {"gloucester": '[town]\nstate_abbr = "MA"\n[permits]\nfile = "x"\n',
+                       "salem": '[town]\nstate_abbr = "MA"\n',
+                       "manchester": '[town]\nstate_abbr = "NH"\n[seeclickfix]\nplace = 1\n',
+                       "keene": '[town]\nstate_abbr = "NH"\n'}.items():
+        next((root / "towns").glob(f"{name}-*/config")).joinpath(f"{name}.toml").write_text(text)
+    (root / "engine-version").write_text("v1.150.9\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    since = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    planned = lambda changed, **kw: sorted(sum(batches(network.plan(root, changed=changed, **kw)), []))  # noqa: E731
+    canaries = sorted(network.canaries(root))
+    assert len(canaries) < 4
+    # The daily worker alone, either file or both: the canaries, with a notice that the rest take it at their next run.
+    capsys.readouterr()
+    assert planned(["workers/daily-town.sh"], since=since, engine_canaries=True) == canaries
+    assert "workers/daily-town.sh" in capsys.readouterr().err
+    assert planned(["workers/daily_aws.py"], since=since, engine_canaries=True) == canaries
+    assert planned(list(network.WORKER_FILES), since=since, engine_canaries=True) == canaries
+    # With an engine moved to a newer release: still the canaries alone.
+    (root / "engine-version").write_text("v1.150.10\n")
+    assert planned(["workers/daily-town.sh", "engine-version"], since=since, engine_canaries=True) == canaries
+    # With an engine moved back: every town.
+    (root / "engine-version").write_text("v1.150.8\n")
+    assert len(planned(["workers/daily-town.sh", "engine-version"], since=since, engine_canaries=True)) == 4
+    (root / "engine-version").write_text("v1.150.9\n")
+    # With a layer every town reads: every town, and no notice about the worker.
+    capsys.readouterr()
+    assert len(planned(["workers/daily_aws.py", "defaults/network.toml"], since=since, engine_canaries=True)) == 4
+    assert "daily worker" not in capsys.readouterr().err
+    # With a state's layer: the canaries and that state's towns.
+    assert planned(["workers/daily_aws.py", "defaults/states/nh.toml"], since=since, engine_canaries=True) \
+        == sorted(set(canaries) | {"manchester-nh", "keene-nh"})
+    # With a town's own change: the canaries and that town.
+    other = next(t for t in ("salem-ma", "keene-nh") if t not in canaries)
+    config = next((root / "towns" / other / "config").glob("*.toml"))
+    config.write_text(config.read_text() + 'name = "Elsewhere"\n')
+    changed = ["workers/daily-town.sh", str(config.relative_to(root))]
+    assert planned(changed, since=since, engine_canaries=True) == sorted(canaries + [other])
+    # A pull request's plan (no engine_canaries), or no commit to compare with: every town, as before.
+    assert len(planned(["workers/daily-town.sh"], since=since)) == 4
+    assert len(planned(["workers/daily-town.sh"], engine_canaries=True)) == 4
+    # Among the towns asked for, the network's canaries there.
+    assert planned(["workers/daily-town.sh"], since=since, engine_canaries=True, only=canaries[:1]) == canaries[:1]
 
 
 def test_only_a_release_is_a_version_to_compare():
