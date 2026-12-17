@@ -62,6 +62,12 @@ class Reader:
     # Whether its own run judges whether its documents have gone missing, from its listing as it reads it
     # (pipeline/fetch_meetingdocs_meetings.py), in place of the store's judgement after the run (quiet()).
     judges_documents: bool = False
+    # For a reader that adds what it read to its store only at its run's end, and is read holding a vendor's turn
+    # (pipeline/archive_listing.py): the caps the archive's listing pass gives it, sized to fit a turn, in place of
+    # lifting them; and the status fields that pass carries from one pass to the next (what it ruled out: a scratch
+    # copy starts with no status), so a pass doesn't spend its turn reading again what an earlier one set aside.
+    turn_caps: dict[str, int] | None = None
+    carried: tuple[str, ...] = ()
 
     @property
     def status_file(self) -> str:

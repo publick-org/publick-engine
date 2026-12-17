@@ -1481,6 +1481,12 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
             "listed_from": (listing or {}).get("listed_from"),
             "listed": sum(1 for w in listed if w["key"] not in by_url),
             "listing_complete": (listing or {}).get("complete") if listing else None,
+            # A listing step with more to read on its next pass, having got somewhere on this one (archive_listing: a
+            # reader capped to its turn, or one stopped for time that was still listing); and one put off for a
+            # vendor's turn.
+            "listing_more": any((step or {}).get("more") for step in ((listing or {}).get("steps") or {}).values()),
+            "listing_turn_wait": any((step or {}).get("turn_wait")
+                                     for step in ((listing or {}).get("steps") or {}).values()),
             "errors": errors}
 
 

@@ -127,7 +127,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     now = now or datetime.now(tz)
     stamp = now.isoformat(timespec="seconds")
     settings = config["archive"]
-    base_url = config["meetings"]["base_url"]
+    # The Archive Center's site: [archive] base_url where [meetings] names none (a town whose other reader is a
+    # portal), else [meetings]'.
+    base_url = settings.get("base_url") or config["meetings"]["base_url"]
     since = settings["minutes_since"]
 
     page = client.get(base_url.rstrip("/") + "/" + settings["index"].lstrip("/"))

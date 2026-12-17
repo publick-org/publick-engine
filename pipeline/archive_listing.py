@@ -79,7 +79,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pipeline import data_format, identity, meeting_sources, meeting_store, packets, update
-from pipeline.http import LISTING_ENV, FetchError, gate_slug
+from pipeline.http import GATE_ERROR_KIND, LISTING_ENV, FetchError, gate_slug
 from pipeline.meeting_store import load_store, meetings_dir
 
 FORMAT, VERSION = "publick-archive-listing", 1
@@ -91,7 +91,7 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
             "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
             "max_rechecks_per_run", "max_index_checks_per_run", "max_collections_per_run", "max_past_agendas_per_run",
-            "max_past_pages")
+            "max_past_pages", "max_page_reads_per_run")
 NOT_CAPS = ("max_per_run", "backfill_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
             "max_run_minutes", "max_history_requests")
 CAP = 100_000
@@ -180,7 +180,27 @@ def open_window(config: dict, since: str) -> dict:
     for name in READER_TABLES:
         if isinstance(opened.get(name), dict):
             walk(opened[name], True)
+            # A reader that adds what it read to its store only at its run's end, read holding a vendor's turn (its
+            # step stopped after TURN_STEP_SECONDS, saving nothing, since it holds nothing yet), has its caps set to
+            # what fits a turn instead (Reader.turn_caps): the step ends within it and saves what it read, and the
+            # pass's kept store carries those meetings to the next pass, which goes on from them.
+            caps = getattr(reader_of_table(name), "turn_caps", None)
+            if caps:
+                opened[name].update(caps)
     return opened
+
+
+def reader_of_table(table: str):
+    """The Reader (pipeline/meeting_reader.py) of the meeting source whose table this is, or None."""
+    found = next((s for s in meeting_sources.SOURCES if s.table == table), None)
+    return getattr(importlib.import_module(found.module), "READER", None) if found and found.module else None
+
+
+def reader_of_step(source: update.Source):
+    """The Reader of the meeting source a step of the pass runs, or None (the city's listings, the Archive Center)."""
+    module = source.args[1] if source.args[:1] == ("step",) else source.module
+    found = next((s for s in meeting_sources.SOURCES if s.module == module), None)
+    return getattr(importlib.import_module(module), "READER", None) if found else None
 
 
 def open_constants(since: str, today: date) -> None:
@@ -271,6 +291,48 @@ def scratch_copy(config_dir: Path, data_dir: Path, into: Path) -> Path:
         if blocked:
             (meetings_dir(copied / "data") / path.name).write_text(json.dumps(blocked), encoding="utf-8")
     return copied
+
+
+def written_statuses(folder: Path, before: dict[str, float]) -> dict[str, dict]:
+    """The status files a step's readers wrote (any written since before, their times), by name."""
+    found = {}
+    for path in folder.glob("*status.json"):
+        if before.get(path.name) == path.stat().st_mtime:
+            continue
+        try:
+            status = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(status, dict):
+            found[path.name] = status
+    return found
+
+
+def left_more(statuses: dict[str, dict]) -> bool:
+    """Whether a capped reader's run left meetings waiting for its caps (Waiting's meetings_waiting): pages not read
+    to place them, or documents not saved. A page that failed isn't waiting: its reader tries it on its own terms."""
+    return any((status.get("meetings_waiting") or 0) > 0 for status in statuses.values())
+
+
+def carried_notes(reader, statuses: dict[str, dict]) -> dict[str, dict]:
+    """The fields of a reader's status (Reader.carried) the pass carries to the next, by status file."""
+    keys = getattr(reader, "carried", ()) or ()
+    return {name: {k: status[k] for k in keys if k in status} for name, status in statuses.items()
+            if any(k in status for k in keys)}
+
+
+def put_carried(folder: Path, carried: dict) -> None:
+    """An earlier pass's carried notes written into the scratch copy's status files, beside what's there (a reader's
+    blocks): the reader's run reads them as its last status."""
+    for name, notes in (carried or {}).items():
+        if not isinstance(notes, dict) or "/" in name or not name.endswith("status.json"):
+            continue
+        path = folder / name
+        try:
+            status = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except (OSError, ValueError):
+            status = {}
+        path.write_text(json.dumps({**(status if isinstance(status, dict) else {}), **notes}), encoding="utf-8")
 
 
 def status_errors(folder: Path, before: dict[str, float]) -> list[str]:
@@ -426,7 +488,8 @@ def ran_days_ago(step: dict, now: datetime, days: int) -> bool:
 def step_due(step: dict | None, now: datetime, version: int = 1, relist_days: int | None = None) -> bool:
     """Whether a step of the pass is to run: never run, run at an earlier version than its reader's now (version,
     step_version()), stopped for time or with the run (it runs again the next night, going on from what it read,
-    unless MAX_TIMEOUTS nights running listed nothing new), failed RELIST_DAYS or more ago (a host that refused it
+    unless MAX_TIMEOUTS nights running listed nothing new), ended with more to read (a reader capped to its turn),
+    failed RELIST_DAYS or more ago (a host that refused it
     isn't asked nightly), or, with relist_days (a town with no daily run of its own), ended ok relist_days or more
     ago."""
     if not step:
@@ -436,7 +499,7 @@ def step_due(step: dict | None, now: datetime, version: int = 1, relist_days: in
         if not isinstance(ran, int) or ran < version:
             return True
         return relist_days is not None and ran_days_ago(step, now, relist_days)
-    if step.get("not_run") or step.get("stopped") or (step.get("timed_out")
+    if step.get("not_run") or step.get("stopped") or step.get("more") or (step.get("timed_out")
                                                       and step.get("timeouts", 1) < MAX_TIMEOUTS):
         return True
     return ran_days_ago(step, now, RELIST_DAYS)
@@ -483,19 +546,21 @@ def refresh(listing: dict | None, config: dict) -> dict | None:
     return {**listing, "steps": steps, "complete": complete}
 
 
-def turns(gate, names: list[str]) -> list[str] | None:
+def turns(gate, names: list[str], why: list | None = None) -> list[str] | None:
     """Each named vendor's (or host's) turn at the gate, taken for a listing step: the names held, [] without a
-    gate, or None if one had no turn free (or its gate failed), with those taken before it let go. A name the gate
-    doesn't limit (VendorGate.limits()) takes none."""
+    gate, or None if one had no turn free (or its gate failed), with those taken before it let go, and the
+    FetchError's kind added to why. A name the gate doesn't limit (VendorGate.limits()) takes none."""
     if gate is None:
         return []
     taken = []
     for name in filter(gate.limits, names):
         try:
             gate.enter(name)
-        except FetchError:
+        except FetchError as e:
             for held in [*taken, name]:
                 gate.release(held)
+            if why is not None:
+                why.append(e.kind)
             return None
         taken.append(name)
     return taken
@@ -564,25 +629,32 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                 if source.name not in due_names:
                     continue
                 vendor = step_vendor(source)
+                earlier_step = steps.get(source.name) or {}
+                # What an earlier pass's run of the step set aside (Reader.carried), kept on whatever this one does.
+                carried = {"carried": earlier_step["carried"]} if earlier_step.get("carried") else {}
+                counted = {**({"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}), **carried}
                 if skip_vendors and (vendor in skip_vendors
                                      or vendor is None and step_hosts(source, config) & set(skip_vendors)):
                     # A reader named by its hosts (the city's listings) waits when one of the hosts it's set to read
                     # is held back; a vendor held back elsewhere doesn't hold it up.
-                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **(
-                        {"timeouts": steps[source.name]["timeouts"]} if (steps.get(source.name) or {}).get("timeouts")
-                        else {}), "error": f"not run: {vendor or 'a vendor'} is held back tonight"}
+                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
+                                          "error": f"not run: {vendor or 'a vendor'} is held back tonight"}
                     continue
                 if (needed := NEEDS.get(source.name)) and not (steps.get(needed) or {}).get("ok"):
                     why = "wasn't run" if (steps.get(needed) or {}).get("not_run") else "failed"
-                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp,
+                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **carried,
                                           "error": f"not run: {needed} {why}"}
                     continue
-                earlier_step = steps.get(source.name) or {}
-                counted = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
                 # The step's turns first: a wait for one is the pass's time too.
-                if (taken := turns(gate, [vendor] if vendor else sorted(step_hosts(source, config)))) is None:
-                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
-                                          "error": f"not run: no turn free at {vendor or 'its hosts'} tonight"}
+                why = []
+                if (taken := turns(gate, [vendor] if vendor else sorted(step_hosts(source, config)), why)) is None:
+                    # Put off for a turn: due the next pass (turn_wait: the run says so, and waits its turn longer).
+                    # A gate that failed isn't a busy vendor: due the next pass, but no reason to come back sooner.
+                    failed = GATE_ERROR_KIND in why
+                    steps[source.name] = {"ok": False, "not_run": True, **({} if failed else {"turn_wait": True}),
+                                          "at": stamp, **counted,
+                                          "error": f"not run: the vendor gate failed at {vendor or 'its hosts'}"
+                                          if failed else f"not run: no turn free at {vendor or 'its hosts'} tonight"}
                     continue
                 try:
                     left = None if timeout is None else timeout - (datetime.now().timestamp() - started)  # noqa: DTZ005 (a duration)
@@ -596,8 +668,10 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                     capped = bool(taken) and (left is None or left > TURN_STEP_SECONDS)
                     left = TURN_STEP_SECONDS if capped else left
                     folder_now = meetings_dir(scratch / "data")
+                    put_carried(folder_now, earlier_step.get("carried"))
                     before = {p.name: p.stat().st_mtime for p in folder_now.glob("*status.json")}
-                    listed_before = {w["key"] for w in listed_links(load_store(scratch / "data"))}
+                    store_before = load_store(scratch / "data")
+                    listed_before = {w["key"] for w in listed_links(store_before)}
                     # Asked to stop STOP_GRACE before its share is up, to save what it read within it.
                     running = (source.name, counted)
                     result = run_step(source, town, None if left is None else max(left - STOP_GRACE, 1.0), env,
@@ -619,11 +693,29 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                                                                         else ", listing nothing more")
                     if timeouts >= MAX_TIMEOUTS:
                         error = f"{error}; {timeouts} nights running, so tried weekly from now"
+                reader = reader_of_step(source)
+                statuses = written_statuses(folder_now, before)
+                carried = carried_notes(reader, statuses) or earlier_step.get("carried")
+                # A reader capped to its turn (Reader.turn_caps) that left meetings waiting for its caps ends with more
+                # to read: not done, so the next pass runs it again, if this one got somewhere (a meeting placed, a
+                # document listed). One that got nowhere fails, and is tried after RELIST_DAYS, not every pass.
+                capped_out = error is None and bool(getattr(reader, "turn_caps", None)) and left_more(statuses)
+                # Somewhere: a document listed, a page read, or what it set aside changed (a page that failed counted
+                # towards its tries, a meeting found another body's). With no kept store each pass starts over, so
+                # none is.
+                progressed = kept != UNREADABLE and (
+                    bool(new) or any((s.get("pages_read") or 0) > 0 for s in statuses.values())
+                    or carried_notes(reader, statuses) != (earlier_step.get("carried") or {}))
+                if capped_out:
+                    error = ("read what fits its turn; more to read, on the next pass" if progressed
+                             else "read what fits its turn, and got no further: tried again later")
                 version = step_version(source.name, config)
                 for item in links(listed, store, since, today):
                     found.setdefault(item["key"], item)
                 steps[source.name] = {"ok": error is None, "at": stamp, **({"version": version} if version > 1 else {}),
                                       **({"error": error} if error else {}),
+                                      **({"more": True} if (capped_out and progressed) or (timed_out and new) else {}),
+                                      **({"carried": carried} if carried else {}),
                                       **({"timed_out": True, "timeouts": timeouts, "listed": new} if timed_out else {}),
                                       **({"warnings": len(warnings), "first_warnings": warnings[:3]} if warnings else {})}
                 running = None

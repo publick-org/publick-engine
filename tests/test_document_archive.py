@@ -1211,6 +1211,19 @@ def test_the_listings_links_are_archived_with_the_datas_newest_first(tmp_path, b
     summary = archive.run(town(since="2025-01-01"), Client({}), store, archive.ArchiveStore(storage), NOW, 200,
                           listing=found)
     assert summary["wanted"] == 0 and summary["listed"] == 0
+    assert summary["listing_more"] is False
+    # A listing step with more to read on its next pass is said.
+    more = {**found, "complete": False, "steps": {"Fetch Open Meetings portal meetings": {"ok": False, "more": True}}}
+    summary = archive.run(town(since="2025-01-01"), Client({}), store, archive.ArchiveStore(storage), NOW, 200,
+                          listing=more)
+    assert summary["listing_more"] is True and summary["listing_complete"] is False
+    assert summary["listing_turn_wait"] is False
+    # One put off for a vendor's turn is said apart.
+    wait = {**found, "complete": False,
+            "steps": {"Fetch Open Meetings portal meetings": {"ok": False, "not_run": True, "turn_wait": True}}}
+    summary = archive.run(town(since="2025-01-01"), Client({}), store, archive.ArchiveStore(storage), NOW, 200,
+                          listing=wait)
+    assert summary["listing_turn_wait"] is True and summary["listing_more"] is False
 
 
 def test_a_listed_link_the_data_has_since_held_isnt_downloaded(tmp_path, bucket):

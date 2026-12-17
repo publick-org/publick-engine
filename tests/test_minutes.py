@@ -80,6 +80,13 @@ def test_collects_minutes_since_start_date_only(config, tmp_path):
     assert [u for u in again.urls if "ADID=" in u] == [], "saved minutes are not downloaded again"
 
 
+def test_the_archive_centers_site_can_be_its_own_tables(config, tmp_path):
+    # A town whose other reader is a portal has no [meetings] base_url: [archive] gives the Archive Center's site.
+    config = {**config, "meetings": {k: v for k, v in config["meetings"].items() if k != "base_url"},
+              "archive": {**config["archive"], "base_url": config["meetings"]["base_url"]}}
+    assert fetch_minutes.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)["minutes_added"] > 0
+
+
 def test_minutes_attach_to_recorded_meeting(config, tmp_path):
     fetch_meetings.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
     page = (FIXTURES / "civicplus_archive_index.html").read_text()

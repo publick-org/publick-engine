@@ -222,6 +222,67 @@ def test_no_config_where_the_helper_stops_or_finds_no_reader(network):  # noqa: 
         archive_only.detect(town, FakeClient([]), network, today=TODAY)
 
 
+def rhode_island_entry(name="Warren", **extra):
+    return {"geoid": "4473760", "slug": f"{name.lower()}-ri", "name": name, "kind": "town", "state": "RI",
+            "population": 10000, "prefix": f"archive-only/ri/{name.lower()}", "since": "2025-01-01",
+            "sources": [{"id": "state-portal/minutes/opengov.sos.ri.gov", "status": "opening", "reader": "opengov"}],
+            **extra}
+
+
+def portal_feeds(name):
+    from tests.test_new_town_helper import opengov_pages
+    return opengov_pages(name)[1:]
+
+
+def test_a_rhode_island_town_with_no_website_is_read_from_the_portal(tmp_path, network, monkeypatch):  # noqa: F811
+    town = rhode_island_entry()
+    found = archive_only.detect(town, FakeClient(portal_feeds("Warren")), network, today=date(2026, 12, 15))
+    text = archive_only.config_text(town, found)
+    config = tomllib.loads(text)
+    assert config["opengov_meetings"]["prefix"] == "Warren" and config["opengov_meetings"]["every_body"] is True
+    assert "base_url" not in config["meetings"] and "archive" not in config
+    assert config["town"]["official_site"] == "https://opengov.sos.ri.gov/OpenMeetingsPublic/OpenMeetingDashboard?subtopmenuId=201"
+    assert new_town.FILL_IN not in text
+    assert any("state's portal alone" in note for _, note in found.notes)
+    # It loads, and the listing pass has the portal's reader to run.
+    folder = tmp_path / "archive-town" / "config"
+    folder.mkdir(parents=True)
+    (folder / "warren-ri.toml").write_text(text)
+    monkeypatch.setattr(config_mod, "CONFIG_DIR", folder)
+    monkeypatch.setattr(config_mod, "NETWORK_DIR", network)
+    loaded = config_mod.load_config("warren-ri")
+    meeting_sources.check(loaded)
+    assert "Fetch Open Meetings portal meetings" in [s.name for s in archive_listing.sources(loaded)]
+
+
+def test_a_rhode_island_towns_website_that_stops_the_helper_leaves_the_portal(network):  # noqa: F811
+    town = rhode_island_entry(website="https://www.warrenri.gov")
+    pages = [(r"^https://www\.warrenri\.gov/?$", new_town.BrowserCheck("https://www.warrenri.gov"))] + \
+        portal_feeds("Warren")
+    found = archive_only.detect(town, FakeClient(pages), network, today=date(2026, 12, 15))
+    config = tomllib.loads(archive_only.config_text(town, found))
+    assert config["opengov_meetings"]["prefix"] == "Warren"
+    # The town's own website is still the one it's known by.
+    assert config["town"]["official_site"] == "https://www.warrenri.gov"
+    assert any("browser check" in note for _, note in found.notes)
+
+
+def test_the_portal_isnt_tried_where_it_cant_be_the_towns(network):  # noqa: F811
+    from fakes import FakeOpenGov
+    # Listed sources that name only another reader leave the portal out.
+    town = rhode_island_entry(sources=[{"id": "town/minutes/civicclerk", "status": "opening", "reader": "civicclerk"}])
+    with pytest.raises(archive_only.NoConfig, match="no website"):
+        archive_only.detect(town, FakeClient(portal_feeds("Warren")), network, today=date(2026, 12, 15))
+    # A portal that lists no body of the town's name gives none either, and the website's reason is said.
+    empty = [(r"feedType=\d&", Page(FakeOpenGov.feed([])))]
+    with pytest.raises(archive_only.NoConfig, match="no website"):
+        archive_only.detect(rhode_island_entry(), FakeClient(empty), network, today=date(2026, 12, 15))
+    # Another state has no portal to fall back on.
+    vt = {**rhode_island_entry(), "state": "VT"}
+    with pytest.raises(archive_only.NoConfig, match="no website"):
+        archive_only.detect(vt, FakeClient(portal_feeds("Warren")), network, today=date(2026, 12, 15))
+
+
 def test_the_command_writes_the_list(tmp_path):
     coverage = state({"5061225": {"sources": {"town/minutes/x": source("held")}}})
     (tmp_path / "vt.json").write_text(json.dumps(coverage))

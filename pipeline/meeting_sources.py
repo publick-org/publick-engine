@@ -389,8 +389,11 @@ def _primegov_url(config: dict) -> str:
 # calendar's agendas) has none. "city's" is worded for a town on a town's site (i18n.TOWN_WORDING).
 CITY_SOURCES = (
     CitySource("archive", N_('on the <a href="%(url)s">city\'s Archive Center</a>'),
-               lambda c: c.get("meetings", {}).get("base_url", "").rstrip("/") + "/" + c["archive"]["index"]
-               if c.get("meetings", {}).get("base_url") and c["archive"].get("index") else None,
+               # [archive] names its site where [meetings] names none (a town whose other reader is a portal).
+               lambda c: (c["archive"].get("base_url") or c.get("meetings", {}).get("base_url", "")).rstrip("/")
+               + "/" + c["archive"]["index"]
+               if (c["archive"].get("base_url") or c.get("meetings", {}).get("base_url")) and c["archive"].get("index")
+               else None,
                since_key="minutes_since"),
     CitySource("meetings.civicclerk", N_('on the city\'s <a href="%(url)s">meeting portal</a> (CivicClerk)'),
                lambda c: c["meetings"]["civicclerk"].get("portal_url")),
