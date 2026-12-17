@@ -58,7 +58,7 @@ FILE = "districts.geojson"
 # How often the source is asked whether its districts changed.
 CHECK_DAYS = 30
 # An ArcGIS layer's address: a FeatureServer's or MapServer's numbered layer.
-ARCGIS_LAYER = re.compile(r"^https://[^?#]+/(?:FeatureServer|MapServer)/\d+/?$")
+ARCGIS_LAYER = re.compile(r"https://[^?#]+/(?:FeatureServer|MapServer)/\d+/?")
 KEYS = {"url", "property", "publisher", "year", "page"}
 # Coordinates to about 10 cm, as the ward files are.
 PLACES = 6
@@ -135,7 +135,7 @@ def query_url(url: str, prop: str, offset: int = 0) -> str:
 def download(client, url: str, prop: str) -> list[dict]:
     """The source's features: an ArcGIS layer's, a page at a time until it says there are no more, or a
     GeoJSON file's."""
-    if not ARCGIS_LAYER.match(url):
+    if not ARCGIS_LAYER.fullmatch(url):
         return features_of(client.get(url).json(), url)
     found: list[dict] = []
     last = None

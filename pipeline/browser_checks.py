@@ -385,7 +385,7 @@ def local_date(config: dict, when: datetime) -> str:
     return plain_date(aware(config, when).astimezone(zone(config)).date())
 
 
-HOSTNAME = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+HOSTNAME = re.compile(r"(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
 
 def request_date(value) -> date | None:
@@ -421,7 +421,7 @@ def check(config: dict) -> None:
                 parts.append(key)
             raise SystemExit(f"{where}: {host} is a table. Quote the host, so its dots stay part of its name: "
                              f'"{".".join(parts)}" = "2026-01-15".')
-        if not HOSTNAME.match(str(host).lower()):
+        if not HOSTNAME.fullmatch(str(host).lower()):
             raise SystemExit(f"{where}: {host!r} isn't a host name, such as \"www.district.example\".")
         if request_date(value) is None:
             raise SystemExit(f"{where}: {host} = {value!r} isn't a date, such as \"2026-01-15\".")

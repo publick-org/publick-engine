@@ -118,11 +118,11 @@ class Handler:
             if path == MCP_PATH:
                 return Scope()
             state = path.removeprefix(MCP_PATH + "/") if path.startswith(MCP_PATH + "/") else ""
-            if STATE_CODE.match(state) and any(t.state == state for t in self._sites()):
+            if STATE_CODE.fullmatch(state) and any(t.state == state for t in self._sites()):
                 return Scope(state=state)
         elif host.endswith("." + network_host) and path == MCP_PATH:
             slug = host[: -len(network_host) - 1]
-            if TOWN_SLUG.match(slug):
+            if TOWN_SLUG.fullmatch(slug):
                 try:
                     # A town with a site: an archive-only town has no server of its own.
                     listed = any(t.slug == slug for t in self._sites())

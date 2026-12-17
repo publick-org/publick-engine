@@ -25,6 +25,8 @@ What's kept, under the town's [storage] prefix:
   archive/listing-meetings.json.gz, the pass's scratch store, which its next pass goes on from;
 - archive/holdings.json: what the manifests hold, a source and a board at a time (pipeline/archive_holdings.py),
   written at the end of each run;
+- archive/manifests/index.json: the years with a manifest (format publick-archive-index), for a reader that can't
+  list the bucket (pipeline/archive_query.py), written by a run that finds it missing or out of date;
 - archive/manifests/<year>.json: the documents of that year's meetings: their meeting, board, date, kind, the
   town's address for the file, its sha256, and its PDF and text above, with when its PDF was read and the readings
   of it that failed (read_at, read_failures; read_record()); and the addresses that couldn't be read,
@@ -36,7 +38,9 @@ packet (agenda_url, minutes_url, packet_url) and holds none of that kind in the 
 back to since by the listing pass, run once a town before its first run with that since
 (pipeline/archive_listing.py), and the data doesn't hold or link; a state portal's copy (Rhode Island's Open Meetings portal) of a meeting's
 agenda or minutes the town's own listings give, held or still to come, isn't (archive_listing.portal_copies(): the
-town's copy is archived, the portal's only where it's missing; "portal_copies" counts those left out); a link to a viewer (a Laserfiche portal's
+town's copy is archived, the portal's only where it's missing; "portal_copies" counts those left out), and nor is a
+link the listings gave whose document their reader made from a web page's text (an agenda typed into a meeting's
+notice): its address is a page, not a file ("from_pages" counts those; made_from_page()); a link to a viewer (a Laserfiche portal's
 DocView.aspx, a Google Drive file's or Doc's) is downloaded from its file's address (FILE_LINKS; Google's page for a
 large file is confirmed once, and its sign-in for a private one is said as such), unless the town's reader doesn't
 download from its portal ([laserfiche_meetings] download = false: the portal answers with a browser check, never
@@ -163,6 +167,9 @@ MANIFESTS = f"{FOLDER}/manifests"
 LISTING = "listing.json"
 LISTING_KEPT = "listing-meetings.json.gz"
 FORMAT, VERSION = "publick-archive", 1
+# The index of the years with a manifest, at archive/manifests/index.json (ArchiveStore.write_index()): a reader over
+# HTTPS (pipeline/archive_query.py) can't list the bucket, and the years go back to the town's own since.
+INDEX, INDEX_FORMAT, INDEX_VERSION = "index.json", "publick-archive-index", 1
 MAX_PER_RUN = 200
 # Held documents read from their PDFs a run, at most: their summaries' records give the rest's text, at no cost.
 MAX_TEXTS_PER_RUN = 500
@@ -182,6 +189,14 @@ SAVE_SECONDS = 300
 KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"), ("packet", "packets", packets.FIELD))
 # A packet longer than this isn't downloaded (a runaway answer, not a long packet): its link is left unsupported.
 MAX_PACKET_BYTES = agendacenter.MAX_PACKET_BYTES
+# Any other file longer than this isn't downloaded either (fetch_file()'s limit): one whose Content-Length is past
+# it isn't read at all, and one that passes it as it's read isn't read further. It's TooLarge, with a warning in the
+# run's log: the archive leaves its link unsupported, not asked for again. Past the largest agenda file seen (209 MB),
+# so it stops a runaway answer, not a real document.
+MAX_FILE_BYTES = 256 * 1024 * 1024
+# A download read a piece at a time that breaks off (a dropped connection) is asked for again this many times more,
+# this many seconds apart, as the client asks again a request that gets no answer (http.PoliteClient).
+STREAM_RETRIES, STREAM_RETRY_SECONDS = 2, 10
 # A manifest changes as documents come; readers through the files host see it within minutes, not a day.
 MANIFEST_CACHE = "public, max-age=300"
 # Below this many letters, a PDF's text layer is taken as a scan's.
@@ -195,8 +210,8 @@ SCANNED = 0.5
 
 
 class TooLarge(FetchError):
-    """A file not kept for its size: longer than its kind's limit (MAX_PACKET_BYTES), or an empty packet
-    (fetch_packet()). Left unsupported, not asked for again."""
+    """A file not kept for its size: longer than its kind's limit (MAX_FILE_BYTES, MAX_PACKET_BYTES), or an empty
+    packet (fetch_packet()). Left unsupported, not asked for again."""
 
 
 class NotPublic(FetchError):
@@ -226,6 +241,11 @@ class ArchiveStore:
         self.storage = storage
         self.user_agent = user_agent
         self._session = None
+        # The years with a manifest, once listed (manifest_years()), with those written since; and the years the
+        # index lists, once read (keep_index()).
+        self._years: set[str] | None = None
+        self._indexed: set[str] | None = None
+        self._index_read = False
 
     def read_held(self, folder: str, name: str) -> bytes:
         """A file the town's data holds (agendas/<file>), read from its public address on the documents host as any
@@ -249,6 +269,7 @@ class ArchiveStore:
     def manifest_years(self) -> list[str]:
         """The years with a manifest. A dry run's bucket can't be listed: it has none."""
         if isinstance(self.storage, DryRunDocuments):
+            self._years = set()
             return []
         prefix = self.storage.key(MANIFESTS, "")
         years, token = [], None
@@ -263,6 +284,7 @@ class ArchiveStore:
                 if name.endswith(".json") and name[:-5].isdigit():
                     years.append(name[:-5])
             if not page.get("IsTruncated"):
+                self._years = set(years)
                 return sorted(years)
             token = page.get("NextContinuationToken")
 
@@ -330,8 +352,44 @@ class ArchiveStore:
         self.storage.put(FOLDER, archive_holdings.FILE, body, cache_control=MANIFEST_CACHE)
 
     def write_manifest(self, year: str, manifest: dict) -> None:
+        # The index first, so it lists every year with a manifest. One that can't be saved now is a warning: the
+        # manifest is saved all the same, and the run's end tries the index again (main()).
+        try:
+            self.keep_index({year})
+        except FetchError as e:
+            print(f"::warning::The manifests' index could not be saved: {e}", flush=True)
         body = utf8(json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(MANIFESTS, f"{year}.json", body, cache_control=MANIFEST_CACHE)
+        self._years.add(year)
+
+    def read_index(self) -> set[str] | None:
+        """The years the index lists, or None: none yet, one that can't be read (written again), or a dry run's."""
+        if isinstance(self.storage, DryRunDocuments):
+            return None
+        try:
+            body = self.storage.client.get_object(Bucket=self.storage.bucket,
+                                                  Key=self.storage.key(MANIFESTS, INDEX))["Body"].read()
+            years = json.loads(body).get("years")
+        except Exception:  # missing (NoSuchKey), unreadable or not an index: written again
+            return None
+        return set(years) if isinstance(years, list) and all(isinstance(y, str) for y in years) else None
+
+    def write_index(self, years) -> None:
+        body = utf8(json.dumps({"format": INDEX_FORMAT, "version": INDEX_VERSION, "years": sorted(set(years))},
+                               indent=1))
+        self.storage.put(MANIFESTS, INDEX, body, cache_control=MANIFEST_CACHE)
+
+    def keep_index(self, more=()) -> None:
+        """Write the index where it doesn't list the years with a manifest (and more, about to have one), and there
+        are any: it's read once, and kept as written. Run after the run (main()), for an archive with no index yet."""
+        if self._years is None:
+            self.manifest_years()
+        years = self._years | set(more)
+        if not self._index_read:
+            self._indexed, self._index_read = self.read_index(), True
+        if years and years != self._indexed:
+            self.write_index(years)
+            self._indexed = years
 
     def read_pdf(self, path: str) -> bytes:
         """A file the archive saved (pdf/<sha256>.pdf, as its manifest names it), read with the archive's keys."""
@@ -456,7 +514,7 @@ def held_documents(meetings: dict, since: str) -> list[dict]:
 
 
 WITHHELD_TABLE = "full_text"
-SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # A withheld document's text file, written over: served to no cache.
 BLANK_CACHE = "no-store"
 
@@ -472,7 +530,7 @@ def withheld_shas(config: dict) -> set[str]:
     if not isinstance(listed, list):
         raise ValueError(f"[{WITHHELD_TABLE}] withheld must be a list of sha256s.")
     shas = [str(x).strip().lower() for x in listed]
-    bad = [x for x, sha in zip(listed, shas, strict=True) if not SHA256_HEX.match(sha)]
+    bad = [x for x, sha in zip(listed, shas, strict=True) if not SHA256_HEX.fullmatch(sha)]
     if bad:
         raise ValueError(f"[{WITHHELD_TABLE}] withheld: {', '.join(repr(x) for x in bad)} isn't a sha256.")
     return set(shas)
@@ -789,19 +847,40 @@ def not_public(url: str, where: str, content: bytes) -> bool:
     return bool(SIGN_IN_PATH.search(urlsplit(where).path or "")) or bool(PASSWORD_INPUT.search(content[:262144]))
 
 
+def too_large(url: str, limit: int) -> TooLarge:
+    """A file past its limit, said in the run's log as it's left."""
+    error = TooLarge(f"{url}: longer than {limit // (1024 * 1024)} MB: not downloaded")
+    print(f"::warning::{error}", flush=True)
+    return error
+
+
+def get_limited(client, url: str, limit: int | None):
+    """The answer for url and its body: with limit, asked for with stream and read up to limit bytes (None past it),
+    a body that breaks off asked for again (STREAM_RETRIES), since the client's own retries end once the answer has
+    begun; without, read whole."""
+    if limit is None:
+        response = client.get(url)
+        return response, response.content
+    for attempt in range(STREAM_RETRIES + 1):
+        response = client.get(url, stream=True)
+        try:
+            return response, read_limited(response, limit)
+        except FetchError as e:
+            if e.kind != "connection" or attempt == STREAM_RETRIES:
+                raise
+        time.sleep(STREAM_RETRY_SECONDS * (attempt + 1))
+
+
 def fetch_file(client, url: str, limit: int | None = None) -> bytes:
     """A file's content from its address. Where Google answers with a page instead of the file: a large Drive file's
     confirmation form is followed once (the download a reader's browser offers after the same page); a sign-in (where
     Google sends a reader for a file that isn't public) is a failed try saying so; any other page is a failed try
-    saying it was a page, not "not a PDF". With limit, a file longer than limit bytes is TooLarge, read no further."""
-    if limit is None:
-        response = client.get(url)
-        content = response.content
-    else:
-        response = client.get(url, stream=True)
-        content = read_limited(response, limit)
-        if content is None:
-            raise TooLarge(f"{url}: longer than {limit // (1024 * 1024)} MB: not archived")
+    saying it was a page, not "not a PDF". With limit (the archive's MAX_FILE_BYTES), the answer is read a piece at a
+    time: a file longer than limit bytes is TooLarge, read no further, or not at all where its Content-Length says
+    so."""
+    response, content = get_limited(client, url, limit)
+    if content is None:
+        raise too_large(url, limit)
     where = getattr(response, "url", None) or url
     if not_public(url, where, content):
         raise NotPublic(f"{url}: not public: it answered with a sign-in page ({urlsplit(where).hostname})")
@@ -812,12 +891,11 @@ def fetch_file(client, url: str, limit: int | None = None) -> bytes:
         raise NotPublic(f"{url}: not public: Google asks to sign in")
     confirmed = drive_confirmation(content.decode("utf-8", "replace"), where)
     if confirmed:
-        answer = client.get(confirmed) if limit is None else client.get(confirmed, stream=True)
+        answer, body = get_limited(client, confirmed, limit)
         if urlsplit(getattr(answer, "url", None) or confirmed).hostname == GOOGLE_SIGN_IN:
             raise NotPublic(f"{url}: not public: Google asks to sign in")
-        body = answer.content if limit is None else read_limited(answer, limit)
         if body is None:
-            raise TooLarge(f"{url}: longer than {limit // (1024 * 1024)} MB: not archived")
+            raise too_large(url, limit)
         if not is_page(body):
             return body
         raise FetchError(f"{url}: Google's download of a large file, confirmed, still answered with a page")
@@ -868,6 +946,19 @@ def page_document(client, url: str) -> tuple[bytes, str]:
     if not htmlfile.paragraphs(page):
         raise FetchError(f"{url}: a page with no text")
     return htmlfile.to_pdf(page), "html"
+
+
+def made_from_page(item: dict, config: dict) -> bool:
+    """Whether a link the listing pass gave is one whose document the town's reader made from a web page's text
+    (archive_listing.listed_links()'s "page": an agenda typed into a meeting's notice, say): its address is a page,
+    not a file, so it isn't downloaded, unless the archive reads that address as a page itself (page_document())."""
+    return bool(item.get("page")) and not linkpage.is_page_document(item["url"], config.get("page_meetings", {}))
+
+
+def without_pages(listed: list[dict], config: dict) -> tuple[list[dict], int]:
+    """The listing's links less those made from a page's text (made_from_page()), and how many those are."""
+    kept = [w for w in listed if not made_from_page(w, config)]
+    return kept, len(listed) - len(kept)
 
 
 def file_link(url: str) -> str:
@@ -1101,8 +1192,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
 
     own = without_covers(wanted(store, since, today), by_url)
     keys = {w["key"] for w in own}
-    listed = [w for w in archive_listing.still_wanted((listing or {}).get("links") or [], store, since, today)
-              if w["key"] not in keys]
+    # A document made from a page's text isn't a file at its address: not asked for, and counted apart (pages).
+    listed, pages = without_pages([w for w in archive_listing.still_wanted((listing or {}).get("links") or [], store,
+                                                                           since, today) if w["key"] not in keys], config)
     both, portal_copies = without_portal_copies(
         sorted(own + listed, key=lambda w: (w["meeting"]["date"], w["meeting"]["id"], w["kind"]), reverse=True),
         store, config, by_url, failed_entry)
@@ -1127,7 +1219,7 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
               "held_text": 0, "held_read": 0, "held_ocr": 0, "held_model": 0, "held_no_text": 0, "held_failed": 0,
               "held_waiting": 0, "held_retry_later": 0, "held_given_up": 0, "held_host_down": 0,
               "read": 0, "read_failures": 0, "packets": 0, "covers_checked": covers["checked"],
-              "covers_found": covers["found"], "portal_copies": portal_copies}
+              "covers_found": covers["found"], "portal_copies": portal_copies, "from_pages": pages}
     errors, changed, written = list(took_down["errors"]), set(took_down["changed"]) | covers["changed"], set()
     errors += covers["errors"]
     counts.update(withheld=took_down["withheld"], restored=took_down["restored"])
@@ -1135,7 +1227,6 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     refused_hosts, unreachable_hosts = set(), set()
     held_reasons: dict[str, int] = {}
     saved_at, unsaved, downloads = clock(), 0, 0
-
     def save() -> None:
         nonlocal saved_at, unsaved
         for year in sorted(changed):
@@ -1347,7 +1438,8 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
                 else:
                     url = file_link(item["url"])
                     content, converted = oldfiles.as_pdf(
-                        fetch_packet(client, url) if item["kind"] == "packet" else fetch_file(client, url), url)
+                        fetch_packet(client, url) if item["kind"] == "packet" else fetch_file(client, url,
+                                                                                               MAX_FILE_BYTES), url)
                     if packet_wanted(item, url, converted):
                         # Its last try keeps the agenda as it is, where the packet can't be had.
                         last = (failed_entry(item) or {}).get("tries", 0) >= MAX_TRIES - 1
@@ -1726,6 +1818,12 @@ def main() -> int:
     except FetchError as e:
         print(f"::error::The archive could not be read or saved: {e}")
         return 1
+    try:
+        # An archive with no index yet (or one out of date) gets it, though the run wrote no manifest; one that can't
+        # be saved is a warning, as the search file's is: the reader guesses the years without it.
+        archive.keep_index()
+    except FetchError as e:
+        summary["errors"].append(f"The manifests' index could not be saved: {e}")
     try:
         # The town's search file, from the manifests as the run left them (pipeline/fulltext_index.py).
         summary["search"] = fulltext_index.update(archive, config["slug"], now)

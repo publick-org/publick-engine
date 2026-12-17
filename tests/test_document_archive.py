@@ -62,8 +62,19 @@ class Bucket:
 
 
 class Response:
-    def __init__(self, content: bytes):
+    """An answer, read whole or, asked for with stream, a piece at a time (http.read_limited)."""
+
+    def __init__(self, content: bytes, headers: dict | None = None):
         self.content = content
+        self.headers = headers or {}
+        self.closed = False
+
+    def iter_content(self, size):
+        for i in range(0, len(self.content), size):
+            yield self.content[i:i + size]
+
+    def close(self):
+        self.closed = True
 
 
 class Client:
@@ -73,7 +84,7 @@ class Client:
         self.files = files
         self.asked = []
 
-    def get(self, url):
+    def get(self, url, stream=False):
         self.asked.append(url)
         if url not in self.files:
             raise FetchError(f"{url}: 404")
@@ -482,7 +493,7 @@ def test_a_run_sent_sigterm_saves_what_it_archived_and_exits_143(tmp_path, bucke
     stopping = Client(files)
     real_get = stopping.get
 
-    def get(url):
+    def get(url, stream=False):
         if url.endswith("a2"):
             os.kill(os.getpid(), signal.SIGTERM)
         return real_get(url)
@@ -604,7 +615,7 @@ def test_manifests_are_saved_as_the_run_goes(tmp_path, bucket, monkeypatch):
     original = bucket.put_object
 
     def put_object(**kw):
-        if "/manifests/" in kw["Key"]:
+        if "/manifests/" in kw["Key"] and not kw["Key"].endswith("/index.json"):
             saved.append(len(json.loads(kw["Body"])["documents"]))
         return original(**kw)
 
@@ -620,7 +631,7 @@ def test_a_job_stopped_partway_keeps_what_it_saved(tmp_path, bucket, monkeypatch
     stopping = Client(files)
     real_get = stopping.get
 
-    def get(url):
+    def get(url, stream=False):
         if url.endswith("a2"):
             raise KeyboardInterrupt  # the job's instance taken away mid-run
         return real_get(url)
@@ -688,7 +699,7 @@ def test_stops_at_the_deadline_partway(tmp_path, bucket, monkeypatch):
     client = Client(files)
     real_get = client.get
 
-    def slow_get(url):
+    def slow_get(url, stream=False):
         times["now"] += 100.0  # each download takes a while
         return real_get(url)
 
@@ -1226,6 +1237,138 @@ def test_the_listings_links_are_archived_with_the_datas_newest_first(tmp_path, b
     assert summary["listing_turn_wait"] is True and summary["listing_more"] is False
 
 
+def test_a_listed_document_made_from_a_page_isnt_downloaded_unless_read_as_a_page(tmp_path, bucket):
+    # An agenda its reader made from a meeting notice's typed topics: the notice's address is a web page, not a file.
+    notice = "https://city.example/public-notices/16502871"
+    portal = "https://portal.example/view_agenda.php?meetingID=592"
+    found = {"listed_from": "2025-01-01", "links": [{**listed("n", "2025-04-07", notice), "page": True},
+                                                    {**listed("p", "2025-04-08", portal), "page": True}]}
+    page = b"<html><body><h2>Regular Meeting | Agenda</h2><p>1. Public Comment (3 Minutes):</p></body></html>"
+    config = town(since="2025-01-01")
+    config["page_meetings"] = {"page_documents": r"/view_agenda\.php\?"}
+    storage = documents.open_documents(config, tmp_path)
+    client = Client({notice: page, portal: page})
+    summary = archive.run(config, client, store_of(), archive.ArchiveStore(storage), NOW, 200, listing=found)
+    # A page the town's config says is a document is read as one; the notice isn't asked for, nor failed.
+    assert client.asked == [portal] and summary["archived"] == 1 and summary["from_pages"] == 1
+    assert summary["listed"] == 0 and summary["failed"] == 0 and not summary["errors"]
+    assert list(bucket.manifest("2025")["documents"]) == [f"p|agenda|{portal}"]
+    assert bucket.manifest("2025")["failed"] == {}
+
+
+def test_a_file_past_the_cap_isnt_read_and_is_left_unsupported(tmp_path, bucket, monkeypatch, capsys):
+    monkeypatch.setattr(archive, "MAX_FILE_BYTES", 1000)
+    big, said = "https://city.example/big", "https://city.example/said"
+    store = store_of(meeting("1", "2026-03-02", agenda_url=big), meeting("2", "2026-03-03", agenda_url=said))
+
+    class Sized(Client):
+        answers = []
+
+        def get(self, url, stream=False):
+            response = super().get(url, stream)
+            assert stream
+            if url == said:
+                response.headers = {"Content-Length": str(len(response.content))}
+            self.answers.append(response)
+            return response
+
+    client = Sized({big: AGENDA, said: OTHER})
+    summary = archive.run(town(), client, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)),
+                          NOW, 200)
+    assert summary["archived"] == 0 and summary["unsupported"] == 2 and summary["failed"] == 0
+    assert all(r.closed for r in client.answers)
+    failed = bucket.manifest("2026")["failed"]
+    assert failed[f"1|agenda|{big}"]["reason"] == "unsupported"
+    assert failed[f"2|agenda|{said}"]["error"].startswith(f"{said}: longer than")
+    assert capsys.readouterr().out.count("::warning::") == 2
+    # Not asked for again.
+    client = Sized({big: AGENDA, said: OTHER})
+    archive.run(town(), client, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)), NOW, 200)
+    assert client.asked == []
+
+
+def test_a_download_that_breaks_off_is_asked_for_again(tmp_path, bucket, monkeypatch):
+    monkeypatch.setattr(archive, "STREAM_RETRY_SECONDS", 0)
+    url = "https://city.example/a1"
+
+    class Breaking(Response):
+        def iter_content(self, size):
+            yield self.content[:10]
+            raise archive.requests.exceptions.ChunkedEncodingError("connection broken")
+
+    class Flaky(Client):
+        breaks = 1
+
+        def get(self, url, stream=False):
+            response = super().get(url, stream)
+            if self.breaks:
+                self.breaks -= 1
+                return Breaking(response.content)
+            return response
+
+    store = store_of(meeting("1", "2026-03-02", agenda_url=url))
+    client = Flaky({url: AGENDA})
+    summary = archive.run(town(), client, store, archive.ArchiveStore(documents.open_documents(town(), tmp_path)),
+                          NOW, 200)
+    assert client.asked == [url, url] and summary["archived"] == 1
+    # Breaking off every time, it's a failed try, as a request with no answer is.
+    client = Flaky({url: AGENDA})
+    client.breaks = archive.STREAM_RETRIES + 1
+    with pytest.raises(FetchError, match="connection broken"):
+        archive.fetch_file(client, url, archive.MAX_FILE_BYTES)
+    assert len(client.asked) == archive.STREAM_RETRIES + 1
+
+
+def test_the_index_lists_the_years_with_a_manifest(tmp_path, bucket):
+    def index():
+        return json.loads(bucket.objects[f"{PREFIX}/archive/manifests/index.json"]["body"])
+
+    store = store_of(meeting("1", "2026-03-02", agenda_url="https://city.example/a1"))
+    run(town(since="2025-01-01"), {"https://city.example/a1": AGENDA}, store, tmp_path)
+    assert index() == {"format": "publick-archive-index", "version": 1, "years": ["2026"]}
+    assert bucket.objects[f"{PREFIX}/archive/manifests/index.json"]["cache"] == archive.MANIFEST_CACHE
+    # A year added is indexed before its manifest is written.
+    puts = []
+    original = bucket.put_object
+    bucket.put_object = lambda **kw: (puts.append(kw["Key"]), original(**kw))[1]
+    store["2"] = meeting("2", "2025-06-02", agenda_url="https://city.example/a2")
+    run(town(since="2025-01-01"), {"https://city.example/a2": OTHER}, store, tmp_path)
+    assert index()["years"] == ["2025", "2026"]
+    manifests = [k.rsplit("/", 1)[-1] for k in puts if "/manifests/" in k]
+    assert manifests == ["index.json", "2025.json"]
+    # Up to date, it isn't written again; missing (an archive from before it), it's written after a run that wrote no
+    # manifest (main()).
+    def after_run():
+        storage = archive.ArchiveStore(documents.open_documents(town(since="2025-01-01"), tmp_path))
+        archive.run(town(since="2025-01-01"), Client({}), store, storage, NOW, 200)
+        storage.keep_index()
+
+    puts.clear()
+    after_run()
+    assert puts == []
+    del bucket.objects[f"{PREFIX}/archive/manifests/index.json"]
+    after_run()
+    assert puts == [f"{PREFIX}/archive/manifests/index.json"] and index()["years"] == ["2025", "2026"]
+    # An index that can't be saved is a warning: the manifest is saved all the same.
+    def no_index(**kw):
+        if kw["Key"].endswith("/index.json"):
+            raise RuntimeError("bucket unavailable")
+        return original(**kw)
+
+    bucket.put_object = no_index
+    store["3"] = meeting("3", "2024-06-03", agenda_url="https://city.example/a3")
+    summary, _ = run(town(since="2024-01-01"), {"https://city.example/a3": OTHER}, store, tmp_path)
+    assert summary["manifests_written"] == ["2024"] and index()["years"] == ["2025", "2026"]
+    bucket.put_object = original
+    # An archive with no manifest gets none.
+    other = town()
+    other["storage"]["prefix"] = "other"
+    archive.ArchiveStore(documents.open_documents(other, tmp_path)).keep_index()
+    assert not any(k.startswith("other/") for k in bucket.objects)
+    # It isn't a year's manifest.
+    assert archive.ArchiveStore(documents.open_documents(town(), tmp_path)).manifest_years() == ["2024", "2025", "2026"]
+
+
 def test_a_listed_link_the_data_has_since_held_isnt_downloaded(tmp_path, bucket):
     store = store_of(meeting("old", "2025-04-07", agendas=[{"id": "9", "file": "9.pdf", "sha256": "a" * 64}]))
     found = {"listed_from": "2025-01-01", "links": [listed("old", "2025-04-07", "https://city.example/old")]}
@@ -1666,7 +1809,7 @@ class Redirecting(Client):
         super().__init__(files)
         self.redirects = redirects
 
-    def get(self, url):
+    def get(self, url, stream=False):
         if url in self.redirects:
             self.asked.append(url)
             response = Response(self.files[self.redirects[url]])
@@ -1884,7 +2027,8 @@ class Packets(Client):
 
     def get(self, url, stream=False):
         response = super().get(url)
-        assert stream is (url == PACKET_URL)
+        # A packet is asked for with stream, as every file the archive downloads is (fetch_file()).
+        assert stream or url != PACKET_URL
         return Streamed(response.content) if stream else response
 
 

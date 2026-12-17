@@ -70,15 +70,59 @@ def make(reader=None, scope=mq.Scope(), today=TODAY):
     return aq.Archive(mq.Meetings(reader or ArchiveReader(), scope, today=today))
 
 
+INDEX = FILES + "archive/manifests/index.json"
+
+
 def manifest_urls(*years):
-    return {FILES + f"archive/manifests/{y}.json" for y in years}
+    """The manifests asked for, with the index, asked first."""
+    return {INDEX} | {FILES + f"archive/manifests/{y}.json" for y in years}
+
+
+def index(*years, **more):
+    return json.dumps({"format": "publick-archive-index", "version": 1, "years": list(years), **more})
+
+
+def test_the_years_read_are_the_archive_index_s():
+    # The index lists 2024 (the town's archive since) and 2026: with this year and next (one an older engine wrote
+    # without the index), nothing else is asked for, the export's years either.
+    reader = ArchiveReader()
+    old = "e" * 64
+    reader.urls[INDEX] = index("2026", "2024")
+    reader.urls[FILES + "archive/manifests/2024.json"] = json.dumps({
+        "format": "publick-archive", "version": 1, "town": "gloucester", "year": "2024", "failed": {},
+        "documents": {"m-2024-05-06|minutes|v": entry(old, "2024-05-06", "City Council", "minutes",
+                                                      **archived(old, "layout"))}})
+    archive = make(reader)
+    got = archive.search("gloucester-ma")
+    assert set(reader.fetched) == manifest_urls(2024, 2026, 2027)
+    assert [d["date"] for d in got["documents"]][-1] == "2024-05-06"
+    # The dates asked for narrow the index's years.
+    reader.fetched.clear()
+    make(reader).search("gloucester-ma", date_to="2025-12-31")
+    assert set(reader.fetched) == manifest_urls(2024)
+    # An index listing no year: this year and next only.
+    reader = ArchiveReader()
+    reader.urls[INDEX] = index()
+    make(reader).search("gloucester-ma")
+    assert set(reader.fetched) == manifest_urls(2026, 2027)
+
+
+@pytest.mark.parametrize("body", ["not json", "[]", index("2026", format="other"), index("2026", version=9),
+                                  json.dumps({"format": "publick-archive-index", "version": 1, "years": "2026"}),
+                                  index("2026", "26"), index("2026\n")])
+def test_an_index_this_server_doesnt_read_falls_back_to_the_years_guessed(body):
+    reader = ArchiveReader()
+    reader.urls[INDEX] = body
+    make(reader).search("gloucester-ma")
+    assert set(reader.fetched) == manifest_urls(2025, 2026, 2027)
 
 
 def test_the_archive_is_found_from_the_saved_copies_and_years_from_its_first_through_next():
     archive = make()
     got = archive.search("gloucester-ma")
     assert got["archive"] == FILES + "archive/"
-    # From the archive's first year through next year: 2025 and 2027 have no manifest, which is no error.
+    # With no index (an archive not run since it was added): from the network's first year through next year: 2025
+    # and 2027 have no manifest, which is no error.
     assert set(archive.reader.fetched) == manifest_urls(2025, 2026, 2027)
     assert [d["date"] for d in got["documents"]] == ["2026-12-08", "2026-03-02", "2026-02-03", "2026-01-05"]
 

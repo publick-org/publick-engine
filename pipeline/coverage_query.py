@@ -161,7 +161,7 @@ class Coverage:
                offset: int = 0, limit: int = DEFAULT_LIMIT) -> dict:
         town = (town or "").strip() or None
         state = (state or "").strip().lower() or None
-        if state and not STATE_CODE.match(state):
+        if state and not STATE_CODE.fullmatch(state):
             raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
         scope = self.meetings.scope
         if scope.town and not town:
@@ -170,7 +170,7 @@ class Coverage:
             state = scope.state
         if scope.town and town.lower() != scope.town:
             raise QueryError(f"This server answers only about {scope.describe()}.")
-        if town and TOWN_SLUG.match(town.lower()):
+        if town and TOWN_SLUG.fullmatch(town.lower()):
             town = town.lower()
             if state and state != town[-2:]:
                 raise QueryError(f"{town} isn't in {state.upper()}: give the town or the state.")
@@ -212,7 +212,7 @@ class Coverage:
 
     def _town(self, doc: dict, state: str, town: str, hosts: dict[str, str], slugs: dict[str, str]) -> dict:
         wanted = town.lower()
-        if TOWN_SLUG.match(wanted):
+        if TOWN_SLUG.fullmatch(wanted):
             found = [t for t in doc["towns"]
                      if self._town_name(t, hosts, slugs) == wanted or t.get("slug") == wanted]
         else:

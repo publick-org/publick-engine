@@ -8,8 +8,10 @@ public address with no keys, so this reads it as any reader would, with the meet
 Where a town's archive is comes from what its site already publishes: each saved copy in its meetings export
 (/data/meetings.json) is at <public_url>/<prefix>/<folder>/<file>, and the archive is <public_url>/<prefix>/archive/.
 So nothing here lists towns or their prefixes, and a town is covered once it has a saved copy in the bucket and its
-archive has run. The years to read are each year from the archive's first (FIRST_YEAR) through next year, with any
-other year of the town's meetings in the export; a year with no manifest is skipped.
+archive has run. The years to read are those the archive's index lists (archive/manifests/index.json, written by
+each archive run: every year with a manifest, back to the town's own `since`). An archive whose run hasn't written one
+yet is read from FIRST_YEAR through next year, with any other year of the town's meetings in the export; a year with no
+manifest is skipped.
 
 Text is the town's own document as it was read: from the PDF's text (laid out by pipeline/pdftext.py, or its text
 layer as it is), or by OCR for a scan, or, for a scan OCR couldn't read, a language model's reading of it. It's never
@@ -38,8 +40,10 @@ from pipeline.meetings_query import (STATE_CODE, Meetings, QueryError, ReadError
 ARCHIVE_FORMAT = "publick-archive"
 ARCHIVE_VERSIONS = {1}
 KINDS = ("agenda", "minutes")
-# The first year an archive can have a manifest for: the network's [document_archive] since = "2025-01-01" (its
-# defaults). This module reads over HTTPS with no config, so it can't read that setting.
+# The archive's index of its manifests' years (document_archive.ArchiveStore.write_index()).
+INDEX_FORMAT, INDEX_VERSIONS = "publick-archive-index", {1}
+# Only for an archive with no index yet (a town whose archive hasn't run since the index was added): the first year
+# read, the network's default [document_archive] since. An index follows each town's own since.
 FIRST_YEAR = 2025
 # The kinds a search can ask for: the documents', the packets a town posts beside its agendas (pipeline/packets.py),
 # and recordings' machine transcripts.
@@ -54,7 +58,8 @@ MAX_TEXTS_PER_SEARCH = 200
 # How much of a document's text one answer gives, at most and when not asked.
 MAX_CHARS = 100_000
 DEFAULT_CHARS = 30_000
-SHA256 = re.compile(r"^[0-9a-f]{64}$")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+YEAR = re.compile(r"[0-9]{4}")
 
 # The state search function (pipeline/state_search_lambda.py search), by the name this setting gives; unset, a
 # search by state goes town by town.
@@ -243,6 +248,36 @@ class Archive:
         except FileNotFoundError:
             return None
 
+    def indexed_years(self, base: str) -> list[str] | None:
+        """The years the archive's index lists, or None where it has no index it can be read from (a town whose archive
+        hasn't run since the index was added, or one this server doesn't read): its years are then guessed."""
+        body = self.fetch(f"{base}manifests/index.json")
+        if body is None:
+            return None
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if not isinstance(data, dict) or data.get("format") != INDEX_FORMAT or data.get("version") not in INDEX_VERSIONS:
+            return None
+        years = data.get("years")
+        if not isinstance(years, list) or not all(isinstance(y, str) and YEAR.fullmatch(y) for y in years):
+            return None
+        return sorted(set(years))
+
+    def years(self, base: str, export: dict) -> list[str]:
+        """The years whose manifests to read: the index's, with this year and next (a manifest a run wrote without
+        the index, an older engine's); with no index, every year the archive can have, not only the export's: an
+        export can start later than the archive (a site's data from 2026 on, its archive from 2025). A year with no
+        manifest is a 404, skipped (Archive.manifests), and kept as missing (Reader.fetch)."""
+        this = self.meetings.today(export).year
+        recent = {str(this), str(this + 1)}
+        listed = self.indexed_years(base)
+        if listed is not None:
+            return sorted(set(listed) | recent)
+        return sorted({str(y) for y in range(FIRST_YEAR, this)} | recent
+                      | ({(m.get("date") or "")[:4] for m in export.get("meetings", [])} - {""}))
+
     def manifests(self, base: str, years: list[str]) -> list[dict]:
         """Each year's manifest the archive has; a year with none is left out."""
         def one(year: str):
@@ -268,11 +303,7 @@ class Archive:
         place = self.meetings.town(town)
         export = self.export(place)
         base = self.base(place, export)
-        # Every year the archive can have, not only the export's: an export can start later than the archive (a site's
-        # data from 2026 on, its archive from 2025). A year with no manifest is a 404, skipped (Archive.manifests).
-        last = self.meetings.today(export).year + 1
-        years = sorted({str(y) for y in range(FIRST_YEAR, last + 1)}
-                       | ({(m.get("date") or "")[:4] for m in export.get("meetings", [])} - {""}))
+        years = self.years(base, export)
         if date_from:
             years = [y for y in years if y >= date_from[:4]]
         if date_to:
@@ -346,7 +377,7 @@ class Archive:
         limit = max(1, min(int(limit), 100))
         town = (town or "").strip().lower() or None
         state = (state or "").strip().lower() or None
-        if state and not STATE_CODE.match(state):
+        if state and not STATE_CODE.fullmatch(state):
             raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
         one = town or self.meetings.scope.town
         if state and not one:
@@ -511,7 +542,7 @@ class Archive:
 
     def text(self, town: str | None, document: str, offset: int = 0, max_chars: int = DEFAULT_CHARS) -> dict:
         sha = (document or "").strip().lower()
-        if not SHA256.match(sha):
+        if not SHA256.fullmatch(sha):
             raise QueryError("document is a document's sha256, as search_documents gives it.")
         place, export, base, entries, _ = self.documents(town)
         listed = [e for e in entries if e["sha256"] == sha]

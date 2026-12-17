@@ -593,6 +593,19 @@ def test_links_are_the_documents_the_data_doesnt_hold_or_link():
     assert found[1]["key"] == "1|agenda|https://city.example/a1"
 
 
+def test_a_document_made_from_a_page_is_listed_as_a_page():
+    # An agenda typed into a meeting's notice, saved as a PDF of its text: its address is the notice's page.
+    listed = {"1": meeting("1", "2025-02-03", agendas=[doc("https://city.example/notice/1", converted_from="html")]),
+              "2": meeting("2", "2025-02-04", agendas=[doc("https://city.example/notice/2", converted_from="html"),
+                                                       doc("https://city.example/a2.pdf")]),
+              "3": meeting("3", "2025-02-05", minutes=[doc("https://city.example/m3.docx", converted_from="docx")])}
+    found = {w["meeting"]["id"]: w for w in listing.listed_links(listed)}
+    assert found["1"]["page"] is True and found["1"]["url"] == "https://city.example/notice/1"
+    # The latest is a file: no page.
+    assert "page" not in found["2"] and found["2"]["url"] == "https://city.example/a2.pdf"
+    assert "page" not in found["3"]
+
+
 def test_still_wanted_drops_what_the_data_has_since_held_or_linked():
     items = [{"key": f"{i}|agenda|u{i}", "kind": "agenda", "url": f"u{i}", "meeting": meeting(str(i), "2025-02-03")}
              for i in range(1, 5)]
