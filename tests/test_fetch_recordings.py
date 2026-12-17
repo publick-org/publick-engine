@@ -2047,3 +2047,37 @@ def test_a_linked_video_makes_the_run_due_only_while_its_meeting_is_recent(confi
     use(monkeypatch, platform)
     assert due(config, [meeting("a", "Planning Board", "2026-10-28", video_id="abc")]) == DUE_NOW.isoformat()
     assert due(config, [meeting("a", "Planning Board", "2026-10-20", video_id="abc")]) is None
+
+
+def test_a_listed_source_names_a_board_or_two_by_a_pattern_too(config):
+    """One channel, one source: a title a pattern names is that board's ("Tri-Board Meeting - 12.02.2026", which names
+    no board as the listings do); any other is found from the listings."""
+    source = {"platform": "youtube", "channel": "UCc2KxyCL9bnAOxCV-QJFnuQ", "boards": recordings.LISTED,
+              "patterns": {"Tri-Board Meeting of the Finance Committee, School Committee & Select Board": r"\bTri-Board\b"}}
+    assert recordings.source_board("Tri-Board Meeting - 12.02.2026", source) == (
+        "Tri-Board Meeting of the Finance Committee, School Committee & Select Board")
+    assert recordings.source_board("Select Board - 12.7.2026", source) == recordings.LISTED
+    assert recordings.source_board("Select Board - 12.7.2026", {**source, "patterns": {}}) == recordings.LISTED
+    video = youtube.video("abc", "Tri-Board Meeting - 12.02.2026", "2026-12-03T10:00:00+00:00", source)
+    assert (video["board"], video["date"]) == (
+        "Tri-Board Meeting of the Finance Committee, School Committee & Select Board", "2026-12-02")
+    config["recordings"] = {"sources": [source]}
+    recordings.check(config)
+    for bad, said in (({"boards": {"Select Board": "^Select"}}, "patterns go with boards"),
+                      ({"patterns": {"Tri-Board": "("}}, "isn't a regular expression"),
+                      ({"patterns": ["Tri-Board"]}, "patterns must map")):
+        config["recordings"] = {"sources": [{**source, **bad}]}
+        with pytest.raises(SystemExit, match=said):
+            recordings.check(config)
+    config["recordings"] = {"sources": [{"platform": "youtube", "boards": recordings.LISTED, "patterns": {"A": "a"}}]}
+    with pytest.raises(SystemExit, match="come with their meetings"):
+        recordings.check(config)
+
+
+def test_a_board_a_listed_source_names_by_a_pattern_is_likely_recorded(config):
+    config["recordings"]["sources"] = [{"platform": "fake", "boards": recordings.LISTED,
+                                        "patterns": {"Tri-Board Meeting": r"\bTri-Board\b"}}]
+    joint = meeting("a", "Tri-Board Meeting", "2026-10-28")
+    older = stored("1", "City Council", "2026-10-01", found_at="2026-10-02T06:00:00-04:00")
+    assert due(config, [joint], older) == DUE_NOW.isoformat()
+    assert due(config, [meeting("b", "Planning Board", "2026-10-28")], older) is None

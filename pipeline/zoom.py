@@ -347,7 +347,7 @@ def parse(page: str, source: dict, near: date | None = None) -> list[dict]:
     an undated one is given only where it names a kind of body."""
     out, seen = [], set()
     for row in rows(page, near):
-        board = recordings.board_for_title(row["title"], source["boards"])
+        board = recordings.source_board(row["title"], source)
         day = date_of(row["title"], near)
         if board == recordings.LISTED and not day and not recordings.names_a_body(row["title"]):
             board = None
@@ -385,7 +385,7 @@ def agenda_center_recordings(rows: list[dict], source: dict) -> list[dict]:
     out, seen = [], set()
     for row in rows:
         title = agenda_center_title(row, source.get("aliases") or {})
-        board = recordings.board_for_title(title, source["boards"])
+        board = recordings.source_board(title, source)
         links = [link for link in dict.fromkeys(filter(None, (share_link(m) for m in row["media"])))
                  if recording_id(link) not in seen]
         for i, link in enumerate(links if board else []):

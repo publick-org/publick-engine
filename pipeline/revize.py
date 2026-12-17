@@ -1020,16 +1020,66 @@ def board_name(page: str, page_url: str, label: str = "") -> str:
     return urlsplit(page_url).path
 
 
+# Words that name a kind of public body. A list whose name has one is that body's own list (the City Council's of its
+# committees); a page there whose name has one but a committee's is a body of its own.
+BODY_WORDS = re.compile(r"\b(?:councils?|boards?|committees?|sub-?committees?|commissions?|authority|authorities|"
+                        r"trustees|selectmen|aldermen)\b", re.I)
+OWN_BODY_WORDS = re.compile(r"\b(?:councils?|boards?|commissions?|authority|authorities|trustees|selectmen|aldermen)\b",
+                            re.I)
+
+
+def list_name(page: str, label: str = "", town: str = "") -> str | None:
+    """The body whose own list of pages a list is, by the label a list links it by, else its heading, else its
+    subheader, each without the list's words and the town's name in front: Quincy's council_agendas___minutes/index.php,
+    linked as "City Council" and headed "Quincy City Council", is the City Council's. None for a list that names no
+    body: a site's list of every board ("Agendas and Minutes", "Boards & Commissions")."""
+    for value in (label, *HEADING.findall(SCRIPT.sub("", page))[:1], *SUBHEADER.findall(page)[:1]):
+        name = " ".join(LIST_WORDS.sub(" ", text(value).replace("\xa0", " ")).split()).strip(" -–—:|,&")
+        if town:
+            name = re.sub(rf"^(?:(?:city|town)\s+of\s+)?{re.escape(town)}\s+", "", name, flags=re.I)
+        if name and not NO_NAME.match(name) and not INDEX_LABEL.search(name) and BODY_WORDS.search(name):
+            return name
+    return None
+
+
+def on_list(name: str, body: str | None) -> str:
+    """A board's name as the list it's found on makes it: on a body's own list (list_name()), a committee, or a page
+    whose name names no body ("Joint Convention"), is that body's, its name first ("Finance Committee" on the City
+    Council's list is the "City Council Finance Committee"); a name that has the body's already, or names a body of
+    its own kind ("Special Permit Granting Authority", "Planning Board"), is kept as it is."""
+    if not body or words(body) in words(name) or OWN_BODY_WORDS.search(name):
+        return name
+    return f"{body} {name}"
+
+
+def own_lists(known: dict) -> set[str]:
+    """The lists (by list_name()) that are a body's own: those linking that body's own page, a board's page of the
+    same name (Quincy's council list links the City Council's page). A list named for a body that doesn't link its
+    page ("Council Committees", or a board's list of other bodies' pages) names none of its boards."""
+    return {words(e["list"]) for e in known.values() if e.get("kind") == "board" and e.get("list")
+            and words(e["list"]) == words(e.get("name") or "")}
+
+
+def listed_name(entry: dict, own: set[str]) -> str:
+    """A board's name from what find_boards() keeps of its page: its own name, on the list it was found on when that
+    list is the body's own (own_lists())."""
+    body = entry.get("list")
+    return on_list(entry["name"], body if body and words(body) in own else None)
+
+
 # How long a linked page that isn't a board's is left before it's looked at again (it may carry the module by then).
 OTHER_RECHECK_DAYS = 30
 # How deep lists of boards are followed: the pages given (0), and the lists they link (1).
 INDEX_DEPTH = 1
 
 
-def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: str, limit: int) -> dict:
+def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: str, limit: int, town: str = "") -> dict:
     """The boards' pages the site's lists link (`indexes`, read each time, and the lists they link): what each linked
-    page is, looked at once and kept in `known` ({url: {"kind": "board", "index" or "other", "name", "label",
-    "checked", "seen"}}, updated in place), so a later call reads only the lists and the pages new to them. A page
+    page is, looked at once and kept in `known` ({url: {"kind": "board", "index" or "other", "name", "label", "list",
+    "checked", "seen"}}, updated in place), so a later call reads only the lists and the pages new to them. A board's
+    name is its page's own (board_name()), on the list it was first found on ("list": the body whose own list that is,
+    list_name(), town the town's name to leave out of it; on_list()), when that list links the body's own page
+    (own_lists()). A page
     that isn't a board's is looked at again OTHER_RECHECK_DAYS on; at most `limit` pages are looked at a call, the
     rest on the next. fetch(url, listed) gives a page's text, or None for one that couldn't be read; listed is whether
     the page is a list (read each time) or a linked page looked at once. A linked page that answers for good that it
@@ -1043,6 +1093,8 @@ def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: st
     linked: dict[str, str] = {}
     queue = [(url, 0, None) for url in indexes]
     queued = set(indexes)
+    # The label a list links each list by, for its name (list_name()).
+    labels: dict[str, str] = {}
     looked = waiting = 0
     complete = True
     while queue:
@@ -1057,18 +1109,26 @@ def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: st
         if page is None:
             complete = False
             continue
+        body = list_name(page, labels.get(url, ""), town)
         for link in content_links(page, url, site_url):
-            if link["url"] in queued or link["url"] in linked:
+            if link["url"] in queued:
+                labels.setdefault(link["url"], link["text"])
+                continue
+            if link["url"] in linked:
                 continue
             linked[link["url"]] = link["text"]
             entry = known.get(link["url"])
             if entry:
                 entry["seen"] = today
+                if entry["kind"] == "board" and "list" not in entry:
+                    # Found before lists were read for their names: on the list it's on now, from then on.
+                    entry["list"] = body
             fresh = entry and (entry["kind"] != "other" or (date.fromisoformat(today)
                                                              - date.fromisoformat(entry["checked"])).days < OTHER_RECHECK_DAYS)
             if fresh:
                 if entry["kind"] == "index" and depth < INDEX_DEPTH:
                     queued.add(link["url"])
+                    labels.setdefault(link["url"], link["text"])
                     queue.append((link["url"], depth + 1, None))
                 continue
             if looked >= limit:
@@ -1082,15 +1142,19 @@ def find_boards(fetch, indexes: list[str], site_url: str, known: dict, today: st
                     else "index" if is_index(link["url"], link["text"]) else "other")
             known[link["url"]] = {"kind": kind, "name": board_name(found, link["url"], link["text"]) if kind == "board" else None,
                                   "label": link["text"], "checked": today, "seen": today}
+            if kind == "board":
+                known[link["url"]]["list"] = body
             if kind == "index" and depth < INDEX_DEPTH:
                 queued.add(link["url"])
+                labels.setdefault(link["url"], link["text"])
                 queue.append((link["url"], depth + 1, found))
     oldest = (date.fromisoformat(today) - timedelta(days=FORGET_AFTER_DAYS)).isoformat()
     for url in [u for u, e in known.items() if e.get("seen", "") < oldest]:
         del known[url]
-    boards = {u: known[u]["name"] for u in linked if u in known and known[u]["kind"] == "board"}
+    own = own_lists(known)
+    boards = {u: listed_name(known[u], own) for u in linked if u in known and known[u]["kind"] == "board"}
     if not complete:
-        boards.update({u: e["name"] for u, e in known.items() if e["kind"] == "board" and u not in boards})
+        boards.update({u: listed_name(e, own) for u, e in known.items() if e["kind"] == "board" and u not in boards})
     return {"boards": boards, "waiting": waiting, "complete": complete}
 
 
@@ -1103,11 +1167,15 @@ def known_pages(kept, notes: list[str]) -> dict:
             if entry["kind"] not in ("board", "index", "other") or (entry["kind"] == "board" and not
                                                                       (isinstance(entry["name"], str) and entry["name"].strip())):
                 raise ValueError(entry["kind"])
+            if not isinstance(entry.get("list"), (str, type(None))):
+                raise ValueError(entry["list"])
             date.fromisoformat(entry["checked"]), date.fromisoformat(entry["seen"])
         except (KeyError, TypeError, ValueError):
             notes.append(f"index_pages: an entry for {url} that can't be read was dropped")
             continue
         found[url] = {k: entry.get(k) for k in ("kind", "name", "label", "checked", "seen")}
+        if "list" in entry:
+            found[url]["list"] = entry["list"]
     if kept is not None and not isinstance(kept, dict):
         notes.append(f"index_pages: a {type(kept).__name__}, not a table of pages; read as none")
     return found

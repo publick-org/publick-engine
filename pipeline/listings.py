@@ -27,7 +27,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from pipeline import data_format, dates, identity, meeting_sources, recordings, remote_links
+from pipeline import data_format, dates, identity, meeting_sources, meeting_store, recordings, remote_links
 
 # Listings that give a meeting's time and place, before ones that give only its documents.
 DOCUMENT_SOURCES = ("agendacenter", *meeting_sources.DOCUMENTS, "archive")
@@ -183,8 +183,10 @@ def combined(store: dict, listing_of=lambda m: m.get("source", "calendar"), ledg
     address (slug) with its other addresses (addresses), and the other records' ids, each to that id.
     ledger is the kept identities (identity.load); without any, every meeting keeps the address of
     its first recorded listing, as before identities were kept. times: the start times listings'
-    agendas give (identity.agenda_times); items, their agendas' items (identity.AgendaItems)."""
+    agendas give (identity.agenda_times); items, their agendas' items (identity.AgendaItems). A listing of a body the
+    town leaves out ([meetings] exclude_bodies, marked by meeting_store.save_store()) isn't among them."""
     out, moved = {}, {}
+    store = meeting_store.included(store)
     for meeting in identity.meetings(store, ledger, town, times, items):
         records = meeting["records"]
         if len(records) > 1:
@@ -254,7 +256,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     args = parser.parse_args()
-    store = data_format.load("meetings", args.data / "meetings" / "meetings.json", {})
+    store = meeting_store.included(data_format.load("meetings", args.data / "meetings" / "meetings.json", {}))
     times = identity.agenda_times(store, args.data)
     items = identity.AgendaItems(identity.with_ids(store), args.data)
     for meeting in sorted(identity.meetings(store, identity.load(args.data), times=times, items=items), key=lambda m: (m["records"][0]["date"], m["id"])):

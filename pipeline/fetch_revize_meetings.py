@@ -6,7 +6,10 @@ Each board posts its meetings on a page of its own, read by the "agendas_minutes
 `index` names the site's own lists of the boards' pages (Quincy's "government/agendas___minutes/index.php"): each
 run reads them, and every board's page they link (in their text, or their menu of the section's pages, and in the
 lists they link in turn: Quincy's City Council committees) that `boards` doesn't name is read too, named as the list
-or its page names it (revize.find_boards()), kept under that name, and warned of once (boards_found). A page each list
+or its page names it (revize.find_boards()), kept under that name, and warned of once (boards_found). A committee on a
+body's own list (one named for the body that links the body's own page) is named as that body's: Quincy's council
+list, linked as "City Council" and linking the council's page, makes its "Finance Committee" the "City Council Finance
+Committee" (revize.on_list()). A page each list
 links is looked at once (whether it carries the module), and a page that isn't a board's again a month on, up to
 max_index_checks_per_run (default 60) a run; what each is, is kept in the status (index_pages). skip_pages leaves a
 page out; a page found under a name `boards` gives another page isn't read, and is reported. A list that can't be read
@@ -138,15 +141,17 @@ def read_index(job: Run, state: dict, errors: list, tries: revize.Tries, known: 
 
     before = {u: e["name"] for u, e in known.items() if e["kind"] == "board"}
     found = revize.find_boards(fetch, indexes, settings["site_url"], known, today,
-                               settings.get("max_index_checks_per_run", 60))
+                               settings.get("max_index_checks_per_run", 60), job.config.get("town", {}).get("name", ""))
     state["index_waiting"] = found["waiting"]
     configured = board_pages(settings)
     skipped = set(pages_of(settings, "skip_pages")) | set(configured.values())
     boards = {}
-    for url, name in found["boards"].items():
-        # The name it was first found by, kept: a heading edited later doesn't move its meetings to another board.
-        name = before.get(url) or name
-        known[url]["name"] = name
+    own = revize.own_lists(known)
+    for url in found["boards"]:
+        # The name it was first found by, kept: a heading edited later doesn't move its meetings to another board. On
+        # a body's own list, it's that body's ("Finance Committee" on the City Council's: revize.on_list()).
+        known[url]["name"] = before.get(url) or known[url]["name"]
+        name = revize.listed_name(known[url], own)
         if url in skipped:
             continue
         if name in configured or name in boards:

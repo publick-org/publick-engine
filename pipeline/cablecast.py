@@ -70,7 +70,7 @@ def parse(data: dict, source: dict) -> list[dict]:
             continue
         vod = next((vods[i] for i in show.get("vods") or [] if i in vods and vods[i].get("url")
                     and vods[i].get("vodState", "complete") == "complete"), None)
-        board = recordings.board_for_title(title, source["boards"])
+        board = recordings.source_board(title, source)
         if not vod or not board or CANCELLED.search(title):
             continue
         day = (recordings.title_date(title) or recordings.title_date(show.get("title") or "")

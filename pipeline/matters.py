@@ -548,7 +548,8 @@ def held_documents(data_dir: Path, since: str, done: dict) -> dict[str, dict]:
     once its summary's record has its text (Documents.text()); one read already is listed as it is, for the checks
     and the second looks to find it."""
     found = {}
-    for meeting in meeting_store.load_store(data_dir).values():
+    # Not a body [meetings] exclude_bodies leaves out: its meetings have no page to cite.
+    for meeting in meeting_store.included(meeting_store.load_store(data_dir)).values():
         day = meeting.get("date") or ""
         if day < since or meeting.get("status") == "cancelled":
             continue

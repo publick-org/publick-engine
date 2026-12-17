@@ -91,7 +91,7 @@ SINCE_KEYS = ("since", "minutes_since", "agendas_since")
 CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run", "max_agendas_per_run",
             "max_posts_per_run", "max_details_per_run", "viewer_requests_per_run", "max_pages", "max_event_pages",
             "max_rechecks_per_run", "max_index_checks_per_run", "max_collections_per_run", "max_past_agendas_per_run",
-            "max_past_pages", "max_page_reads_per_run")
+            "max_past_pages", "max_page_reads_per_run", "max_child_pages_per_run")
 NOT_CAPS = ("max_per_run", "backfill_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
             "max_run_minutes", "max_history_requests")
 CAP = 100_000

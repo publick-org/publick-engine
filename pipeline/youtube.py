@@ -196,7 +196,7 @@ def video(video_id: str, title: str, published: str, source: dict) -> dict | Non
     """A video of one of the source's boards, with the meeting's date from its title; None for any other. A
     source whose titles may give no date (undated_titles) has those with date None, for find() to date."""
     title = " ".join(title.split())
-    board = recordings.board_for_title(title, source["boards"])
+    board = recordings.source_board(title, source)
     day = recordings.title_date(title)
     if not video_id or not board or not (day or source.get("undated_titles")):
         return None

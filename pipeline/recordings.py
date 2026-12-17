@@ -25,7 +25,18 @@ meeting is listed on the recording's date, as its title gives it, with no
 pattern per board (board_from_listings()). One line then reads a channel of
 every board, and a board the town starts listing is read with no change.
 
-  boards = "listed" A platform that keeps recordings in playlists or shows reads only those
+  boards = "listed"
+
+A source whose boards are "listed" can name a board or two by a pattern too
+(patterns), for a title that doesn't name its board as the listings do (a
+joint meeting titled "Tri-Board Meeting - 12.02.2026"): a title a pattern
+matches is that board's, and any other is matched by the listings, so one
+channel is one source.
+
+  boards = "listed"
+  patterns = { "Joint Meeting of the Finance Committee and Select Board" = '\bTri-Board\b' }
+
+A platform that keeps recordings in playlists or shows reads only those
 the source lists. The meeting's date is read from the title too, where the
 platform gives none of its own: a recording is often posted days later.
 
@@ -158,12 +169,17 @@ def check(config: dict) -> None:
         boards = source.get("boards")
         if getattr(platform(name), "boards_by_name", lambda source: False)(source):
             # Its recordings come with their meetings (YouTube's linked from the town's listings): only named.
+            if "patterns" in source:
+                raise SystemExit(f"{where} ({name}): patterns match recordings' titles, and this source's recordings "
+                                 "come with their meetings.")
             if boards != LISTED and (not isinstance(boards, list) or not boards
                                      or not all(isinstance(b, str) and b for b in boards)):
                 raise SystemExit(f"{where} ({name}): boards must list the boards whose meetings' videos are read, "
                                  f"or be {LISTED!r}.")
             platform(name).check(source, where)
             continue
+        if "patterns" in source:
+            check_patterns(source["patterns"], boards, where, name)
         if boards == LISTED:
             platform(name).check(source, where)
             continue
@@ -186,6 +202,22 @@ def title_date(title: str) -> str | None:
     return day.isoformat() if day else None
 
 
+def check_patterns(patterns, boards, where: str, name: str) -> None:
+    """A source's patterns: only beside boards = "listed", a board's name to a pattern of its titles."""
+    if boards != LISTED:
+        raise SystemExit(f"{where} ({name}): patterns go with boards = {LISTED!r}; a source whose boards map each "
+                         "board to a pattern has them there.")
+    if not isinstance(patterns, dict) or not patterns or not all(isinstance(b, str) and b and isinstance(v, str) and v
+                                                                 for b, v in patterns.items()):
+        raise SystemExit(f"{where} ({name}): patterns must map a board's name to a pattern its recordings' titles "
+                         "match, like { \"Tri-Board Meeting\" = '\\bTri-Board\\b' }.")
+    for board, pattern in patterns.items():
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            raise SystemExit(f"{where} ({name}): patterns {board!r}: {pattern!r} isn't a regular expression ({e}).") from e
+
+
 def board_for_title(title: str, boards: dict | str) -> str | None:
     """The board whose pattern the title matches; where several do, the one whose match is longest
     ("School Committee Finance Subcommittee" before "School Committee"). For a source whose boards are
@@ -199,6 +231,14 @@ def board_for_title(title: str, boards: dict | str) -> str | None:
         if m:
             found.append((len(m.group(0)), board))
     return max(found)[1] if found else None
+
+
+def source_board(title: str, source: dict) -> str | None:
+    """The board of a recording of the source by its title (board_for_title()): for a source whose boards are LISTED,
+    the board of a pattern of its own (patterns) the title matches, else LISTED."""
+    if source["boards"] == LISTED and source.get("patterns"):
+        return board_for_title(title, source["patterns"]) or LISTED
+    return board_for_title(title, source["boards"])
 
 
 # A source's boards = "listed": every board the town lists, found by name in each recording's title.

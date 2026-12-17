@@ -61,6 +61,24 @@ under the headings it names (linkpage.sections). Their meetings are recorded as
 any page's are, and join the meeting another of the town's sources lists for
 the same board and day (pipeline/identity.py).
 
+A board that gives each meeting a page of its own under its page of agendas
+and minutes ([page_meetings] child_pages, a SharpSchool site's: Quincy Public
+Schools' /school_committee/agendas_and_minutes, a page a school year and under
+it a page a meeting) has its meetings read from those pages
+(pipeline/sharpschool.py): each page under it whose title dates it from since
+on is a meeting, its time, agenda, minutes and recording read from the page's
+own content (child_entries()). A year's page whose meetings the page doesn't
+link is read for them. A meeting's page is read once, and again each run while
+its meeting is upcoming or within recheck_days and has no minutes, at most
+max_child_pages_per_run (default 20) a run, newest first; what each said is
+kept in meetings/page_status.json (child_pages), so a page not read again
+still lists its meeting. The board's page itself is read for its own content
+only, not its menus.
+
+An entry dated more than FUTURE_DAYS ahead that links a recording or minutes
+can't be what its date says (a district's "October 1, 2027" for a meeting of
+2026): it is reported, not recorded.
+
 A board that links its minutes only from the next meeting's agenda
 ([page_meetings] minutes_in_agenda, Biddeford School Committee's) has them read
 from there (pipeline/agenda_minutes.py); what each agenda linked is kept in
@@ -78,10 +96,10 @@ Usage:
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import agenda_minutes, apptegy, linkpage, listing_guard, meeting_reader, revize
+from pipeline import agenda_minutes, apptegy, dates, linkpage, listing_guard, meeting_reader, revize, sharpschool
 from pipeline.fetch_finalsite_meetings import DOWN_AFTER, update_documents
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import merge, slugify, unique_slug
@@ -89,6 +107,93 @@ from pipeline.filelist import title_for
 from pipeline.http import FetchError
 from pipeline.waiting import Waiting
 
+
+
+# How far ahead an entry with a recording or minutes is taken for misdated, not recorded.
+FUTURE_DAYS = 90
+
+
+def kept_child_pages(kept) -> dict:
+    """The meetings' pages a run kept (child_entries()), each checked: one that can't be read is dropped, so its page
+    is read again."""
+    def readable(entry) -> bool:
+        return (isinstance(entry, dict) and isinstance(entry.get("links"), list) and isinstance(entry.get("raw"), str)
+                and isinstance(entry.get("name"), str) and isinstance(entry.get("date"), (str, type(None))))
+
+    found = {}
+    for url, value in (kept or {}).items() if isinstance(kept, dict) else ():
+        entries = value.get("entries") if isinstance(value, dict) else None
+        if (isinstance(entries, list) and entries and all(readable(e) for e in entries)
+                and isinstance(value.get("read"), str)):
+            found[url] = {"entries": [{k: e.get(k) for k in ("date", "name", "time", "links", "raw")} for e in entries],
+                          "read": value["read"]}
+    return found
+
+
+def child_entries(client, page: str, url: str, settings: dict, kept: dict, today: str, errors: list[str],
+                  tries: revize.Tries) -> tuple[list[dict], dict, bool]:
+    """The meetings of a board's page whose meetings each have a page under it ([page_meetings] child_pages): an
+    entry a meeting on a meeting's page (sharpschool.meeting_entries()), those read before (kept: {page: {"entries",
+    "read"}}) where they needn't be read again; what to keep for the next run, the pages still linked; and whether
+    every one could be read. A page is read when it's new, or its meeting is upcoming or within recheck_days and has no minutes,
+    newest first, at most max_child_pages_per_run a run. A meeting's page that fails has its tries counted with the
+    files' (revize.Tries, as a page): given up after three runs, it's asked for again a week on, and doesn't hold the
+    board's page as read only in part meanwhile."""
+    since = str(settings["since"])
+    recent = (date.fromisoformat(today) - timedelta(days=settings.get("recheck_days", 60))).isoformat()
+    limit = settings.get("max_child_pages_per_run", 20)
+    linked = sharpschool.child_pages(page, url)
+    pages: dict[str, tuple[str, str]] = {}
+    years: list[str] = []
+    whole = True
+
+    def take(found: list[dict]) -> None:
+        for link in found:
+            day = sharpschool.meeting_date(link["text"])
+            if day:
+                if day.day.isoformat() >= since:
+                    pages.setdefault(link["url"], (day.day.isoformat(), link["text"]))
+            elif (year := dates.folder_year(link["text"])) and year >= int(since[:4]):
+                years.append(link["url"])
+
+    take(linked)
+    for year_url in list(years):
+        # A year's page whose meetings the board's page doesn't link (a menu that shows one level): read for them.
+        if any(sharpschool.under(link["url"], year_url) for link in linked):
+            continue
+        try:
+            take(sharpschool.child_pages(client.get(year_url).text, year_url))
+        except FetchError as e:
+            errors.append(str(e))
+            whole = False
+    out: dict[str, dict] = {}
+    read = 0
+    for child, (day, label) in sorted(pages.items(), key=lambda p: (p[1][0], p[0]), reverse=True):
+        before = kept.get(child)
+        tries.seen(child)
+        due = before is None or ((before["entries"][0]["date"] or day) >= recent and not any(
+            linkpage.kind_of(link["text"], settings) == "minutes" for link in before["entries"][0]["links"]))
+        if due and tries.given_up(child):
+            due = False
+        elif due and read < limit:
+            read += 1
+            try:
+                child_page = client.get(child).text
+                if not sharpschool.content(child_page):
+                    errors.append(f"{child}: a meeting's page with no content where SharpSchool's pages have it "
+                                  "(ptl_page); its template may have changed")
+                out[child] = {"entries": sharpschool.meeting_entries(child_page, child, label), "read": today}
+                tries.worked(child)
+                continue
+            except FetchError as e:
+                errors.append(str(e))
+                tries.failed(child, e, file=False)
+                whole = False
+        elif due and before is None:
+            whole = False
+        if before is not None:
+            out[child] = before
+    return [entry for c in out.values() for entry in c["entries"]], out, whole
 
 
 def page_settings(settings: dict, value) -> tuple[str, dict]:
@@ -154,6 +259,9 @@ def read(job: Run) -> dict:
     pages = [(settings["page_url"], None, settings),
              *((url, *page_settings(settings, value)) for url, value in settings.get("pages", {}).items())]
     listings = listing_guard.Listings(previous, (url for url, _, _ in pages))
+    child_kept, children = kept_child_pages(previous.get("child_pages")), {}
+    tries = revize.Tries(previous.get("failed_files"), today)
+    errors += tries.notes
     for url, board, read_with in pages:
         more, whole = [], True
         for other in read_with.get("other_pages", []):
@@ -172,10 +280,19 @@ def read(job: Run) -> dict:
             if board is None:
                 raise
             errors.append(str(e))
+            # Its meetings' pages, as the last run knew them, kept for the next.
+            children.update({c: v for c, v in child_kept.items() if sharpschool.under(c, url)})
             continue
         folders, read_all = pages_of(page, url)
         more, whole = folders + more, whole and read_all
-        on_page, not_read = linkpage.meetings(page, url, read_with, board, more, short_links.resolve)
+        given = []
+        if read_with.get("child_pages"):
+            # Its meetings' own pages; the page itself for its content only, not its menus of the site's pages.
+            given, kept_here, read_all = child_entries(client, page, url, read_with, child_kept, today, errors, tries)
+            children.update(kept_here)
+            whole = whole and read_all
+            page = sharpschool.content(page) or page
+        on_page, not_read = linkpage.meetings(page, url, read_with, board, more, short_links.resolve, given)
         if not on_page:
             # A page lists at least the current year's meetings: none means its layout changed.
             if board is None:
@@ -194,8 +311,13 @@ def read(job: Run) -> dict:
         agenda_minutes.link(client, found, since, today, minutes_in_agendas, errors)
 
     created, listed = 0, set()
+    ahead = (now.date() + timedelta(days=FUTURE_DAYS)).isoformat()
     for item in found:
         if item["date"] < since:
+            continue
+        if item["date"] > ahead and (item.get("video_id") or item.get("minutes_url")):
+            unrecognized.append(f"{item['name'] or item['body']} ({item['date']}): dated more than {FUTURE_DAYS} days "
+                                "ahead, with a recording or minutes")
             continue
         meeting = store.get(f"{linkpage.SOURCE}-{item['key']}")
         if meeting is None:
@@ -218,8 +340,6 @@ def read(job: Run) -> dict:
 
     counts = {"added": 0, "changed": 0, "checked": 0, "downloads": 0, "down": 0, "down_retries": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
-    tries = revize.Tries(previous.get("failed_files"), today)
-    errors += tries.notes
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
         if meeting.get("source") != linkpage.SOURCE or meeting["date"] < since:
             continue
@@ -254,6 +374,8 @@ def read(job: Run) -> dict:
         **listings.status(),
         # Where each short link on the pages leads, so it isn't asked again.
         "short_links": dict(sorted(short_links.used.items())),
+        # What each meeting's own page said ([page_meetings] child_pages), so a page isn't read again each run.
+        **({"child_pages": dict(sorted(children.items()))} if children else {}),
         # The minutes each agenda links ([page_meetings] minutes_in_agenda), so a packet isn't read again.
         **({"agenda_minutes": dict(sorted(minutes_in_agendas.items()))} if in_agendas else {}),
     }

@@ -1320,7 +1320,9 @@ def lists_site(extra: dict | None = None) -> dict:
                                                                        rows=False),
         f"{QUINCY}/government/agendas___minutes/about.php": "<html><body><div id='post'>About</div></body></html>",
         f"{QUINCY}/government/council/council_agendas___minutes/index.php": list_page(
-            [], menu=[("government/council/council_agendas___minutes/finance_committee.php", "Finance Committee")]),
+            [], menu=[("government/council/council_agendas___minutes/city_council.php", "City Council"),
+                      ("government/council/council_agendas___minutes/finance_committee.php", "Finance Committee")]),
+        f"{QUINCY}/government/council/council_agendas___minutes/city_council.php": board_page("Quincy City Council"),
         f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php": board_page("Quincy City Council"),
         **(extra or {})}
 
@@ -1337,7 +1339,8 @@ def test_the_lists_boards_pages_are_found_and_kept():
     assert found == {"boards": {
         f"{QUINCY}/government/agendas___minutes/planning_board.php": "Planning Board",
         f"{QUINCY}/government/agendas___minutes/lepc.php": "Local Emergency Planning Committee",
-        f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php": "Finance Committee"},
+        f"{QUINCY}/government/council/council_agendas___minutes/city_council.php": "City Council",
+        f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php": "City Council Finance Committee"},
         "waiting": 0, "complete": True}
     assert known[f"{QUINCY}/government/agendas___minutes/about.php"]["kind"] == "other"
     assert known[f"{QUINCY}/government/council/council_agendas___minutes/index.php"]["kind"] == "index"
@@ -1359,9 +1362,9 @@ def test_a_list_that_cant_be_read_drops_no_board_and_the_rest_wait_for_the_next_
     found = revize.find_boards(fetch, [index], QUINCY, known := {}, "2026-12-13", 2)
     assert found["waiting"] == 2 and len(found["boards"]) == 1
     found = revize.find_boards(fetch, [index], QUINCY, known, "2026-12-14", 50)
-    assert len(found["boards"]) == 3
+    assert len(found["boards"]) == 4
     found = revize.find_boards(lambda url, listed: None, [index], QUINCY, known, "2026-12-15", 50)
-    assert len(found["boards"]) == 3 and not found["complete"]
+    assert len(found["boards"]) == 4 and not found["complete"]
 
 
 @pytest.fixture
@@ -1382,26 +1385,31 @@ def test_a_board_the_list_links_is_read_by_its_name_and_warned_of_once(quincy_co
     status = pages_fetch.run(quincy_config, quincy_site(), tmp_path, now=NOW)
     assert status["boards_found"] == {
         "Local Emergency Planning Committee": f"{QUINCY}/government/agendas___minutes/lepc.php",
-        "Finance Committee": f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php"}
-    assert status["new_boards_found"] == ["Finance Committee", "Local Emergency Planning Committee"]
-    assert any("Finance Committee: a board's page" in w for w in pages_fetch.warnings(status))
+        "City Council": f"{QUINCY}/government/council/council_agendas___minutes/city_council.php",
+        "City Council Finance Committee": f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php"}
+    assert status["new_boards_found"] == ["City Council", "City Council Finance Committee",
+                                          "Local Emergency Planning Committee"]
+    assert any("City Council Finance Committee: a board's page" in w for w in pages_fetch.warnings(status))
     # The found boards' pages are read as the configured one is (they have no rows yet).
-    assert set(status["pages"]) == {"Planning Board", "Local Emergency Planning Committee", "Finance Committee"}
+    assert set(status["pages"]) == {"Planning Board", "Local Emergency Planning Committee", "City Council",
+                                    "City Council Finance Committee"}
     assert {m["body"] for m in load(tmp_path).values()} == {"Planning Board"}
     site = quincy_site()
     status = pages_fetch.run(quincy_config, site, tmp_path, now=NOW.replace(day=14))
     assert status["new_boards_found"] == [] and set(status["boards_found"]) == {
-        "Local Emergency Planning Committee", "Finance Committee"}
+        "Local Emergency Planning Committee", "City Council", "City Council Finance Committee"}
     # The lists, then the boards' pages: nothing looked at again.
     assert f"{QUINCY}/government/agendas___minutes/about.php" not in site.urls
 
 
 def test_a_found_page_left_out_or_named_as_a_listed_board_is_not_read(quincy_config, tmp_path):
-    quincy_config["revize_meetings"]["skip_pages"] = ["government/agendas___minutes/lepc.php"]
-    quincy_config["revize_meetings"]["boards"]["Finance Committee"] = "government/finance.php"
+    # The council's own page left out too: the list still links it, so its committees are still the council's.
+    quincy_config["revize_meetings"]["skip_pages"] = ["government/agendas___minutes/lepc.php",
+                                                      "government/council/council_agendas___minutes/city_council.php"]
+    quincy_config["revize_meetings"]["boards"]["City Council Finance Committee"] = "government/finance.php"
     status = pages_fetch.run(quincy_config, quincy_site(**{"government/finance.php": board_page()}), tmp_path, now=NOW)
     assert status["boards_found"] == {}
-    assert any("named 'Finance Committee', as another page's board is" in e for e in status["errors"])
+    assert any("named 'City Council Finance Committee', as another page's board is" in e for e in status["errors"])
 
 
 def test_a_row_a_found_page_lists_too_is_the_configured_pages(quincy_config, tmp_path):
@@ -1521,3 +1529,60 @@ def test_retries_of_what_was_given_up_pause_when_the_site_is_down(config, tmp_pa
 def test_a_committee_named_after_its_parent_is_the_committees_where_its_a_board_of_its_own(name, board):
     boards = ["City Council", "Finance Committee", "School Committee"]
     assert revize.board_for(name, {"bodies": {}}, None, boards) == board
+
+
+@pytest.mark.parametrize("label, heading, subheader, town, name", [
+    # Quincy's council list: linked as "City Council", headed "Quincy City Council".
+    ("City Council", "Quincy City Council", "Agendas and Minutes", "Quincy", "City Council"),
+    ("", "Quincy City Council", "Agendas and Minutes", "Quincy", "City Council"),
+    ("", "City of Quincy City Council Agendas &amp; Minutes", "", "Quincy", "City Council"),
+    # A site's list of every board names no body.
+    ("", "Agendas and Minutes", "Agendas and Minutes", "Quincy", None),
+    ("Boards &amp; Commissions", "Boards &amp; Commissions", "", "Quincy", None),
+    ("Planning Department", "Planning Department", "", "Quincy", None),
+])
+def test_a_lists_body_from_its_label_or_heading(label, heading, subheader, town, name):
+    assert revize.list_name(board_page(heading, subheader), label, town) == name
+
+
+@pytest.mark.parametrize("name, body, named", [
+    ("Finance Committee", "City Council", "City Council Finance Committee"),
+    ("Joint Convention", "City Council", "City Council Joint Convention"),
+    ("City Council", "City Council", "City Council"),
+    ("City Council Rules Committee", "City Council", "City Council Rules Committee"),
+    ("Special Permit Granting Authority", "City Council", "Special Permit Granting Authority"),
+    ("Planning Board", "City Council", "Planning Board"),
+    ("Finance Committee", None, "Finance Committee"),
+])
+def test_a_board_on_a_bodys_own_list_is_that_bodys(name, body, named):
+    assert revize.on_list(name, body) == named
+
+
+def test_a_list_named_for_a_body_that_doesnt_link_its_page_names_none_of_its_boards():
+    """A list headed "Council Committees", or one named for a body that lists other bodies' pages but not its own: its
+    boards keep their own names."""
+    site = lists_site({f"{QUINCY}/government/council/council_agendas___minutes/index.php": list_page(
+        [], menu=[("government/council/council_agendas___minutes/finance_committee.php", "Finance Committee")])})
+    index = f"{QUINCY}/government/agendas___minutes/index.php"
+    found = revize.find_boards(lambda url, listed: site.get(url), [index], QUINCY, {}, "2026-12-13", 50, "Quincy")
+    assert found["boards"][f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php"] == \
+        "Finance Committee"
+
+
+def test_a_board_found_before_lists_were_named_takes_its_lists_name():
+    """A status kept before boards were named by their lists: the board's entry has no list, and takes the one it's on
+    the next time the list is read, its own name kept."""
+    site = lists_site()
+    index = f"{QUINCY}/government/agendas___minutes/index.php"
+    committee = f"{QUINCY}/government/council/council_agendas___minutes/finance_committee.php"
+    known = {committee: {"kind": "board", "name": "Finance Committee", "label": "Finance Committee",
+                         "checked": "2026-12-13", "seen": "2026-12-13"},
+             f"{QUINCY}/government/council/council_agendas___minutes/index.php": {
+                 "kind": "index", "name": None, "label": "City Council", "checked": "2026-12-13", "seen": "2026-12-13"}}
+    known = revize.known_pages(known, notes := [])
+    found = revize.find_boards(lambda url, listed: site.get(url), [index], QUINCY, known, "2026-12-14", 50, "Quincy")
+    assert found["boards"][committee] == "City Council Finance Committee" and not notes
+    assert (known[committee]["name"], known[committee]["list"]) == ("Finance Committee", "City Council")
+    # Kept as found: the list's name read again doesn't change it.
+    assert revize.known_pages(known, [])[committee]["list"] == "City Council"
+    assert revize.known_pages({committee: {**known[committee], "list": 3}}, notes) == {} and notes

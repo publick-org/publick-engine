@@ -62,8 +62,8 @@ def parse(data: dict, source: dict) -> list[dict]:
         key = (e.get("mediaAwsKeyName") or "").strip()
         if e.get("isDeleted") or not e.get("hasMedia") or not key:
             continue
-        board = (recordings.board_for_title(name(e), source["boards"])
-                 or recordings.board_for_title((e.get("categoryName") or "").strip(), source["boards"]))
+        board = (recordings.source_board(name(e), source)
+                 or recordings.source_board((e.get("categoryName") or "").strip(), source))
         if not board:
             continue
         out.append({

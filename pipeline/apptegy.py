@@ -60,11 +60,44 @@ def structure(page: str) -> dict | None:
     return None
 
 
+# An accordion's panel: its title is in its properties ({"text": "December 10, 2026"}), not in its content's HTML.
+PANEL = "CONTENT_NODE_PANEL"
+
+
+def panel_title(node: dict) -> str:
+    """An accordion panel's own title ("December 10, 2026", "2025-2026"), or "" for any other node."""
+    properties = node.get("properties")
+    title = properties.get("text") if node.get("type") == PANEL and isinstance(properties, dict) else None
+    return " ".join(title.split()) if isinstance(title, str) else ""
+
+
 def node_html(node: dict) -> str:
-    """A node's HTML: its own content's and its children's, in order."""
+    """A node's HTML: its own content's and its children's, in order. An accordion panel's title comes first, as a
+    heading of its own, as the page shows it above the panel's content: a reader takes a dated title as the line
+    its links are under (Andover Public Schools' "December 10, 2026", each panel a meeting's)."""
     content = node.get("content")
     own = content.get("html", "") if isinstance(content, dict) and isinstance(content.get("html"), str) else ""
-    return own + "".join(node_html(child) for child in node.get("nodes") or [] if isinstance(child, dict))
+    title = panel_title(node)
+    heading = f"<h4>{html.escape(title)}</h4>" if title else ""
+    return heading + own + "".join(node_html(child) for child in node.get("nodes") or [] if isinstance(child, dict))
+
+
+def has_dated_panels(tree: dict | None) -> bool:
+    """Whether a page's content (structure()) has an accordion panel titled with a date ("December 10, 2026"): a
+    panel a meeting's. A panel titled otherwise ("Meeting Schedule", "FAQ") isn't."""
+    if not isinstance(tree, dict):
+        return False
+    return (bool(dates.find_dates(panel_title(tree), short_dashed_years=False))
+            or any(has_dated_panels(child) for child in tree.get("nodes") or [] if isinstance(child, dict)))
+
+
+def content_html(page: str) -> str | None:
+    """An Apptegy page's content as HTML, from its script (structure()), with each accordion panel's title as a heading
+    above its content (node_html()), for a page whose panels are its meetings (has_dated_panels()): the HTML a page
+    draws holds a panel's title only in its script's JSON, where no line of text has it. None for any other page,
+    which is read as it is drawn."""
+    tree = structure(page)
+    return node_html(tree) if has_dated_panels(tree) else None
 
 
 def columns(page: str) -> dict[str, str]:
@@ -285,17 +318,40 @@ def folder_links(items: list[dict], wanted, kind: str | None = None) -> str:
                             for f, name in files if wanted(name)) + "</ul>"
 
 
-# A folder of years' name: a year or a school year, and nothing else ("2026", "2026-2027", "2025-26").
-YEAR_NAME = re.compile(r"\s*(?:19|20)\d\d(?:\s*[-\u2013\u2014/]\s*(?:\d{4}|\d{2}))?\s*")
+# A year or a school year in a folder's name ("2026", "2026-2027", "2025-26").
+YEAR = r"(?<!\d)(?:19|20)\d\d(?:\s*[-\u2013\u2014/]\s*(?:\d{4}|\d{2}))?(?!\d)"
+YEAR_IN_NAME = re.compile(YEAR)
+# A folder of years' name: a year or a school year, alone ("2026", "2026-2027", "2025-26") or with words that say no
+# more than which year and what it holds ("SC Minutes SY: 2025-2026", "School Year 2025-2026", "2026 Agendas").
+YEAR_NAME = re.compile(rf"[^\d]*{YEAR}[^\d]*")
+# Words a folder of years' name can't have: another kind of body's (a "Policy Subcommittee 2025-2026" folder in a
+# board's folder is the subcommittee's), or an archive's of many years ("SC Minutes Archive: 2009-2020").
+NOT_A_YEAR = re.compile(r"\b(?:sub-?\s*committees?|committees?|boards?|commissions?|councils?|task\s+force|"
+                        r"working\s+groups?|teams?|archives?)\b", re.I)
+
+
+def year_name(name: str) -> bool:
+    """Whether a folder's name names one year, the year of a board's folder of years: a calendar year ("2026"), a
+    school year ("2025-2026", "2025-26"), alone or with words that name no body and no archive ("SC Minutes SY:
+    2025-2026", "2026 Agendas"). An abbreviation ("SC") is a board's own folder's way of naming it, not another
+    body's. A run of years ("2009-2020") is an archive's, not one school year's."""
+    found = YEAR_IN_NAME.findall(name or "")
+    if len(found) != 1 or not YEAR_NAME.fullmatch(name):
+        return False
+    years = [int(y) for y in re.findall(r"\d+", found[0])]
+    if len(years) == 2 and (years[1] if years[1] >= 100 else years[0] // 100 * 100 + years[1]) - years[0] not in (0, 1):
+        return False
+    return not NOT_A_YEAR.search(YEAR_IN_NAME.sub(" ", name))
 
 
 def year_folders(page: str, page_url: str, since: str) -> list[str]:
     """An Apptegy document folder's folders named by a year, from since's on, newest first: a board's folder
     of years, each year's files in a folder of its own. A year is a calendar year ("2025", "2026") or a school
-    year ("2025-2026", kept while it ends in since's year or later: dates.folder_year)."""
+    year ("2025-2026", kept while it ends in since's year or later: dates.folder_year), alone in the folder's
+    name or with words around it (year_name(): Andover Public Schools' "SC Minutes SY: 2025-2026")."""
     items = folder(page) or []
     years = [(year, item["url"]) for item in items
-             if item.get("url") and YEAR_NAME.fullmatch(name := str(item.get("folder_name") or ""))
+             if item.get("url") and year_name(name := str(item.get("folder_name") or ""))
              and (year := dates.folder_year(name)) and year >= int(str(since)[:4])]
     return [urljoin(page_url, str(url)) for _, url in sorted(set(years), reverse=True)]
 

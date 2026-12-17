@@ -1,9 +1,12 @@
 """The meetings store's shared helpers (pipeline/meeting_store.py)."""
 
+import copy
 import hashlib
 import json
 
-from pipeline import wordfile
+import pytest
+
+from pipeline import listings, meeting_store, wordfile
 from pipeline.documents import LocalDocuments
 from pipeline.files import save_json
 from pipeline.meeting_store import add_document, load_store, merge, save_document, unique_slug
@@ -55,3 +58,38 @@ def test_the_store_reads_back_what_was_saved(tmp_path):
     assert load_store(tmp_path) == {"x": {"title": "Café"}}
     assert "Café" in (tmp_path / "meetings" / "meetings.json").read_text(encoding="utf-8")
     assert json.loads((tmp_path / "meetings" / "meetings.json").read_text(encoding="utf-8"))
+
+
+def listing(id_: str, body: str, day: str = "2026-12-10", **fields) -> dict:
+    return {"id": id_, "source": "calendar", "slug": f"{day}-{id_}", "date": day, "body": body, "title": body,
+            "start_time": "18:00", "first_seen": STAMP, **fields}
+
+
+def test_a_regional_body_the_town_leaves_out_is_kept_marked_and_read_by_no_step(tmp_path):
+    """[meetings] exclude_bodies: a listing of one (its board naming it, or its title or name as posted starting with
+    it) is kept and marked, so its source doesn't take it for new, and listings.read() leaves it out; one the town no
+    longer names is unmarked, and read again."""
+    store = {"a": listing("a", "Select Board"),
+             "b": listing("b", "Greater Lawrence Technical School District School Committee"),
+             "c": listing("c", "Regional Meetings", posted_title="MassHire Merrimack Valley Workforce Board"),
+             # The town's own board, its title only mentioning a regional body: kept.
+             "d": listing("d", "Select Board", "2026-12-17", title="Select Board - Greater Lawrence Technical School budget")}
+    config = {"town": {"name": "Andover"},
+              "meetings": {"exclude_bodies": ["Greater Lawrence Technical School", "MassHire"]}}
+    meeting_store.check(config)
+    meeting_store.save_store(tmp_path, store, config)
+    saved = load_store(tmp_path)
+    assert [k for k, m in sorted(saved.items()) if m.get("excluded")] == ["b", "c"]
+    meetings, _ = listings.read(tmp_path)
+    assert [m["body"] for m in meetings.values()] == ["Select Board", "Select Board"]
+    meeting_store.save_store(tmp_path, saved, {"town": {"name": "Andover"}})
+    assert not any(m.get("excluded") for m in load_store(tmp_path).values())
+    assert len(listings.read(tmp_path)[0]) == 4
+
+
+def test_exclude_bodies_is_a_list_of_names(config):
+    for bad in ("MassHire", [""], [3], ["--"]):
+        town = copy.deepcopy(config)
+        town["meetings"]["exclude_bodies"] = bad
+        with pytest.raises(SystemExit, match="exclude_bodies"):
+            meeting_store.check(town)

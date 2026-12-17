@@ -16,7 +16,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeLinkPage
 
 from pipeline import (agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, htmlfile, linkpage,
-                      listing_guard, pdftext)
+                      listing_guard, pdftext, sharpschool)
 from pipeline.http import FetchError
 from pipeline.meeting_store import load_store
 
@@ -1645,3 +1645,295 @@ def test_a_rows_date_with_no_year_its_weekday_dates():
     # 2020's calendar is 2026's from March on: an older year's table isn't dated by the newer one's rows.
     page = table("Regular Meeting: Monday, November 9, 2026") + "<h2>2020</h2>" + table("Monday, October 26")
     assert [e["date"] for e in linkpage.entries(page, "https://example.org")] == ["2026-11-09", None]
+
+
+# ---- An Apptegy page's accordion, a panel a meeting ---------------------------------------------
+
+ANDOVER = "https://www.aps1.net/page/presentations"
+ANDOVER_FILES = "https://files-backend.assets.thrillshare.com/documents/asset/uploaded_file/4617/Aps/"
+
+
+def apptegy_page(tree: dict) -> str:
+    """An Apptegy page as the site serves it: its content only in its script's JSON
+    (window.clientWorkStateTemp = JSON.parse("...")), its panels' titles in their properties."""
+    state = json.dumps(json.dumps({"page": {"content": {"structure": tree}}}))[1:-1]
+    return f'<html><body><div id="app"></div><script>window.clientWorkStateTemp = JSON.parse("{state}")</script></body></html>'
+
+
+def panel(title: str, body: str) -> dict:
+    return {"type": "CONTENT_NODE_PANEL", "name": "Accordion Panel", "properties": {"text": title, "panelExpanded": True},
+            "nodes": [{"type": "CONTENT_NODE_TEXT", "content": {"html": body}}]}
+
+
+def andover_page() -> str:
+    """Andover Public Schools' "School Committee Meeting Archive" (Apptegy), trimmed: an accordion, a panel a meeting
+    titled by its date, linking its agenda (a file, or a short link), its presentations (short links) and its
+    video. One panel's year is mistyped ("October 1, 2027", between October 15 and September 17, 2026)."""
+    return apptegy_page({"type": "BASE_COLUMN", "nodes": [
+        {"type": "CONTENT_NODE_HEADING", "content": {"html": "<h3>School Committee Meeting Archive</h3>"}},
+        {"type": "CONTENT_NODE_ACCORDION", "nodes": [
+            panel("December 10, 2026",
+                  f'<p><a href="{ANDOVER_FILES}ce6c/SC-Agenda-12.10.26-final.pdf?disposition=inline">Agenda and Meeting '
+                  'Materials</a></p><p>Presentations</p><ul><li><p><a href="https://aptg.co/Gp6Nt8">FY28 Preliminary Budget '
+                  'Presentation</a></p></li></ul><p><a href="https://www.youtube.com/live/eSIhuPphIcA?si=x">Video</a></p>'),
+            panel("November 12, 2026",
+                  '<p><a href="https://aptg.co/QxyP5y">Agenda and Meeting Materials</a></p><ul><li><p>'
+                  '<a href="https://aptg.co/DtMGJZ">APS Bullying Presentation</a></p></li></ul>'
+                  '<p><a href="https://www.youtube.com/live/ZpDIQvM0axk">Video</a></p>'),
+            panel("October 1, 2027", '<p><a href="https://youtu.be/kd9ZfInQXX4">Video</a></p>'),
+            panel("September 17, 2026", f'<p><a href="{ANDOVER_FILES}9f0a/SC-Agenda-9.17.26.pdf">Agenda</a></p>')]}]})
+
+
+def andover() -> dict:
+    return {"page_url": ANDOVER, "source_name": "Andover Public Schools", "since": "2026-07-01", "body": "School Committee"}
+
+
+def test_an_apptegy_accordions_panels_are_read_by_their_own_titles():
+    asked = []
+
+    def resolve(url):
+        asked.append(url)
+        return f"{ANDOVER_FILES}resolved/{url.rsplit('/', 1)[1]}.pdf"
+
+    found, unrecognized = linkpage.meetings(andover_page(), ANDOVER, andover(), resolve=resolve)
+    found = {m["date"]: m for m in found}
+    assert sorted(found) == ["2026-09-17", "2026-11-12", "2026-12-10", "2027-10-01"] and not unrecognized
+    december = found["2026-12-10"]
+    assert december["agenda_url"] == f"{ANDOVER_FILES}ce6c/SC-Agenda-12.10.26-final.pdf?disposition=inline"
+    assert (december["video_id"], december["body"]) == ("eSIhuPphIcA", "School Committee")
+    # A short link labelled as the agenda is followed, and is the agenda; a presentation's isn't followed.
+    assert found["2026-11-12"]["agenda_url"] == f"{ANDOVER_FILES}resolved/QxyP5y.pdf"
+    assert asked == ["https://aptg.co/QxyP5y"]
+    # Without panels, or with panels titled otherwise than by a date ("FAQ"), an Apptegy page is read as it is drawn.
+    assert apptegy.content_html(apptegy_page({"type": "BASE_COLUMN", "nodes": []})) is None
+    assert apptegy.content_html(apptegy_page({"type": "CONTENT_NODE_ACCORDION", "nodes": [
+        panel("Meeting Schedule", "<p>Thursdays</p>"), panel("2025-2026", "<p>See the calendar</p>")]})) is None
+    assert "<h4>December 10, 2026</h4>" in apptegy.content_html(andover_page())
+
+
+def test_a_meeting_dated_far_ahead_with_a_recording_is_reported_not_recorded(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = andover()
+    client = FakeLinkPage(replaced={ANDOVER: andover_page()})
+    client.SHORT_LINKS = {**FakeLinkPage.SHORT_LINKS, "https://aptg.co/QxyP5y": f"{ANDOVER_FILES}c1/SC-Agenda-11.12.26.pdf"}
+    status, store, _ = run(town, tmp_path, client, now=datetime(2026, 12, 15, 7, 0, tzinfo=TZ))
+    assert sorted(m["date"] for m in store.values()) == ["2026-09-17", "2026-11-12", "2026-12-10"]
+    assert status["new_unrecognized"] == [
+        "School Committee (2027-10-01): dated more than 90 days ahead, with a recording or minutes"]
+
+
+@pytest.mark.parametrize("name, year", [
+    ("2026", True), ("2025-2026", True), ("2025-26", True), ("SC Minutes SY: 2025-2026", True), ("2026 Agendas", True),
+    ("School Year 2025-2026", True),
+    # Another body's folder, an archive of many years, a year and a month, two years.
+    ("Policy Subcommittee 2025-2026", False), ("SC Minutes  Archive: 2009-2020", False), ("2026-03", False),
+    ("2024 and 2025", False), ("Resources", False)])
+def test_a_folder_of_years_name(name, year):
+    assert apptegy.year_name(name) is year
+
+
+def test_an_apptegy_folder_of_years_named_with_words():
+    top = "https://www.aps1.net/documents/school-committee/meeting-minutes/school-committee-minutes/18904148"
+    folder = lambda name, i: {"id": i, "folder_name": name, "isFolder": True, "position": i,
+                              "url": f"/documents/school-committee/x/{i}"}
+    page = nuxt_page("18904148", [folder("SC Minutes SY: 2026-2027", 1), folder("SC Minutes SY: 2025-2026", 2),
+                                  folder("SC Minutes SY: 2024-2025", 3), folder("SC Minutes  Archive: 2009-2020", 4),
+                                  folder("Policy Subcommittee 2026-2027", 5)])
+    assert apptegy.year_folders(page, top, "2026-07-01") == ["https://www.aps1.net/documents/school-committee/x/1",
+                                                             "https://www.aps1.net/documents/school-committee/x/2"]
+
+
+def test_an_underscore_parts_a_labels_words():
+    assert linkpage.kind_of("10-1-2026 SC Minutes_", {}) == "minutes"
+    assert linkpage.kind_of("SC_Agenda_11-17-26", {}) == "agenda"
+
+
+# ---- A SharpSchool page a meeting ([page_meetings] child_pages) ------------------------------------
+
+QPS = "https://www.quincypublicschools.com"
+QPS_BOARD = f"{QPS}/school_committee/agendas_and_minutes"
+QPS_YEAR = f"{QPS_BOARD}/2026-2027"
+
+
+def sharpschool_page(title: str, content: str, menu: list[tuple[str, str]] = ()) -> str:
+    """A SharpSchool page as Quincy Public Schools' site serves it, trimmed: its menu of the site's pages (every page
+    under the board's), its breadcrumbs ending with its title, its portlets, and its footer."""
+    links = "".join(f'<li><a href="{path}">{label}</a></li>' for path, label in menu)
+    return (f'<html><body><div id="sub-content-left"><ul>{links}</ul></div><div id="main-content"><div id="breadcrumbs">'
+            f'<nav><a href="/">Quincy Public Schools</a> &raquo; <span aria-label="Current Page" '
+            f'id="spanBreadcrumbPageId">{title}</span></nav></div><div class="ptl_page">{content}</div></div>'
+            '<!-- END #content-wrapper --><div id="footer"><a href="/our_district/accessibility.pdf">Accessibility '
+            'Policy 1/1/2026</a></div></body></html>')
+
+
+def qps_meeting(day: str, minutes: bool = True) -> str:
+    """A meeting's page: its title, when it was posted, its time, its agenda and minutes (Google Docs), its video."""
+    docs = "https://docs.google.com/document/d/{}/edit?usp=sharing"
+    key = day.replace(" ", "").replace(",", "")
+    return sharpschool_page(f"{day} School Committee Meeting", (
+        f'<div id="news_content_title">{day} School Committee Meeting</div><div id="news_content_date">Posted on '
+        f'11/16/2026</div><div id="news_content_body"><h3>School Committee Regular Meeting</h3><h3>{day} at 6:30 pm</h3>'
+        f'<p><a href="{docs.format("Agenda" + key + "x" * 20)}">Meeting Agenda</a></p>'
+        + (f'<p><a href="{docs.format("Minutes" + key + "x" * 20)}">Meeting Minutes</a></p>' if minutes else "")
+        + '</div><iframe src="https://www.youtube.com/embed/zfxEMoxhUmU?si=x" title="YouTube video player"></iframe>'))
+
+
+QPS_MENU = [("/school_committee", "School Committee"), ("/school_committee/agendas_and_minutes", "Agendas and Minutes"),
+            ("/school_committee/agendas_and_minutes/2026-2027", "2026-2027"),
+            ("/school_committee/agendas_and_minutes/2026-2027/december_9__2026_school_committee_meeting",
+             "December 9, 2026 School Committee Meeting"),
+            ("/school_committee/agendas_and_minutes/2026-2027/november_18__2026_school_committee_meeting",
+             "November 18, 2026 School Committee Meeting"),
+            ("/school_committee/agendas_and_minutes/2025-2026", "2025-2026"),
+            ("/school_committee/agendas_and_minutes/2025-2026/june_10__2026_school_committe_meeting",
+             "June 10, 2026 School Committee Meeting"),
+            ("/school_committee/agendas_and_minutes/2025-2026/committee_page_template", "Committee Page Template"),
+            ("/school_committee/quincy_school_committee_members", "School Committee Members")]
+QPS_PAGES = {
+    QPS_BOARD: sharpschool_page("Agendas and Minutes", (
+        '<p>All agendas and approved minutes are posted here, sorted by school year.</p>'
+        '<a href="/school_committee/agendas_and_minutes/2026-2027/december_9__2026_school_committee_meeting">Read More '
+        'about December 9, 2026 School Committee Meeting</a>'), QPS_MENU),
+    f"{QPS_YEAR}/december_9__2026_school_committee_meeting": qps_meeting("December 9, 2026", minutes=False),
+    f"{QPS_YEAR}/november_18__2026_school_committee_meeting": qps_meeting("November 18, 2026"),
+}
+
+
+def quincy_schools() -> dict:
+    return {"page_url": QPS_BOARD, "source_name": "Quincy Public Schools", "since": "2026-07-01",
+            "body": "School Committee", "child_pages": True}
+
+
+def test_a_sharpschool_meetings_page_is_read_as_its_meeting():
+    entry = sharpschool.meeting_entry(QPS_PAGES[f"{QPS_YEAR}/november_18__2026_school_committee_meeting"],
+                                      f"{QPS_YEAR}/november_18__2026_school_committee_meeting")
+    assert (entry["date"], entry["name"], entry["time"]) == ("2026-11-18", "School Committee Meeting", "18:30")
+    assert [link["text"] for link in entry["links"]] == ["Meeting Agenda", "Meeting Minutes", "Video"]
+    # The pages under the board's page, not its siblings or the site's other pages, each once.
+    assert [c["url"] for c in sharpschool.child_pages(QPS_PAGES[QPS_BOARD], QPS_BOARD)] == [
+        f"{QPS_BOARD}/{path.rsplit('agendas_and_minutes/', 1)[1]}" for path, _ in QPS_MENU[2:8]]
+
+
+def test_a_meetings_page_leaves_out_another_meetings_links_and_reads_a_content_block_of_more_classes():
+    page = qps_meeting("December 9, 2026", minutes=False).replace(
+        '<p><a href="https://docs.google.com/document/d/Agenda', '<p><a href="https://docs.google.com/document/d/Nov18'
+        'Minutesxxxxxxxxxxxxxxxxxxxx/edit">Minutes of November 18, 2026</a></p><p><a href="https://docs.google.com/'
+        'document/d/Agenda').replace('class="ptl_page"', 'class="ptl_page clearfix"')
+    entry = sharpschool.meeting_entry(page, f"{QPS_YEAR}/december_9__2026_school_committee_meeting")
+    # The last meeting's minutes, up for approval, aren't this meeting's.
+    assert [link["text"] for link in entry["links"]] == ["Meeting Agenda", "Video"]
+    assert entry["time"] == "18:30"
+
+
+def test_a_meetings_page_carrying_a_subcommittees_meeting_too_gives_each_its_own_documents(config, tmp_path):
+    """Quincy's October 14, 2026 page: the Policy Subcommittee's meeting at 6:00, then the School Committee's at 6:30,
+    each with its agenda and minutes, and an embedded Google Doc (not a recording)."""
+    docs = "https://docs.google.com/document/d/{}xxxxxxxxxxxxxxxxxxxx/edit"
+    october = f"{QPS_YEAR}/october_14__2026_school_committee_meeting"
+    page = sharpschool_page("October 14, 2026 School Committee Meeting", (
+        '<div id="news_content_date">Posted on 10/09/2026</div><h3>Policy Subcommittee Meeting, 6:00 pm</h3>'
+        f'<p><a href="{docs.format("PolicyAgenda")}">Policy Subcommittee Meeting Agenda</a></p>'
+        f'<p><a href="{docs.format("PolicyMinutes")}">Policy Subcommittee Meeting Minutes</a></p>'
+        f'<h3>School Committee Meeting, 6:30 pm</h3><p><a href="{docs.format("Agenda")}">School Committee Meeting '
+        f'Agenda</a></p><p><a href="{docs.format("Minutes")}">School Committee Meeting Minutes</a></p>'
+        f'<iframe src="https://www.youtube.com/embed/_5EELb7HxuA"></iframe><iframe src="{docs.format("Agenda")}"></iframe>'))
+    entries = sharpschool.meeting_entries(page, october)
+    assert [(e["name"], e["time"], [link["text"] for link in e["links"]]) for e in entries] == [
+        ("School Committee Meeting", "18:30", ["School Committee Meeting Agenda", "School Committee Meeting Minutes",
+                                               "Video"]),
+        ("Policy Subcommittee Meeting", "18:00", ["Policy Subcommittee Meeting Agenda",
+                                                 "Policy Subcommittee Meeting Minutes"])]
+    town = copy.deepcopy(config)
+    town["page_meetings"] = {**quincy_schools(), "bodies": {"Policy Subcommittee": "School Committee Policy Subcommittee"}}
+    menu = [*QPS_MENU[:3], ("/school_committee/agendas_and_minutes/2026-2027/october_14__2026_school_committee_meeting",
+                            "October 14, 2026 School Committee Meeting")]
+    client = FakeLinkPage(replaced={QPS_BOARD: sharpschool_page("Agendas and Minutes", "", menu), october: page})
+    status, store, _ = run(town, tmp_path, client, now=datetime(2026, 12, 15, 7, 0, tzinfo=TZ))
+    assert not status["errors"] and not status.get("new_unrecognized")
+    assert sorted((m["body"], m["start_time"]) for m in store.values()) == [
+        ("School Committee", "18:30"), ("School Committee Policy Subcommittee", "18:00")]
+
+
+class FailingPages(FakeLinkPage):
+    """The district's site, with some pages failing (a 404 or a timeout)."""
+
+    def __init__(self, failing=(), **kwargs):
+        super().__init__(**kwargs)
+        self.failing = set(failing)
+
+    def get(self, url):
+        if url in self.failing:
+            self.urls.append(url)
+            raise FetchError(f"{url}: HTTP 404", 404)
+        return super().get(url)
+
+
+def test_a_meetings_page_that_keeps_failing_is_given_up_for_a_week(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = quincy_schools()
+    december = f"{QPS_YEAR}/december_9__2026_school_committee_meeting"
+    client = FailingPages(failing={december}, replaced=QPS_PAGES)
+    now = datetime(2026, 12, 15, 7, 0, tzinfo=TZ)
+    for day in range(3):
+        status, _, _ = run(town, tmp_path, client, now=now + timedelta(days=day))
+        assert any(december in e for e in status["errors"])
+    # Given up: not asked for, nor reported, until a week after its last try.
+    client.urls.clear()
+    status, store, _ = run(town, tmp_path, client, now=now + timedelta(days=3))
+    assert december not in client.urls and not status["errors"]
+    assert {m["date"] for m in store.values()} == {"2026-11-18"}
+    client.urls.clear()
+    run(town, tmp_path, client, now=now + timedelta(days=9))
+    assert december in client.urls
+
+
+def test_a_pages_meetings_pages_are_kept_while_the_page_cant_be_read(config, tmp_path):
+    town = copy.deepcopy(config)
+    main = "https://www.quincypublicschools.com/school_committee"
+    town["page_meetings"] = {**quincy_schools(), "page_url": main,
+                             "pages": {QPS_BOARD: {"board": "School Committee", "child_pages": True}}}
+    town["page_meetings"].pop("child_pages")
+    home = '<html><body><p>September 3, 2026 <a href="/sc/agenda-9-3-26.pdf">Agenda</a></p></body></html>'
+    client = FailingPages(replaced={**QPS_PAGES, main: home})
+    now = datetime(2026, 12, 15, 7, 0, tzinfo=TZ)
+    status, _, _ = run(town, tmp_path, client, now=now)
+    kept = status["child_pages"]
+    assert len(kept) == 2
+    client.failing = {QPS_BOARD}
+    status, _, _ = run(town, tmp_path, client, now=now + timedelta(days=1))
+    assert status["child_pages"] == kept
+    # Read again, the board's page reads only the meeting still without minutes, not every one as new.
+    client.failing, client.urls = set(), []
+    run(town, tmp_path, client, now=now + timedelta(days=2))
+    assert [u for u in client.urls if "_meeting" in u] == [f"{QPS_YEAR}/december_9__2026_school_committee_meeting"]
+
+
+def test_a_boards_meetings_each_on_a_page_of_its_own(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = quincy_schools()
+    client = FakeLinkPage(replaced=QPS_PAGES)
+    now = datetime(2026, 12, 15, 7, 0, tzinfo=TZ)
+    status, store, _ = run(town, tmp_path, client, now=now)
+    assert not status["errors"] and not status.get("new_unrecognized")
+    november = store["page-2026-11-18-school-committee-meeting"]
+    assert (november["body"], november["start_time"], november["video_id"]) == ("School Committee", "18:30", "zfxEMoxhUmU")
+    assert november["agendas"] and november["minutes"]
+    assert store["page-2026-12-09-school-committee-meeting"]["agendas"]
+    # Only the meetings from since on are read (June's isn't), and no year's page: the board's page links its meetings.
+    assert not any("june" in u or u == QPS_YEAR for u in client.urls)
+    # The next run reads again only the meeting with no minutes yet.
+    client.urls.clear()
+    status, store, _ = run(town, tmp_path, client, now=now + timedelta(days=1))
+    assert [u for u in client.urls if "school_committee" in u] == [QPS_BOARD, f"{QPS_YEAR}/december_9__2026_school_committee_meeting"]
+    assert "page-2026-11-18-school-committee-meeting" in store and store["page-2026-11-18-school-committee-meeting"]["listed"]
+
+
+def test_a_years_page_is_read_where_the_boards_page_doesnt_link_its_meetings(config, tmp_path):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = quincy_schools()
+    top = sharpschool_page("Agendas and Minutes", "<p>Sorted by school year.</p>", QPS_MENU[:3])
+    year = sharpschool_page("2026-2027", "", QPS_MENU[:5])
+    client = FakeLinkPage(replaced={**QPS_PAGES, QPS_BOARD: top, QPS_YEAR: year})
+    status, store, _ = run(town, tmp_path, client, now=datetime(2026, 12, 15, 7, 0, tzinfo=TZ))
+    assert QPS_YEAR in client.urls and not status["errors"]
+    assert {m["date"] for m in store.values()} == {"2026-11-18", "2026-12-09"}
