@@ -4,9 +4,11 @@
         [--since DATE] [--today DATE] [--dry-run OUT]
 
 - The state's towns with a site of their own are read from the network's configs (DIR/towns/*/config/*.toml): each
-  is placed at its municipality by its [housing] census_geo (a county subdivision's code, or a Census place's whose
-  code is the subdivision's), else by its name where only one municipality of the state has it; one that can't be
-  placed is named and left out. Its site is its [site] domain; its archive, its [storage] public_url and prefix.
+  is placed at its municipality by its [housing] census_geo: a county subdivision's code (06000US), or a Census
+  place's (16000US) where the place is the whole of one subdivision (pipeline/place_subdivisions.py's table). A
+  place that's only part of a subdivision (Groton city in Groton town), spans several, or isn't in the table isn't
+  placed: it's named and left out, never guessed at. A town with no census_geo is placed by its name, with a
+  warning, where only one municipality of the state has it. Its site is its [site] domain; its archive, its [storage] public_url and prefix.
 - Each placed town with a [document_archive] has its holdings read over HTTPS from its archive (holdings.json, pipeline/archive_holdings.py),
   but not a switched-off town's. One that can't be read, or isn't a holdings file's shape, is named and left out of
   the night's holdings (its detail file kept), so what it held stands for a few nights (coverage_state.ABSENT_NIGHTS),
@@ -55,7 +57,7 @@ from pathlib import Path
 import requests
 
 from pipeline import archive_only as archive_only_mod
-from pipeline import archive_verify, coverage_state, state_search_job
+from pipeline import archive_verify, coverage_state, place_subdivisions, state_search_job
 from pipeline.config import read_config
 from pipeline.municipalities import KINDS
 
@@ -123,28 +125,51 @@ def _bare(name: str) -> str:
     return name
 
 
-def geoid_of(config: dict, rows: list[dict], problems: list[str] | None = None) -> str | None:
-    """A town's municipality: by its census_geo (06000US + state, county, subdivision; or 16000US + state, place),
-    else by its name, where one municipality of its state has it (with or without a kind for its last word). Where
-    a census_geo is given but isn't a municipality's, problems, given, says the name was used."""
+def geoid_of(config: dict, rows: list[dict], problems: list[str] | None = None,
+             places: dict[str, list[dict]] | None = None) -> str | None:
+    """A town's municipality, by its census_geo: a county subdivision's code (06000US + state, county, subdivision),
+    or a Census place's (16000US + state, place) where the place is the whole of one subdivision (places, by
+    default pipeline/place_subdivisions.py's table). With no census_geo, by its name, where one municipality of its
+    state has it (with or without a kind for its last word). problems, given, says why a town given a code wasn't
+    placed, and that one was placed by its name."""
     state = str(config.get("town", {}).get("state_abbr", "")).upper()
     by_geoid = {r["geoid"]: r for r in rows if r["state"].upper() == state}
-    geo = str((config.get("housing") or {}).get("census_geo") or "")
-    if geo.startswith("06000US") and len(geo) == 17:
-        geoid = geo[7:9] + geo[12:17]
-    elif geo.startswith("16000US") and len(geo) == 14:
-        geoid = geo[7:14]
-    else:
-        geoid = None
-    if geoid in by_geoid:
-        return geoid
+    geo = str((config.get("housing") or {}).get("census_geo") or "").strip()
     town = str(config.get("town", {}).get("name", ""))
+
+    def refuse(why: str) -> None:
+        if problems is not None:
+            problems.append(f"{town}: its census_geo {geo} {why}")
+
+    if geo.startswith("06000US") and len(geo) == 17 and geo[7:].isdigit():
+        geoid = geo[7:9] + geo[12:17]
+        if geoid in by_geoid:
+            return geoid
+        return refuse(f"is no municipality of {state}'s")
+    if geo.startswith("16000US") and len(geo) == 14 and geo[7:].isdigit():
+        found = (place_subdivisions.load() if places is None else places).get(geo[7:], [])
+        if not found:
+            return refuse(f"is a place not in the place-to-subdivision table ({place_subdivisions.PLACES.name}): "
+                          "give its county subdivision's 06000US code, or add its state to the table")
+        if len(found) > 1:
+            return refuse(f"is {found[0]['name']}, a place in {len(found)} county subdivisions "
+                          f"({', '.join(sorted(r['geoid'] for r in found))}): give the 06000US code of its own")
+        part = found[0]
+        if not part["fills"]:
+            return refuse(f"is {part['name']}, only part of the county subdivision {part['geoid']}: not placed "
+                          "there, so its documents aren't counted as the subdivision's")
+        if part["geoid"] not in by_geoid:
+            return refuse(f"is {part['name']}, whose county subdivision {part['geoid']} is no municipality of "
+                          f"{state}'s")
+        return part["geoid"]
+    if geo:
+        return refuse("is neither a county subdivision's code (06000US) nor a place's (16000US)")
     name = _bare(town)
     named = [g for g, r in by_geoid.items() if _bare(r["name"]) == name]
-    found = named[0] if len(named) == 1 else None
-    if found and geo and problems is not None:
-        problems.append(f"{town}: its census_geo {geo} isn't a municipality's; placed by its name at {found}")
-    return found
+    found_by_name = named[0] if len(named) == 1 else None
+    if found_by_name and problems is not None:
+        problems.append(f"{town}: no census_geo; placed by its name at {found_by_name}")
+    return found_by_name
 
 
 def sites(network: Path, state: str, rows: list[dict], problems: list[str],
