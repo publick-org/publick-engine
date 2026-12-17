@@ -88,8 +88,8 @@ def remade(item: dict, pdf: bytes, client, model: str, effort: str | None, price
     recorder = evaluate.Recorder(client)
     out = {"model": model, "effort": effort}
     try:
-        result, _ = summarize.summarize_pdf(recorder, model, item["kind"], pdf, item.get("title") or item["body"],
-                                            item["date"], effort)
+        result, _, _ = summarize.summarize_document(recorder, model, item["kind"], pdf, item.get("title") or item["body"],
+                                                    item["date"], prices, effort)
     except summarize.StoppedEarly as e:
         out.update(result=e.args[0].removeprefix("stopped early: ").split(" ")[0], stopped=str(e), partial=e.text[-600:],
                    entries=0, hidden_entries=0, problems_by_kind={})

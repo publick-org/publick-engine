@@ -346,14 +346,17 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
     recorder = Recorder(client)
     extra = {"pages": summarize.page_count(pdf), "sent": summarize.sent_as("minutes", pdf)}
     try:
-        result, usage = summarize.summarize_pdf(recorder, model, "minutes", pdf, document["title"], document["date"],
-                                                effort)
+        # In parts where a run would cut it (summarize.in_parts()), with the prices' long-prompt threshold.
+        result, usage, parts = summarize.summarize_document(recorder, model, "minutes", pdf, document["title"],
+                                                            document["date"], prices, effort)
     except summarize.StoppedEarly as e:
         # The set goes on.
         out = {**stopped(document, e, prices), **extra}
         used = spent(recorder.requests, prices)
         return {**out, "cost": round(used["cost"], 4), "spent": used} if used["requests"] else out
     transcript = None
+    if parts:
+        extra["parts"] = parts
     extra["summary"] = spent(recorder.requests, prices)
     if document.get("scan"):
         try:
@@ -497,7 +500,8 @@ def used_text(r: dict) -> str:
     s = r["spent"]
     sent = r.get("sent") or {}
     sent = (f" ({sent['text_pages']} sent as text)" if sent.get("text_pages") else " (sent whole, as a PDF)" if sent else "")
-    text = (f"{r.get('pages') or '?'} pages{sent}; {s['requests']} requests, {s['input_tokens']:,} input and "
+    parts = f", summarized in {r['parts']} parts and combined" if r.get("parts") else ""
+    text = (f"{r.get('pages') or '?'} pages{sent}{parts}; {s['requests']} requests, {s['input_tokens']:,} input and "
             f"{s['output_tokens']:,} output tokens, {s['seconds']:.0f} s, {money(s['cost'], 4)}")
     if r.get("transcript"):
         text += f" (the transcription: {money(r['transcript']['cost'], 4)})"

@@ -172,12 +172,16 @@ def evaluate(document: dict, client, model: str, prices: dict, get=None, effort:
     recorder = minutes_set.Recorder(client)
     extra = {"pages": summarize.page_count(pdf), "sent": summarize.sent_as("agenda", pdf)}
     try:
-        result, _ = summarize.summarize_pdf(recorder, model, "agenda", pdf, document["title"], document["date"], effort)
+        # In parts where a run would cut it (summarize.in_parts()), with the prices' long-prompt threshold.
+        result, _, parts = summarize.summarize_document(recorder, model, "agenda", pdf, document["title"],
+                                                        document["date"], prices, effort)
     except summarize.StoppedEarly as e:
         out = {**minutes_set.stopped(document, e, prices), **extra}
         used = minutes_set.spent(recorder.requests, prices)
         return {**out, "cost": round(used["cost"], 4), "spent": used} if used["requests"] else out
     transcript = None
+    if parts:
+        extra["parts"] = parts
     extra["summary"] = minutes_set.spent(recorder.requests, prices)
     if document.get("scan"):
         try:
