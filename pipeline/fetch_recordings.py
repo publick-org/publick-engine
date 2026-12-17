@@ -381,14 +381,14 @@ def likely_recorded(config: dict, seen: set[str], learning: bool, meeting: dict)
     """Whether a meeting's board is likely to have its recording posted: a source names it (its boards), or the
     town's recordings have been of it (seen, recorded_boards()); or a source reads every board listed
     (recordings.LISTED) while learning: the store has no recording found before the run's window, so which boards
-    are recorded isn't known yet."""
+    are recorded isn't known yet. A board such a source names by a pattern (patterns) is named."""
     names = {" ".join(n.lower().split()) for n in coverage.names(meeting)}
     if names & seen:
         return True
     for source in config["recordings"]["sources"]:
         boards = source.get("boards")
         if boards == recordings.LISTED:
-            if learning:
+            if learning or names & {" ".join(b.lower().split()) for b in source.get("patterns") or ()}:
                 return True
         elif names & {" ".join(b.lower().split()) for b in boards or ()}:
             return True

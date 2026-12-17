@@ -7,6 +7,21 @@ after posting kept in the meeting's history (merge, record_change), and the
 documents saved for it (save_document, add_document): each a PDF in the town's
 document storage (pipeline/documents.py) and a record in the meeting's
 "agendas" or "minutes", the last being the latest.
+
+A body that isn't the town's but whose meetings its sources list (a regional
+district's or a regional planning commission's, on the town's calendar or in
+its Agenda Center) is left out by [meetings] exclude_bodies, whichever source
+lists it: a listing whose board names one of them, or whose title or name as
+posted starts with one (a title that only mentions it is the board's own
+meeting), is kept as its source records it, marked "excluded" when the store is saved
+(save_store()), so its source doesn't read it again as new, and every step
+that reads the town's meetings (pipeline/listings.py) leaves it out: it has no
+page, no summary and no recording. A name is matched by its words, case and
+punctuation aside ("Greater Lawrence Technical School" matches the "Greater
+Lawrence Technical School District School Committee").
+
+  [meetings]
+  exclude_bodies = ["Greater Lawrence Sanitary District", "MassHire"]
 """
 
 from __future__ import annotations
@@ -56,11 +71,54 @@ def open_stores() -> list[tuple[Path, dict]]:
 
 def save_store(data_dir: Path, store: dict, config: dict) -> None:
     """Save the meetings, and the meeting each new listing is (pipeline/identity.py): every step that
-    records meetings saves them this way, so a listing is placed once, the day it's first recorded."""
+    records meetings saves them this way, so a listing is placed once, the day it's first recorded. A listing of a
+    body [meetings] exclude_bodies names is marked excluded (mark_excluded()), and isn't placed."""
     previous = _read(data_dir) if identity.load(data_dir) is None else None
+    mark_excluded(store, config)
     data_format.save("meetings", meetings_dir(data_dir) / "meetings.json", store)
-    identity.update(data_dir, store, config.get("town", {}).get("name", ""), previous,
+    identity.update(data_dir, included(store), config.get("town", {}).get("name", ""),
+                    included(previous) if previous is not None else None,
                     config.get("meetings", {}).get("joins", []))
+
+
+EXCLUDED = "excluded"
+
+
+def excluded_by(meeting: dict, names: list[str]) -> bool:
+    """Whether a listing is of a body one of names names: its board has the name's words, or its title or name as
+    posted starts with them ("MassHire Workforce Board Meeting"). A title that only mentions the body ("Select Board -
+    Greater Lawrence Technical School budget") is the board's own meeting, kept."""
+    body = _words(meeting.get("body") or "")
+    titles = [_words(meeting.get(field) or "") for field in ("title", "posted_title")]
+    return any(own and (own in body or any(t.startswith(own) for t in titles)) for own in (_words(n) for n in names))
+
+
+def _words(value: str) -> str:
+    found = re.findall(r"[a-z0-9]+", str(value).lower().replace("&", " and "))
+    return f" {' '.join(found)} " if found else ""
+
+
+def mark_excluded(store: dict, config: dict) -> None:
+    """Mark each listing of a body [meetings] exclude_bodies names excluded, and unmark one it no longer names."""
+    names = (config.get("meetings") or {}).get("exclude_bodies") or []
+    for meeting in store.values():
+        if names and excluded_by(meeting, names):
+            meeting[EXCLUDED] = True
+        else:
+            meeting.pop(EXCLUDED, None)
+
+
+def included(store: dict) -> dict:
+    """The store without the listings marked excluded."""
+    return {k: m for k, m in store.items() if not m.get(EXCLUDED)}
+
+
+def check(config: dict) -> None:
+    """[meetings] exclude_bodies, checked when the town's config is loaded."""
+    names = (config.get("meetings") or {}).get("exclude_bodies")
+    if names is not None and not (isinstance(names, list) and all(isinstance(n, str) and _words(n) for n in names)):
+        raise SystemExit(f"[meetings] in config/{config.get('slug', 'the town')}.toml: exclude_bodies must list the "
+                         'names of bodies whose meetings are left out, like ["Greater Lawrence Sanitary District"].')
 
 
 def slugify(text: str) -> str:

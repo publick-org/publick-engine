@@ -83,7 +83,7 @@ def parse(data: dict | None, source: dict) -> list[dict]:
     out = []
     for video in (data or {}).get("videos") or []:
         name = title(video)
-        board = recordings.board_for_title(name, source["boards"])
+        board = recordings.source_board(name, source)
         day = recordings.title_date(name)
         if not board or not day or video.get("access", "open") != "open":
             continue

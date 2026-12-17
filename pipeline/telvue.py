@@ -75,7 +75,7 @@ def items(page: str) -> list[dict]:
 
 def recording(item: dict, source: dict) -> dict | None:
     """A listed recording of one of the source's boards, with the meeting's date from its title."""
-    board = recordings.board_for_title(item["title"], source["boards"])
+    board = recordings.source_board(item["title"], source)
     day = recordings.title_date(item["title"])
     if not board or not day:
         return None

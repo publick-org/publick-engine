@@ -138,7 +138,7 @@ from pipeline.meeting_names import find_board, parse_name, words
 SOURCE = "page"
 # What a page of [page_meetings.pages] may set of its own, over the table's (pipeline/fetch_page_meetings.py).
 PAGE_SETTINGS = ("source_name", "one_meeting_a_day", "exclude_pattern", "name_ignore_pattern", "other_pages",
-                 "sections")
+                 "sections", "child_pages")
 
 ROW = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.S | re.I)
@@ -326,11 +326,12 @@ def readable(page: str) -> str:
 
 def as_links(page: str, settings: dict) -> str:
     """The page to read: an Apptegy document folder as the list of links its files would be (a file named by
-    its date alone, in a folder named for one kind of document, labelled with that kind), any other page as
-    it is."""
+    its date alone, in a folder named for one kind of document, labelled with that kind); an Apptegy page with
+    accordion panels as its content with each panel's title a heading above it (apptegy.content_html(): Andover
+    Public Schools' "December 10, 2026", a meeting's documents in its panel); any other page as it is."""
     items = apptegy.folder(page)
     if items is None:
-        return page
+        return apptegy.content_html(page) or page
     return apptegy.folder_links(items, lambda name: kind_of(name, settings),
                                 apptegy.folder_kind(apptegy.folder_name(page)))
 
@@ -501,7 +502,10 @@ def entries(page: str, page_url: str, name_columns: list[str] | None = None, set
                 rest = without(label, dated)
                 found.append({"start": token.start(), "date": dated.day.isoformat(), "name": tidy(DOCUMENT_WORDS.sub(" ", rest)),
                               "time": time_of(rest), "links": [target], "raw": label})
-            elif heading and (is_document(target["url"], settings or {}) or finalsite.recording(target["url"])):
+            elif heading and (is_document(target["url"], settings or {}) or finalsite.recording(target["url"])
+                              or (apptegy.SHORT_LINK.match(target["url"]) and kind_of(label, settings or {}))):
+                # A short link labelled as an agenda or minutes ("Agenda and Meeting Materials", aptg.co/...) is
+                # one, once meetings() has it followed; one labelled otherwise (a presentation) isn't followed.
                 heading["links"].append(target)
     flush(len(outside))
     found = [e for e in found if e["links"]]
@@ -537,7 +541,9 @@ def is_document(url: str, settings: dict) -> bool:
 
 def kind_of(label: str, settings: dict) -> str | None:
     """"minutes", "agenda" or None, by the town's patterns for a link's label (minutes first,
-    so "Special Meeting Minutes" is minutes where "Special Meeting" is an agenda)."""
+    so "Special Meeting Minutes" is minutes where "Special Meeting" is an agenda). An underscore parts a label's
+    words, as a file's name has them ("10-1-2026 SC Minutes_")."""
+    label = label.replace("_", " ")
     if re.search(settings.get("minutes_pattern", r"\bminutes\b"), label, re.I):
         return "minutes"
     if re.search(settings.get("agenda_pattern", r"\bagenda\b"), label, re.I) and not re.search(r"\baddend", label, re.I):
@@ -597,7 +603,7 @@ def kind_word(match: str) -> str:
 
 
 def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
-             more: list[tuple[str, str]] = (), resolve=None) -> tuple[list[dict], list[str]]:
+             more: list[tuple[str, str]] = (), resolve=None, given: list[dict] = ()) -> tuple[list[dict], list[str]]:
     """The page's meetings, newest listed first as the page lists them, each with its date, board,
     name, status, whether it's special, its time if given, and its documents (as
     meeting_fields gives them); and the entries with a document but no date, or no
@@ -606,7 +612,8 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
     translation, say) are left out. `board` is the board of a page of one board's meetings
     ([page_meetings.pages]): every meeting on it is that board's, and its key names it, so
     two boards' meetings on one day are kept apart. `more`, (page, address) pairs, are read
-    with the page as one list ([page_meetings] other_pages). resolve(url), if given, is where a
+    with the page as one list ([page_meetings] other_pages); `given`, entries as entries() gives them, read
+    elsewhere (a meeting's own page: sharpschool.meeting_entry()), are listed with them. resolve(url), if given, is where a
     short link (apptegy.SHORT_LINK) leads, or None; it's asked only for entries dated from `since` on. With
     [page_meetings] columns, an Apptegy page's columns are read instead, each as a page of its board's
     meetings (apptegy.column_meetings). With one_meeting_a_day, a date's entries are one meeting of
@@ -627,6 +634,7 @@ def meetings(page: str, page_url: str, settings: dict, board: str | None = None,
     listed = entries(as_links(part(page), settings), page_url, settings.get("name_columns"), settings)
     for other, url in more:
         listed += entries(as_links(part(other), settings), url, settings.get("name_columns"), settings)
+    listed += list(given)
     for entry in listed:
         links = [link for link in entry["links"] if not (exclude and re.search(exclude, link["text"], re.I))]
         if resolve and entry["date"] and entry["date"] >= str(settings.get("since", "")):
@@ -711,8 +719,9 @@ def check(config: dict) -> None:
                              + (f" (not {', '.join(sorted(unknown))})" if unknown else "") + f": {page_example}.")
         if "source_name" in page and not (isinstance(page["source_name"], str) and page["source_name"]):
             raise SystemExit(f"{what}: source_name must name who posts the page's documents.")
-        if not isinstance(page.get("one_meeting_a_day", False), bool):
-            raise SystemExit(f"{what}: one_meeting_a_day must be true or false.")
+        for key in ("one_meeting_a_day", "child_pages"):
+            if not isinstance(page.get(key, False), bool):
+                raise SystemExit(f"{what}: {key} must be true or false.")
         if not isinstance(page.get("other_pages", []), list) or not all(re.match(r"https?://", str(u))
                                                                         for u in page.get("other_pages", [])):
             raise SystemExit(f"{what}: other_pages must list addresses of more pages of its board's documents.")
@@ -733,11 +742,12 @@ def check(config: dict) -> None:
                 re.compile(settings[key])
             except (re.error, TypeError) as e:
                 raise SystemExit(f"{where}: {key} isn't a regular expression ({e}).") from None
-    for key in ("recheck_days", "max_documents_per_run"):
+    for key in ("recheck_days", "max_documents_per_run", "max_child_pages_per_run"):
         if key in settings and not (isinstance(settings[key], int) and settings[key] > 0):
             raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
-    if not isinstance(settings.get("one_meeting_a_day", False), bool):
-        raise SystemExit(f"{where}: one_meeting_a_day must be true or false.")
+    for key in ("one_meeting_a_day", "child_pages"):
+        if not isinstance(settings.get(key, False), bool):
+            raise SystemExit(f"{where}: {key} must be true or false.")
     # The settings of one platform or one way of posting, read by its own module.
     apptegy.check_columns(settings, where)
     agenda_minutes.check(settings, where)

@@ -63,7 +63,7 @@ def parse(data: dict, source: dict) -> list[dict]:
     out = []
     for doc in data.get("response", {}).get("docs", []):
         title = text(doc.get("title")).strip()
-        board = recordings.board_for_title(title, source["boards"])
+        board = recordings.source_board(title, source)
         day = recordings.title_date(title)
         if not board or not day:
             continue
