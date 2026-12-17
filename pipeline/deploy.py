@@ -45,9 +45,12 @@ reuses a site's manifest for a minute, and a server that learns of a new build
 some other way may take longer. (The Worker's ETag is each file's blob, but Cloudflare
 drops it from HTML, so the page itself is compared.) It needs no keys.
 
-prune deletes build manifests beyond the newest --keep for each site (never
-the live one), then blobs no remaining manifest uses and that are older than
-two days. It is safe while a publish runs: a publish relies only on blobs its
+prune deletes each site's old build manifests, then blobs no remaining
+manifest uses and that are older than two days. It keeps a site's live build,
+every build of the last two days, the newest build of each of the last seven
+days (UTC), and the newest --keep whatever their age (for a site that seldom
+publishes), so a rollback reaches back a week however often a site publishes;
+a build's time is the start of its name. It is safe while a publish runs: a publish relies only on blobs its
 site's live build uses, which prune keeps, and on blobs it has just uploaded,
 which are too new to delete. It isn't safe beside a rollback of the same site
 to a build it may delete, or two publishes of the same site at once: run a
@@ -136,6 +139,11 @@ TEXT = ("text/", "application/json", "application/geo+json", "application/manife
 # that has uploaded blobs but not yet written its manifest keeps them. Must be
 # longer than any publish takes.
 BLOB_GRACE = timedelta(days=2)
+# The builds a prune keeps besides the live one and the newest --keep (kept()): every build this recent, so a bad
+# build and those just before it stay while it may take to notice; and the newest build of each of this many days
+# (UTC), so a site can go back to how it was on any day of the week before.
+KEEP_RECENT = timedelta(days=2)
+KEEP_DAYS = 7
 UPLOAD_THREADS = 16
 
 
@@ -433,15 +441,42 @@ def rollback(client, bucket: str, domain: str, build: str | None = None) -> dict
     return {"domain": domain, "build": build, "previous": live}
 
 
-def kept_builds(client, bucket: str, domain: str, keep: int, history: list[str] | None = None) -> tuple[list[str], set[str]]:
-    """A site's build manifests to delete (beyond the newest `keep`, never the live one), and the blobs the
-    builds kept use, by their keys (each build's under its own prefix). history: its builds, if already listed."""
+def build_time(build: str) -> datetime | None:
+    """When a build was published, from the start of its name (publish()); None for a name that doesn't start so."""
+    try:
+        return datetime.strptime(build[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def kept(history: list[str], keep: int, now: datetime) -> set[str]:
+    """The builds of history (oldest first) a prune keeps, from their names alone: the newest `keep`, every one
+    published within KEEP_RECENT of now, and the newest of each of the last KEEP_DAYS days (UTC, today's included).
+    The live build is kept as well (kept_builds()). A name with no time is kept only as one of the newest `keep`."""
+    days = {(now - timedelta(days=i)).date() for i in range(KEEP_DAYS)}
+    result = set(history[-keep:]) if keep > 0 else set()
+    newest = {}
+    for build in history:
+        published = build_time(build)
+        if published is None:
+            continue
+        if now - published <= KEEP_RECENT:
+            result.add(build)
+        if published.date() in days:
+            newest[published.date()] = build
+    return result | set(newest.values())
+
+
+def kept_builds(client, bucket: str, domain: str, keep: int, now: datetime,
+                history: list[str] | None = None) -> tuple[list[str], set[str]]:
+    """A site's build manifests to delete (all but those kept(), never the live one), and the blobs the builds
+    kept use, by their keys (each build's under its own prefix). history: its builds, if already listed."""
     live = get_json(client, bucket, site_key(domain, "current.json"))
     history = builds(client, bucket, domain) if history is None else history
-    kept = set(history[-keep:]) | ({live["build"]} if live else set())
-    old = [site_key(domain, f"builds/{b}.json") for b in history if b not in kept]
+    kept_names = kept(history, keep, now) | ({live["build"]} if live else set())
+    old = [site_key(domain, f"builds/{b}.json") for b in history if b not in kept_names]
     used = set()
-    for build in sorted(kept):
+    for build in sorted(kept_names):
         manifest = live if live and live["build"] == build else \
             get_json(client, bucket, site_key(domain, f"builds/{build}.json"))
         if manifest:
@@ -513,7 +548,7 @@ def prune(client, bucket: str, keep: int = 10, dry_run: bool = False, now: datet
 
 def _prune_site(client, bucket: str, domain: str, keep: int, dry_run: bool, now: datetime,
                 history: list[str] | None = None) -> tuple[dict, set[str]]:
-    old_builds, used = kept_builds(client, bucket, domain, keep, history)
+    old_builds, used = kept_builds(client, bucket, domain, keep, now, history)
     own = blob_prefix(domain, "site")
     old_blobs = unused_blobs(client, bucket, own, used, now)
     if not dry_run:
@@ -527,13 +562,14 @@ def prune_site(client, bucket: str, domain: str, keep: int = 10, dry_run: bool =
                now: datetime | None = None, slack: int = 0) -> dict:
     """Prune one site: its old builds, and its own blobs (SITES_BLOBS=site) that no kept build uses. Reads only
     that site's keys, so a site's job can prune it however many sites share the bucket. A site with no more than
-    keep + slack builds is left as it is, and only its builds are listed: with slack, a site pruned after each
-    publish reads its kept builds' manifests once every slack + 1 publishes, not every time. One with no builds (a
-    preview whose builds were deleted) may have files left."""
+    slack builds to delete (by kept(), before its live build is read) is left as it is, and only its builds are
+    listed: with slack, a site pruned after each publish reads its kept builds' manifests once every few publishes,
+    not every time. One with no builds (a preview whose builds were deleted) may have files left."""
+    now = now or datetime.now(timezone.utc)
     history = builds(client, bucket, domain)
-    if 0 < len(history) <= keep + slack:
+    if history and len(set(history) - kept(history, keep, now)) <= slack:
         return {"domain": domain, "builds_deleted": 0, "blobs_deleted": 0, "blobs_kept": None, "dry_run": dry_run}
-    return _prune_site(client, bucket, domain, keep, dry_run, now or datetime.now(timezone.utc), history)[0]
+    return _prune_site(client, bucket, domain, keep, dry_run, now, history)[0]
 
 
 # A manifest's build, its second key (put_json sorts them, after "blobs"), read from the start of its current.json
@@ -708,9 +744,11 @@ def main() -> int:
     parser.add_argument("--result", type=Path, help="a file to write publish's result to, as JSON (its "
                         "\"unchanged\": the live build had the same files, and nothing was written)")
     parser.add_argument("--build", help="the build to make live (rollback; default: the one before)")
-    parser.add_argument("--keep", type=int, default=10, help="builds kept per site (prune)")
+    parser.add_argument("--keep", type=int, default=10,
+                        help="the newest builds kept per site whatever their age, besides the last two days' and "
+                             "the newest of each of the last seven (prune)")
     parser.add_argument("--slack", type=int, default=0,
-                        help="builds beyond --keep a site may have before it's pruned (prune of one site)")
+                        help="builds a site may have to delete before it's pruned (prune of one site)")
     parser.add_argument("--dry-run", action="store_true", help="report what prune would delete, or the sites queue would send")
     parser.add_argument("--ignore", action="append", default=[], metavar="PATTERN",
                         help="sites whose address matches (fnmatch, such as 'preview-*') compare leaves out; repeatable")
