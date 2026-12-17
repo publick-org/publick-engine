@@ -80,8 +80,11 @@ def _tokens(text: str) -> list[str]:
 
 # Alternatives a search's words can give, joined by OR in capitals ("data center" OR moratorium): at most this many.
 MAX_ALTERNATIVES = 8
-# The longest search text the tools take, in characters.
-MAX_TEXT_CHARS = 1000
+# The longest search text the tools take, in characters, and the most words it may have, its alternatives' together
+# (words()): each word is a pass over every text a search without a search file reads, so these bound the work one
+# search can ask for.
+MAX_TEXT_CHARS = 200
+MAX_WORDS = 16
 # OR in capitals between words (once or more: "a OR OR b" is a OR b). Matched only outside "quotes", which are
 # split off first: a lookahead for them would read the rest of the text again at each OR.
 _OR = re.compile(r"\s+(?:OR\s+)+")
@@ -113,14 +116,27 @@ def alternatives(text: str | None) -> list[str]:
     return _alternatives(text)[:MAX_ALTERNATIVES]
 
 
-def refused(text: str | None) -> str | None:
-    """Why the tools refuse to search for text: longer than MAX_TEXT_CHARS, or more alternatives than
-    MAX_ALTERNATIVES; None where they search for it."""
+def words(text: str | None) -> list[str]:
+    """text's words in lower case, as a search without a search file matches them, each the start of a word."""
+    return [w for w in re.split(r"[^\w']+", (text or "").lower()) if w]
+
+
+def refused(text: str | None, name: str = "text", alternatives: bool = True) -> str | None:
+    """Why the tools refuse to search for text: longer than MAX_TEXT_CHARS, more alternatives than
+    MAX_ALTERNATIVES, or more than MAX_WORDS words in all; None where they search for it. name: the argument text
+    came in, as the message names it. alternatives: whether OR in capitals joins alternatives in it; where it
+    doesn't, OR is one of its words."""
     if len(text or "") > MAX_TEXT_CHARS:
-        return f"Search words are at most {MAX_TEXT_CHARS:,} characters; these are {len(text):,}."
-    n = len(_alternatives(text))
-    if n > MAX_ALTERNATIVES:
-        return f"OR joins at most {MAX_ALTERNATIVES} alternatives; this has {n}."
+        return (f"{name} takes at most {MAX_TEXT_CHARS} characters; this has {len(text):,}. Search for the few "
+                "words that matter most.")
+    parts = _alternatives(text) if alternatives else [text or ""]
+    if len(parts) > MAX_ALTERNATIVES:
+        return f"OR joins at most {MAX_ALTERNATIVES} alternatives; {name} has {len(parts)}."
+    n = sum(len(words(p)) for p in parts)
+    if n > MAX_WORDS:
+        together = ", its alternatives' (OR) together" if alternatives else ""
+        return (f"{name} takes at most {MAX_WORDS} words{together}; this has {n}. Search for the few words that "
+                "matter most.")
     return None
 
 
@@ -128,7 +144,11 @@ def match_query(text: str | None) -> str | None:
     """An FTS5 query for the words of text, all of them: each "quoted phrase" as it stands, a word with marks
     inside it ("5-0", "3.5%") as the phrase of its parts, a word of WHOLE_WORD_CHARS or fewer whole, every other
     word as the start of a word. Where OR in capitals joins words (alternatives()), a document needs all the words of
-    any one of them. None for no words. Each term is quoted, so nothing in text is read as FTS5's own syntax."""
+    any one of them. None for no words. Each term is quoted, so nothing in text is read as FTS5's own syntax.
+    ValueError for text the tools refuse (refused()), which they check first, with its reason for the client."""
+    why = refused(text)
+    if why:
+        raise ValueError(why)
     groups = list(dict.fromkeys(g for g in (_all_of(part) for part in alternatives(text)) if g))
     if len(groups) < 2:
         return groups[0] if groups else None

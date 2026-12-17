@@ -236,6 +236,13 @@ def test_search_handler(state, monkeypatch):
     one = sl.search({"state": "MA", "query": "budget", "limit": 2, "town_limit": 1})
     assert [t["town"] for t in one["by_town"]] == ["alpha-ma"] and one["towns_matched"] == 2
     assert sl.search({"state": "MA", "query": "x" * 1001})["reason"] == "request"
+    # The words the meetings server takes, and no more: in the query, its alternatives' together, and in the board.
+    eight = " OR ".join(f"budget w{n}" for n in range(8))
+    assert sl.search({"state": "MA", "query": eight})["alternatives"] is True
+    refused = sl.search({"state": "MA", "query": eight + " more"})
+    assert refused["reason"] == "request" and "query takes at most 16 words" in refused["error"]
+    refused = sl.search({"state": "MA", "query": "budget", "board": "planning " * 17})
+    assert refused["reason"] == "request" and "board takes at most 16 words" in refused["error"]
     for town_limit in (0, sl.MAX_TOWNS + 1, True, "5"):
         assert sl.search({"state": "MA", "query": "budget", "town_limit": town_limit})["reason"] == "request"
     assert sl.search({"state": "MA", "query": "x", "limit": 500})["reason"] == "request"

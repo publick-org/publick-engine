@@ -165,6 +165,23 @@ class StateSearch:
         return out
 
 
+# What a document converted to a PDF of its text was posted as, by its converted_from (pipeline/oldfiles.py,
+# wordfile.py, htmlfile.py, and the readers that save a page as a PDF), and what of the town's is the record.
+POSTED_AS = {"docx": ("a Word file", "file"), "doc": ("a Word file", "file"), "eml": ("an email", "email"),
+             "html": ("a web page", "page")}
+
+
+def converted_note(converted_from: str) -> str:
+    """What an answer says of a document the archive holds as a PDF Publick made of its text, by what it was
+    converted from (converted_from)."""
+    if converted_from == "laserfiche-text":
+        return ("The town's portal shows it in its document viewer: the archive's copy is a PDF Publick made of the "
+                "viewer's text, and the town's document in the portal is the record.")
+    posted, own = POSTED_AS.get(converted_from, ("a file that isn't a PDF", "file"))
+    return (f"The town posted it as {posted}: the archive's copy is a PDF Publick made of its text, and the town's "
+            f"own {own} is the record.")
+
+
 def read_by(entry: dict) -> str | None:
     """How a document's text was read, as an answer says it: "text extraction", "OCR", or None for no text."""
     how = entry.get("text_from")
@@ -289,7 +306,8 @@ class Archive:
                if entry.get("ocr_pages") else {}),
             **({"held_by_site": True} if held else {}),
             **({"text_withheld": True} if entry.get("withheld") else {}),
-            # A Word file is kept as a PDF Publick made of its text: the town's own file is the record.
+            # A Word file, an email or a web page is kept as a PDF Publick made of its text: the town's own is
+            # the record (converted_note()).
             **({"converted_from": entry["converted_from"]} if entry.get("converted_from") else {}),
         }
 
@@ -306,7 +324,7 @@ class Archive:
     def search(self, town: str | None, text: str | None = None, board: str | None = None,
                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                limit: int = 20, sort: str | None = None, state: str | None = None) -> dict:
-        why = document_search.refused(text)
+        why = document_search.refused(text) or document_search.refused(board, "board", alternatives=False)
         if why:
             raise QueryError(why)
         start, end = _dates(date_from, date_to)
@@ -361,7 +379,8 @@ class Archive:
         db, meta = opened
         try:
             rows, total = document_search.search(db, document_search.match_query(text), kind, start, end,
-                                                 _words(board), sort, limit, lambda w, b, t: _has_all(w, b, t))
+                                                 _words(board, "board"), sort, limit,
+                                                 lambda w, b, t: _has_all(w, b, t))
         finally:
             db.close()
         pages, saved = self.site_files(export)
@@ -401,7 +420,7 @@ class Archive:
         """The search, without a search file: the manifests, and each candidate's text read in turn."""
         place, export, base, entries, nothing = self.documents(town, start, end)
         pages, saved = self.site_files(export)
-        groups, board_words = _any_of(text), _words(board)
+        groups, board_words = _any_of(text), _words(board, "board")
         words = list(dict.fromkeys(w for g in groups for w in g))
         candidates = []
         for e in entries:
@@ -527,8 +546,7 @@ class Archive:
         note = {"ocr": OCR_NOTE, "language model": MODEL_NOTE,
                 "machine transcript": TRANSCRIPT_NOTE}.get(entry.get("text_from"), TEXT_NOTE)
         if entry.get("converted_from"):
-            note += (" The town posted it as a Word file: the archive's copy is a PDF Publick made of its text, "
-                     "and the town's own file is the record.")
+            note += " " + converted_note(entry["converted_from"])
         if entry.get("ocr_pages"):
             read, total = entry["ocr_pages"]
             note += f" OCR read only {read} of the PDF's {total} pages: the rest is in the PDF alone."

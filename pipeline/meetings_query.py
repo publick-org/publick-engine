@@ -53,6 +53,7 @@ from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
 from pipeline.document_search import alternatives, refused
+from pipeline.document_search import words as search_words
 
 NETWORK = "https://publick.org"
 # The documents host, where each state's public coverage file is (coverage/<st>.json).
@@ -502,11 +503,10 @@ class Meetings:
 
     def search_meetings(self, town: str | None, text: str | None = None, board: str | None = None,
                         date_from: str | None = None, date_to: str | None = None, limit: int = 20) -> dict:
+        words, board_words = _words(text), _words(board, "board")
         start, end = _dates(date_from, date_to)
         place = self.town(town)
         export = self.export(place)
-        words = _words(text)
-        board_words = _words(board)
         # With no end date, meetings after the town's today that have nothing posted yet are left out (and
         # counted), so they don't come ahead of the meetings that have something to read; unless the dates
         # asked for start today or later. date_to, or upcoming_meetings, gives them.
@@ -618,8 +618,14 @@ def _dates(date_from: str | None, date_to: str | None) -> tuple[str | None, str 
     return start, end
 
 
-def _words(text: str | None) -> list[str]:
-    return [w for w in re.split(r"[^\w']+", (text or "").lower()) if w]
+def _words(text: str | None, name: str = "text") -> list[str]:
+    """text's words in lower case (document_search.words()), each once, OR in capitals among them. A QueryError,
+    naming the argument (name), for text the tools refuse (document_search.refused()): each word is a pass over
+    every text searched."""
+    why = refused(text, name, alternatives=False)
+    if why:
+        raise QueryError(why)
+    return list(dict.fromkeys(search_words(text)))
 
 
 def _has_all(words: list[str], *fields) -> bool:
@@ -630,7 +636,11 @@ def _has_all(words: list[str], *fields) -> bool:
 
 def _any_of(text: str | None) -> list[list[str]]:
     """The words of each of text's alternatives, where OR in capitals joins them (document_search.alternatives()):
-    data center OR moratorium gives [["data", "center"], ["moratorium"]]."""
+    data center OR moratorium gives [["data", "center"], ["moratorium"]]. A QueryError for text the tools refuse
+    (document_search.refused())."""
+    why = refused(text)
+    if why:
+        raise QueryError(why)
     groups = [_words(part) for part in alternatives(text)]
     return [g for n, g in enumerate(groups) if g and g not in groups[:n]]
 

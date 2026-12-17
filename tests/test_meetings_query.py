@@ -221,6 +221,33 @@ def test_search_meetings_by_words_board_and_dates():
         m.search_meetings("gloucester-ma", date_from="December")
 
 
+def test_search_meetings_refuses_more_words_than_it_takes_before_reading_anything():
+    m = make()
+    sixteen = "short term rental " + " ".join(f"w{n}" for n in range(13))
+    assert m.search_meetings("gloucester-ma", text=sixteen)["count"] == 0
+    # A word given twice is looked for once.
+    assert [x["id"] for x in m.search_meetings("gloucester-ma", text="rental " * 16)["meetings"]] == ["1"]
+    reads = len(m.reader.reads)
+    for ask, said in [(dict(text=sixteen + " more"), "text takes at most 16 words; this has 17"),
+                      (dict(board="planning " * 17), "board takes at most 16 words"),
+                      (dict(text="the " * 1000), "text takes at most 200 characters; this has 4,000"),
+                      # OR isn't read here, so it's one of the words.
+                      (dict(text=" OR ".join("abcdefghi")), "this has 17")]:
+        with pytest.raises(mq.QueryError, match=said):
+            m.search_meetings("gloucester-ma", **ask)
+    assert len(m.reader.reads) == reads
+
+
+def test_search_decisions_refuses_more_words_than_it_takes():
+    m = make()
+    eight = " OR ".join(f"pfas w{n}" for n in range(8))
+    assert [d["town"] for d in m.search_decisions(eight)["decisions"]] == []
+    with pytest.raises(mq.QueryError, match="at most 16 words, its alternatives' \\(OR\\) together; this has 17"):
+        m.search_decisions(eight + " more")
+    with pytest.raises(mq.QueryError, match="at most 200 characters"):
+        m.search_decisions("pfas " * 41)
+
+
 def test_search_meetings_without_date_to_leaves_out_later_meetings_with_nothing_posted():
     reader = FakeReader()
     later_agenda = meeting("6", "2026-12-14", "City Council")

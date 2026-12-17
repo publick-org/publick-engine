@@ -200,8 +200,48 @@ def test_a_base64_body_and_a_get(handler):
 
 
 def test_too_large_a_body_is_refused(handler, monkeypatch):
+    assert answer(handler, body=rpc("tools/list", {"pad": "x" * ml.MAX_BODY}))["statusCode"] == 413
     monkeypatch.setattr(ml, "MAX_BODY", 100)
     assert answer(handler, body=rpc("tools/list", {"pad": "x" * 200}))["statusCode"] == 413
+
+
+def test_the_largest_requests_the_tools_take_fit_the_body_limit(handler):
+    """Every argument at the longest the tools take, each character escaped as JSON escapes it at most (a character
+    outside the BMP is a surrogate pair, 12 bytes), and an initialize with the client's icons as data: addresses, are
+    well inside MAX_BODY."""
+    from pipeline import document_search, meetings_mcp
+
+    wide = "\U0001F600"
+    initialize = rpc("initialize", {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {"roots": {"listChanged": True}, "sampling": {}, "elicitation": {},
+                         "experimental": {f"x{n}": {"enabled": True} for n in range(50)}},
+        "clientInfo": {"name": "a client" + wide * 100, "version": "1.0.0", "title": wide * 200,
+                       "icons": [{"src": "data:image/png;base64," + "A" * 40_000, "mimeType": "image/png",
+                                  "sizes": [f"{n}x{n}"]} for n in (64, 128)]}})
+    memo = rpc("prompts/get", {"name": "staff_memo", "arguments": {
+        "town": "gloucester-ma", "matter": wide * meetings_mcp.MAX_MATTER_CHARS}})
+    search = rpc("tools/call", {"name": "search_documents", "_meta": {"progressToken": "x" * 100}, "arguments": {
+        "town": "gloucester-ma", "text": wide * document_search.MAX_TEXT_CHARS,
+        "board": wide * document_search.MAX_TEXT_CHARS, "kind": "minutes", "date_from": "2025-01-01",
+        "date_to": "2026-12-31", "limit": 100, "sort": "best match", "state": "ma"}})
+    for body in (initialize, memo, search):
+        size = len(json.dumps(body).encode())
+        assert size < ml.MAX_BODY / 2, (body["method"], size)
+        assert answer(handler, body=body)["statusCode"] == 200
+
+
+def test_search_words_past_the_limit_are_refused_with_the_reason(handler):
+    many = " ".join(f"w{n}x" for n in range(17))
+    for tool, arguments, said in [
+            ("search_meetings", {"town": "gloucester-ma", "text": many}, "text takes at most 16 words"),
+            ("search_meetings", {"town": "gloucester-ma", "board": many}, "board takes at most 16 words"),
+            ("search_meetings", {"town": "gloucester-ma", "text": "the " * 1000}, "at most 200 characters"),
+            ("search_decisions", {"text": many}, "at most 16 words"),
+            ("search_documents", {"town": "gloucester-ma", "text": many}, "at most 16 words"),
+            ("search_documents", {"state": "ma", "text": "a " * 101}, "at most 200 characters")]:
+        result = call(handler, tool, arguments)
+        assert result["isError"] and said in result["content"][0]["text"], (tool, result)
 
 
 def test_the_town_list_unreadable_is_a_503(handler, monkeypatch):
