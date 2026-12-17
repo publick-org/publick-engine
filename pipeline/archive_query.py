@@ -41,8 +41,13 @@ KINDS = ("agenda", "minutes")
 # The first year an archive can have a manifest for: the network's [document_archive] since = "2025-01-01" (its
 # defaults). This module reads over HTTPS with no config, so it can't read that setting.
 FIRST_YEAR = 2025
-# The kinds a search can ask for: the documents', and recordings' machine transcripts.
-SEARCH_KINDS = (*KINDS, "transcript")
+# The kinds a search can ask for: the documents', the packets a town posts beside its agendas (pipeline/packets.py),
+# and recordings' machine transcripts.
+SEARCH_KINDS = (*KINDS, "packet", "transcript")
+# Kinds whose texts run long (a recording's transcript, a packet of hundreds of pages): a search with no search file
+# reads them only when asked for them, so they don't take the texts it reads (MAX_TEXTS_PER_SEARCH) from the agendas
+# and minutes.
+LONG_KINDS = ("packet", "transcript")
 
 # How many documents' texts one search reads, newest first; narrower dates or a board search the rest.
 MAX_TEXTS_PER_SEARCH = 200
@@ -81,6 +86,8 @@ TRANSCRIPT_NOTE = ("A machine transcript of the meeting's recording (speech to t
                    "recording (record) before quoting it, and say the text is a machine transcript.")
 HELD_NOTE = ("The town's site already holds this file, for the meeting named in same_as: get_meeting gives it "
              "with its summary. The archive has no text for it yet.")
+PACKET_NOTE = ("It's the meeting's packet: the papers the town posted with its agenda (reports, memos, plans), not "
+               "its agenda or minutes, and it has no summary.")
 NO_TEXT_NOTE = "A scan whose text couldn't be read: only the PDF has it."
 WITHHELD_NOTE = ("Publick doesn't give this document's text here. The town's own document (record) is the record; "
                  "read it there.")
@@ -330,7 +337,7 @@ class Archive:
         start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
         if kind and kind not in SEARCH_KINDS:
-            raise QueryError(f"kind is agenda, minutes or transcript, not {kind!r}.")
+            raise QueryError(f"kind is agenda, minutes, packet or transcript, not {kind!r}.")
         # Best match first by default where there are words: newest first buries an older record under the newer
         # documents that mention the same words.
         sort = (sort or ("best match" if document_search.match_query(text) else "newest")).strip().lower()
@@ -367,7 +374,8 @@ class Archive:
             out["full_text"] = {
                 "searched": False,
                 "why": f"The town's archive texts were searched one by one, newest first: {fallback}. That way a "
-                       "search reads transcripts only when asked for them (kind=transcript)."}
+                       "search reads transcripts and packets only when asked for them (kind=transcript, "
+                       "kind=packet)."}
         return out
 
     def full_text(self, place: Town, export: dict, base: str, text: str, board: str | None, kind: str | None,
@@ -427,10 +435,8 @@ class Archive:
             day = e.get("date") or ""
             if (start and day < start) or (end and day > end) or (kind and e.get("kind") != kind):
                 continue
-            # A recording's transcript runs to a hundred thousand characters or more: a search reads them when asked
-            # for (kind=transcript), so they don't take the texts a search reads (MAX_TEXTS_PER_SEARCH) from the
-            # agendas and minutes.
-            if not kind and e.get("kind") == "transcript":
+            # A recording's transcript runs to a hundred thousand characters or more, and a packet can too (LONG_KINDS).
+            if not kind and e.get("kind") in LONG_KINDS:
                 continue
             if board_words and not _has_all(board_words, e.get("board"), e.get("title")):
                 continue
@@ -550,6 +556,8 @@ class Archive:
         if entry.get("ocr_pages"):
             read, total = entry["ocr_pages"]
             note += f" OCR read only {read} of the PDF's {total} pages: the rest is in the PDF alone."
+        if entry.get("kind") == "packet":
+            note += " " + PACKET_NOTE
         out.update(text=part, chars=len(whole), offset=offset,
                    next_offset=offset + max_chars if offset + max_chars < len(whole) else None, note=note)
         return out

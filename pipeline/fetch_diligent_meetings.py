@@ -39,7 +39,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import diligent, listing_guard, meeting_reader, wordfile
+from pipeline import diligent, listing_guard, meeting_reader, packets, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -235,6 +235,8 @@ def read(job: Run, source: str = diligent.SOURCE, posted_on: str = POSTED_ON) ->
             continue
         counts["checked"] += 1
         failed = False
+        if "packet" in picked:
+            meeting[packets.FIELD] = picked["packet"]["url"]
         for kind in ("agenda", "minutes"):
             # A board that posts its minutes elsewhere (minutes = false): none are read here.
             if kind in picked and (kind == "agenda" or settings.get("minutes", True)):

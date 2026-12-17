@@ -78,7 +78,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pipeline import data_format, identity, meeting_sources, meeting_store, update
+from pipeline import data_format, identity, meeting_sources, meeting_store, packets, update
 from pipeline.http import GATE_ERROR_KIND, LISTING_ENV, FetchError, gate_slug
 from pipeline.meeting_store import load_store, meetings_dir
 
@@ -142,8 +142,9 @@ RELIST_DAYS = 7
 # Fetch minutes 2: an Archive Center collection the main page cuts short is read from its own page
 # (pipeline/fetch_minutes.py read_collections).
 STEP_VERSIONS = {("Fetch minutes", "archive"): 2}
-# The kinds of document: the manifest's kind, the meeting's saved documents, and its link (as the archive's).
-KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"))
+# The kinds of document: the manifest's kind, the meeting's saved documents, and its link (as the archive's). A
+# packet is only ever linked (pipeline/packets.py).
+KINDS = (("agenda", "agendas", "agenda_url"), ("minutes", "minutes", "minutes_url"), ("packet", "packets", packets.FIELD))
 # What a listed link keeps of its meeting: what the archive's manifest records.
 MEETING_FIELDS = ("id", "date", "body", "title", "source", "status")
 
@@ -370,7 +371,8 @@ def listed_links(listed: dict) -> list[dict]:
     for meeting in listed.values():
         for kind, field, link in KINDS:
             urls = [u for u in (doc_url(d) for d in meeting.get(field) or []) if u]
-            url = urls[-1] if urls else meeting.get(link)
+            # A packet that's the meeting's agenda isn't listed again (packets.wanted_url()).
+            url = urls[-1] if urls else packets.wanted_url(meeting) if kind == "packet" else meeting.get(link)
             if url:
                 found.append({"key": f"{meeting['id']}|{kind}|{url}", "kind": kind, "url": url,
                               "meeting": {k: meeting.get(k) for k in MEETING_FIELDS if meeting.get(k) is not None},

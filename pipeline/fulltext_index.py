@@ -1,8 +1,8 @@
 """A town's full-text search file: every document its archive lists with text, in one SQLite FTS5 database.
 
 The document archive (pipeline/document_archive.py) keeps the text of each document a town's meetings have: the
-agendas and minutes its data holds and those beyond it, and its recordings' machine transcripts, each under
-archive/text/<sha256>.txt and listed in archive/manifests/<year>.json. This builds one file from them, for a reader
+agendas and minutes its data holds and those beyond it, the packets posted beside its agendas, and its recordings'
+machine transcripts, each under archive/text/<sha256>.txt and listed in archive/manifests/<year>.json. This builds one file from them, for a reader
 that searches a town's documents (the meetings MCP server) without reading every text:
 
   archive/search/fulltext.sqlite.gz   gzipped SQLite, served with a five-minute Cache-Control (SEARCH_CACHE)

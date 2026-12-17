@@ -143,8 +143,8 @@ def test_search_by_board_kind_and_dates():
     assert [d["kind"] for d in archive.search("gloucester-ma", kind="agenda")["documents"]] == ["agenda", "agenda"]
     got = archive.search("gloucester-ma", date_from="2026-02-01", date_to="2026-03-31")
     assert [d["date"] for d in got["documents"]] == ["2026-03-02", "2026-02-03"]
-    with pytest.raises(mq.QueryError, match="agenda, minutes or transcript"):
-        archive.search("gloucester-ma", kind="packet")
+    with pytest.raises(mq.QueryError, match="agenda, minutes, packet or transcript"):
+        archive.search("gloucester-ma", kind="notice")
     with pytest.raises(mq.QueryError, match="after date_to"):
         archive.search("gloucester-ma", date_from="2026-03-31", date_to="2026-02-01")
 
@@ -405,8 +405,8 @@ def test_a_transcript_is_searched_and_labeled_as_a_machine_transcript():
     assert got["documents"][0]["archive_copy"] == FILES + "transcripts/youtube-abc.txt"
     whole = archive.text("gloucester-ma", tx)
     assert whole["note"] == aq.TRANSCRIPT_NOTE and whole["record"] == "https://www.youtube.com/watch?v=abc"
-    with pytest.raises(mq.QueryError, match="agenda, minutes or transcript"):
-        archive.search("gloucester-ma", kind="packet")
+    with pytest.raises(mq.QueryError, match="agenda, minutes, packet or transcript"):
+        archive.search("gloucester-ma", kind="notice")
     # A search for any kind leaves transcripts to a search for them.
     assert tx not in [d["document"] for d in archive.search("gloucester-ma", text="harbor plan")["documents"]]
     tx_text = archive.text("gloucester-ma", tx)

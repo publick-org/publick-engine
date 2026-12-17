@@ -30,7 +30,8 @@ A file is the agenda where its label is an agenda column's ("Agenda Packet", "Re
 label or file name says "agenda" and it isn't an addendum, attachment or part (link_kind()); a "Revised Site
 Plan" is a link. A Word .docx is saved as a PDF of its text (pipeline/wordfile.py); what isn't saved (another
 copy, an agenda revised since, a packet, a .doc) and a link to a page that isn't a file are kept as the meeting's
-links. The links are relative to the page's
+links. A packet beside the agenda (a packet cell's file, or a label naming a packet and not the agenda) is linked
+on the meeting too (packet_url: packet()), for the document archive to keep (pipeline/packets.py). The links are relative to the page's
 <base href> where it has one (every Revize page does: the site's root), not to the page's own address.
 
 The detail page ("More...") lists the row's documents again, and under "Additional Documents" the others
@@ -67,7 +68,7 @@ import re
 from datetime import date, timedelta
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
-from pipeline import wordfile
+from pipeline import packets, wordfile
 from pipeline.civicplus import is_zoom_link
 from pipeline.finalsite import recording
 from pipeline import http
@@ -377,6 +378,16 @@ def chosen_agenda(agendas: list[dict]) -> list[dict]:
     accessible = best([x for x in found if ACCESSIBLE.search(f"{x[1]['text']} {file_name(x[1]['url'])}")])
     other = best([x for x in found if not ACCESSIBLE.search(f"{x[1]['text']} {file_name(x[1]['url'])}")])
     return [a for a in (accessible, other) if a]
+
+
+def packet(agendas: list[dict], saved_urls: set[str]) -> str | None:
+    """The address of a row's or event's packet (an agenda link flagged packet: a packet cell's, or a label that names a
+    packet and not the agenda) that isn't the agenda saved: the most revised, of its parts the first, of copies the
+    last uploaded. None where there's none, or where the packet is what was saved as the agenda (a row with no other)."""
+    found = [(i, a) for i, a in enumerate(agendas) if a.get("packet") and a["url"] not in saved_urls]
+    if not found:
+        return None
+    return max(found, key=lambda x: (x[1]["revision"], -part_number(x[1]), uploaded(x[1]["url"]), x[0]))[1]["url"]
 
 
 def part_number(agenda: dict) -> int:
@@ -877,7 +888,12 @@ def save_all(saver: Saver, meeting: dict, row: dict, settings: dict, record_id: 
         if outcome == "waiting":
             waiting.add(meeting["date"])
     saved = {d["source_url"] for field in ("agendas", "minutes") for d in (meeting.get(field) or [])[-1:]}
-    merge(meeting, {"links": not_chosen(row, saved)}, saver.stamp, track=True)
+    # A packet beside the agenda is linked for the document archive to keep (pipeline/packets.py), and listed with
+    # the links too, as before. A cancelled meeting's isn't.
+    chosen = {a["url"] for a in chosen_agenda(row["agendas"])}
+    found = packet(row["agendas"], saved | chosen) if meeting["status"] != "cancelled" else None
+    merge(meeting, {"links": not_chosen(row, saved), **({packets.FIELD: found} if found else {})}, saver.stamp,
+          track=True)
 
 
 # ---- Finding the boards' pages -----------------------------------------------------------

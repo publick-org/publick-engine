@@ -7,7 +7,8 @@ A source is one kind of document (agendas or minutes), for one group of boards, 
 
 - scope: "state-portal" for a state's portal (pipeline/meeting_sources.py state_portal), "school" where the town's
   table for the meeting's source is a school board's (is_school()), else "town" (the city's own listings);
-- kind: "agendas" or "minutes"; recordings' transcripts aren't a source's documents and aren't counted;
+- kind: "agendas" or "minutes"; recordings' transcripts and meetings' packets (pipeline/packets.py) aren't a source's
+  documents and aren't counted;
 - place: the vendor gate's name for where the document is read from (document_archive.vendor_of(): its meeting's
   reader's vendor, else the link's host).
 
