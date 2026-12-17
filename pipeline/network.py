@@ -41,10 +41,14 @@ or by the town's next run. A town with no batch waiting is left as it is. With
 still running is left for later, and the town isn't built again.
 
 canaries picks the fewest towns that between them have every state, every
-config table, and every kind of meeting source the network's towns have: the
+config table, every kind of meeting source, and every runner ([runs]) the
+network's towns have: the
 towns whose every page an engine update's pull request checks, while the rest
 are checked on a sample (publick.org's network.yml), so the run's time grows
-with the kinds of town, not their number.
+with the kinds of town, not their number. They are also the towns a publish
+(plan --engine-canaries) of an engine moved to a newer release, or of a change
+to the daily worker, publishes at once: every other town takes it at its next
+daily run.
 
 budget splits what's left of the month's summary budget among the towns in a
 run, keeping back every other town's floor for the rest of the month. With the
@@ -135,10 +139,14 @@ STATE_FAILURES = 3
 # the engine version, the layers under defaults/ (a state's layer, defaults/states/<st>.toml, its towns alone; the
 # rest every town), the town's own folder less its data/, and the daily worker that runs it on AWS Batch. Anything
 # else, the workflows under .github/ among them, touches no town. build_inputs() gives the same list as paths for a
-# workflow's `paths:` filter. A publish's plan of an engine-version moved to a newer release takes the canaries alone
-# (plan()'s engine_canaries): the other towns take it at their next daily run.
+# workflow's `paths:` filter. A publish's plan (plan()'s engine_canaries) of an engine-version moved to a newer
+# release, or of the daily worker (WORKER_FILES), takes the canaries alone: the other towns take the change at their
+# next daily run.
 ENGINE_FILE = "engine-version"
-SHARED_FILES = (ENGINE_FILE, "workers/daily-town.sh", "workers/daily_aws.py")
+# The daily worker that runs a town on AWS Batch. Each daily job checks out the network's main as it starts, so a
+# change to it reaches every town at that town's next daily run whether or not the town is published now.
+WORKER_FILES = ("workers/daily-town.sh", "workers/daily_aws.py")
+SHARED_FILES = (ENGINE_FILE, *WORKER_FILES)
 SHARED_FOLDERS = (f"{LAYERS}/",)
 STATE_LAYERS = f"{LAYERS}/states/"
 # A town's config table that says only where and how the town's runs are done (the daily, recordings and archive
@@ -675,14 +683,21 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
             print("::notice::engine-version didn't move to a newer release since the commit compared with (a rollback, "
                   "or a version that isn't a release, or no commit to compare with): every town is published.",
                   file=sys.stderr)
-        if moved_up:
-            # A publish of an engine moved to a newer release (engine_canaries): the canaries take it now, with what
-            # else changed; every other town takes it at its next daily run, which builds with the engine-version it
-            # reads then. One moved back (a rollback), or whose move can't be told, takes every town, as before.
-            rest = [f for f in changed if f != ENGINE_FILE]
-            towns = sorted(set(changed_towns(rest, towns, states)) | (set(canaries(root)) & set(towns)))
-        else:
-            towns = changed_towns(changed, towns, states)
+        # A publish (engine_canaries) of what each town's next daily run takes anyway: an engine moved to a newer
+        # release, which that run builds with, and the daily worker, which it runs from main. The canaries take it
+        # now, with what else changed; every other town at its next daily run. An engine moved back (a rollback), or
+        # whose move can't be told, and any other input every town reads (defaults/), take every town, as before.
+        later = {ENGINE_FILE} if moved_up else set()
+        if engine_canaries and since:
+            later |= set(WORKER_FILES) & set(changed)
+        picked = changed_towns([f for f in changed if f not in later], towns, states)
+        if later and len(picked) < len(towns):
+            picked = sorted(set(picked) | (set(canaries(root)) & set(towns)))
+            if later & set(WORKER_FILES):
+                print(f"::notice::The daily worker changed ({', '.join(sorted(later & set(WORKER_FILES)))}): the "
+                      "canaries are published now, and every other town runs the change at its next daily run.",
+                      file=sys.stderr)
+        towns = picked
     if run_slot is not None:
         towns = [t for t in towns if slot(t, slots) == run_slot]
     if due_hours is not None:
@@ -2780,12 +2795,16 @@ def fetched(record: dict) -> bool:
 
 
 def town_features(config: dict) -> set[str]:
-    """What an engine update could break in one town but not another: its state, each table of its
-    config (311, permits, Drive folders, a digest...), and each kind of source its meetings come from."""
+    """What an engine update or a daily worker change could break in one town but not another: its state, each
+    table of its config (311, permits, Drive folders, a digest...), each kind of source its meetings come from, and
+    each runner its [runs] table names (its daily runs on AWS, through the daily worker)."""
     meetings = config.get("meetings", {})
+    runs = config.get(RUNS_TABLE, {})
     return ({f"state:{config.get('town', {}).get('state')}"}
             | {f"table:{key}" for key in config if key not in ("slug", "site", "town")}
-            | {f"meetings:{key}" for key, value in meetings.items() if isinstance(value, dict) and key != "aliases"})
+            | {f"meetings:{key}" for key, value in meetings.items() if isinstance(value, dict) and key != "aliases"}
+            | ({f"{RUNS_TABLE}:{key}={value}" for key, value in runs.items() if isinstance(value, str)}
+               if isinstance(runs, dict) else set()))
 
 
 def canaries(root: Path, towns: list[str] | None = None) -> list[str]:
@@ -2810,9 +2829,10 @@ def main() -> int:
     p.add_argument("--towns", help="only these town folders, comma-separated")
     p.add_argument("--changed", type=Path, help="a file listing changed paths; only towns they touch")
     p.add_argument("--engine-canaries", action="store_true", help="with --changed and --since, a publish's: "
-                   "engine-version moved to a newer release publishes the canaries alone, and every other town takes "
-                   "the engine at its next daily run (up to about a day later). To publish every town at once (an urgent "
-                   "fix), plan without --changed (the network workflow run by hand with no towns and no fetch)")
+                   "engine-version moved to a newer release, or a change to the daily worker "
+                   f"({', '.join(WORKER_FILES)}), publishes the canaries alone, and every other town takes it at its "
+                   "next daily run (up to about a day later). To publish every town at once (an urgent fix), plan without "
+                   "--changed (the network workflow run by hand with no towns and no fetch)")
     p.add_argument("--since", help="with --changed, the commit they changed since: a town config changed in its "
                    "[runs] table alone touches no town")
     p.add_argument("--batch-size", type=int, default=4)
