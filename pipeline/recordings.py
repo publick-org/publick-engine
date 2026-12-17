@@ -919,6 +919,66 @@ def taken_off(meeting: dict) -> bool:
     return bool(off) and max(off)[:10] < meeting["date"]
 
 
+# Words an event page's address has for the page, or for how the meeting is held, rather than which meeting it is
+# ("school-committee-agenda", "school_committee_meeting-_minutes_archive", "school-committee-meeting-zoom"): not
+# another kind of meeting.
+PAGE_WORDS = frozenset(stem(w) for w in "agenda agendas minutes min event events calendar notice notices posting details "
+                       "detail view item page packet archive schedule pdf doc docx zoom hybrid remote virtual online "
+                       "person revised updated update amended copy draft new with".split())
+
+
+def address_says(meeting: dict, names: list[str]) -> set[str]:
+    """What the address of a meeting's own page on the town's listing (source_url) says of it after the board's name,
+    as qualifiers() reads a title: "caucus" of ".../event/school-committee-caucus-for-2027/". Only an address whose
+    last part names the board, every word of one of names (its own names), so a portal's page for every meeting
+    ("Calendar.aspx?ID=12") says nothing; only the words after the name, so a town's name before it
+    ("holyoke-city-council-...") isn't read; and only words of three letters or more, not PAGE_WORDS'."""
+    url = meeting.get("source_url") or ""
+    last = next((p for p in reversed(urlsplit(url).path.split("/")) if p), "") if "://" in url else ""
+    slug = [stem(w) for w in words(re.sub(r"\.[a-z0-9]{2,5}$", "", last, flags=re.I))]
+    ends = []
+    for name in names:
+        own = {stem(w) for w in words(name) if w not in FILLER}
+        seen = set()
+        for i, w in enumerate(slug):
+            seen.add(w)
+            if own and own <= seen:
+                ends.append(i + 1)
+                break
+    if not ends:
+        return set()
+    rest = " ".join(slug[min(ends):])
+    return {w for w in qualifiers(rest, names) if len(w) >= 3 and w.isalpha() and w not in PAGE_WORDS}
+
+
+def names_another(recording: dict, same: list[dict]) -> set[str]:
+    """The ids of a board's meetings one day that the town took off its own listing ("listed": False, whenever it
+    did) and whose listing names a kind of meeting the recording's title doesn't: its title, posted title or page's
+    address (address_says()) says something none of the meetings still listed says, and the recording's title says
+    none of it (shares()). Only where the meetings still listed say nothing the recording's title doesn't, so the
+    one left isn't named less by the title than the one left out. Somerville's School Committee of 2026-12-07,
+    listed for 18:45 at ".../event/school-committee-caucus-for-2027/" and taken off, and for 19:00 at
+    ".../event/regular-school-committee-meeting-8/": "School Committee Meeting - December 7, 2026" isn't the
+    caucus's. Nothing where no meeting that day is still listed, or the recording has no title."""
+    title = recording.get("title") or ""
+    listed = [m for m in same if m.get("listed", True)]
+    if not title.strip() or not listed:
+        return set()
+    names = [recording.get("board", "")] + [n for m in same for n in [m["body"], *m.get("body_names", [])]]
+    said = qualifiers(title, names)
+    still_say = set().union(*(listed_says(m, names) | address_says(m, names) for m in listed))
+    if any(not shares(said, {w}) for w in still_say if len(w) >= 3):
+        return set()
+    out = set()
+    for m in same:
+        if m.get("listed", True):
+            continue
+        own = {w for w in listed_says(m, names) | address_says(m, names) if len(w) >= 3} - still_say
+        if own and not shares(said, own) and not overlaps(own, still_say):
+            out.add(m["id"])
+    return out
+
+
 def told_apart(recording: dict, same: list[dict], alone: bool) -> dict | None:
     """Of a board's meetings one day, the recording's (match()): the main one of their sitting, if alone; else the
     one of the kind its title gives; else the one its title names; else the one at the time its title gives; else
@@ -935,7 +995,8 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
     each; else the one of the kind its title gives, special or regular (by_kind()); else the one its title
     names (by_title()); else the one starting at the time its title gives (at_time()); else the one whose title says
     all its title says (by_subject()); else, if alone, of those the town didn't take off its listing before their
-    day (taken_off()), where it took some off, the one, or the one these tell apart."""
+    day (taken_off()), where it took some off, the one, or the one these tell apart; else, if alone, of those whose
+    listing, taken off, doesn't name another kind of meeting than its title (names_another()), the same."""
     listing = recording.get("listing")
     if listing:
         found = meetings.get((moved or {}).get(listing, listing))
@@ -956,6 +1017,14 @@ def match(recording: dict, meetings: dict, moved: dict | None = None, alone: boo
         # may be another's (a "School Building Committee" video read as the School Committee's).
         still = [m for m in same if not taken_off(m)]
         if still and len(still) < len(same):
+            main = still[0] if len(still) == 1 else told_apart(recording, still, alone)
+    if not main and alone and len(same) > 1:
+        # Nor of one the town took off its listing (on its day or after, too) whose listing names another kind of
+        # meeting than the recording's title (names_another()): a "caucus" listed and taken off, beside the
+        # meeting still listed, for "School Committee Meeting - December 7, 2026".
+        other = names_another(recording, same)
+        still = [m for m in same if m["id"] not in other]
+        if other and still:
             main = still[0] if len(still) == 1 else told_apart(recording, still, alone)
     if main:
         return main["id"], "matched"
