@@ -115,7 +115,7 @@ instructions improve with each town that tries them.
 - [Running a town on its own](docs/stand-alone.md): the town's repository, its workflow, versions, deploying, and secrets
 - [Documents and cost records](docs/storage.md): keeping PDFs and large data files out of git
 - [What a site has](docs/site.md): languages, meeting pages, the weekly digest, accessibility, open data
-- [Running a network of towns](docs/network.md): many towns from one repository, served by one Worker, as the Publick network runs
+- [Running a network of towns](docs/network.md): many towns from one repository, served from one bucket by CloudFront (as the Publick network runs) or a Cloudflare Worker
 - [Working on the engine](docs/development.md): the code's layout, local builds and tests, and adding a section
 
 ## Contributing
