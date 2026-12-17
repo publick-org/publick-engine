@@ -1177,7 +1177,7 @@ def rhode_island_town(name: str, pages: list) -> new_town.NewTown:
                      "Bristol Warren Regional School District School Committee"}),
     ("Newport", {"Newport City Council": "City Council", "Newport School Committee - Finance Advisory":
                  "School Committee - Finance Advisory", "Newport Bicycle & Pedestrian Advisory Commission":
-                 "Bicycle & Pedestrian Advisory Commission"}),
+                 "Bicycle and Pedestrian Advisory Commission"}),
     ("Warren", {"Warren Zoning Board": "Zoning Board", "Warren Recreation Board": "Recreation Board"}),
 ])
 def test_a_rhode_island_towns_bodies_are_found_on_the_open_meetings_portal(name, boards):
