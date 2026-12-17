@@ -195,6 +195,53 @@ def test_a_layer_may_set_only_the_keys_it_carries(tmp_path, layer, message):
         read_config(path, root)
 
 
+RUNS_LAYER = '\n[town_data]\nmode = "store"\n\n[runs]\ndaily = "aws"\nrecordings = "aws"\narchive = "aws"\n'
+
+
+def test_where_every_town_runs_is_the_networks_and_a_town_takes_only_the_runs_it_has(tmp_path):
+    """[town_data] and [runs] reach every town from the network's layer, without a table of the town's own; of
+    [runs], recordings only for a town with [recordings], the archive only for one with [document_archive]."""
+    root, path = make_network(tmp_path / "bare", network_layer=NETWORK + RUNS_LAYER)
+    config = read_config(path, root)
+    assert config["town_data"] == {"mode": "store"} and config["runs"] == {"daily": "aws"}
+    both = TOWN + '\n[document_archive]\n\n[recordings]\nsince = "2026-07-01"\n'
+    root, path = make_network(tmp_path / "both", town=both, network_layer=NETWORK + RUNS_LAYER)
+    assert read_config(path, root)["runs"] == {"daily": "aws", "recordings": "aws", "archive": "aws"}
+    # A town's own value wins, key by key, and its jobs' memory is its own.
+    own = both + '\n[runs]\ndaily = "github"\nmemory = 7168\n'
+    root, path = make_network(tmp_path / "own", town=own, network_layer=NETWORK + RUNS_LAYER)
+    config = read_config(path, root)
+    assert config["runs"] == {"daily": "github", "memory": 7168, "recordings": "aws", "archive": "aws"}
+    assert config["town_data"] == {"mode": "store"}
+    # A town moved out of the store alone takes no "aws" runner, so its runs are where its data is.
+    moved = both + '\n[town_data]\nmode = "both"\n'
+    root, path = make_network(tmp_path / "moved", town=moved, network_layer=NETWORK + RUNS_LAYER)
+    config = read_config(path, root)
+    assert "runs" not in config and config["town_data"] == {"mode": "both"}
+    # A layer whose runs reach none of the town's work adds no [runs].
+    root, path = make_network(tmp_path / "none", network_layer=NETWORK + '\n[runs]\nrecordings = "aws"\n')
+    assert "runs" not in read_config(path, root)
+    # Without layers, as before.
+    root, path = make_network(tmp_path / "no-layer", network_layer=NETWORK)
+    assert "runs" not in read_config(path, root) and "town_data" not in read_config(path, root)
+
+
+@pytest.mark.parametrize("layer, message", [
+    ('[runs]\ndaily = "AWS"\n', r'\[runs\] daily should be one of "github", "aws", not \'AWS\''),
+    ('[runs]\nmemory = 7168\n', r"\[runs\] memory isn't a setting a layer can have"),
+    ('[town_data]\nmode = "bucket"\n', r'\[town_data\] mode should be one of "git", "both", "store"'),
+])
+def test_a_layer_sets_only_where_towns_run(tmp_path, layer, message):
+    root, path = make_network(tmp_path, network_layer=NETWORK + "\n" + layer)
+    with pytest.raises(SystemExit, match=message):
+        read_config(path, root)
+    # The town's own value is checked too.
+    if "memory" not in layer:
+        root, path = make_network(tmp_path / "town", town=TOWN + "\n" + layer)
+        with pytest.raises(SystemExit, match=r"salem.toml: " + message):
+            read_config(path, root)
+
+
 def test_the_support_link_is_the_networks_alone(tmp_path):
     """[site] support_url reaches every town from the network's layer; a state's layer or a town's file can't set it."""
     url = "https://example.org/support"

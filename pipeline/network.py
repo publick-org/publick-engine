@@ -278,13 +278,15 @@ def config_builds(old: str, new: str) -> bool:
 
 
 def runs_only_changes(root: Path, files: list[str], since: str) -> set[str]:
-    """The changed files that are a town's config changed in its [runs] table alone since the commit since (git
-    must have it): they rebuild nothing. A config that's new, deleted, or can't be read at either commit isn't
-    one of them."""
+    """The changed files that are a town's config, or a layer (defaults/network.toml, defaults/states/<st>.toml),
+    changed in its [runs] table alone since the commit since (git must have it): they rebuild nothing, so moving
+    every town's runs in the network's layer publishes none. A file that's new, deleted, or can't be read at either
+    commit isn't one of them."""
     found = set()
     for f in files:
         parts = f.split("/")
-        if not (len(parts) == 4 and parts[0] == TOWNS and parts[2] == "config" and f.endswith(".toml")):
+        town_config = len(parts) == 4 and parts[0] == TOWNS and parts[2] == "config"
+        if not ((town_config or f.startswith(SHARED_FOLDERS)) and f.endswith(".toml")):
             continue
         try:
             old = subprocess.run(["git", "-C", str(root), "show", f"{since}:{f}"], capture_output=True, text=True,
@@ -681,7 +683,7 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
         towns = [t for t in towns if t in only]
     if changed is not None:
         if since:
-            # A config changed in its [runs] table alone: where the town runs, not what it builds.
+            # A config or a layer changed in its [runs] table alone: where towns run, not what they build.
             runs_only = runs_only_changes(root, changed, since)
             changed = [f for f in changed if f not in runs_only]
         states = {t: town_state(root, t) for t in towns} if any(f.startswith(STATE_LAYERS) for f in changed) else None

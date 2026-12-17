@@ -179,6 +179,36 @@ def test_a_runs_only_change_plans_no_town(tmp_path):
         == [["nashua-nh"]]
 
 
+def test_a_layer_changed_in_its_runs_table_alone_plans_no_town(tmp_path):
+    """Every town's runs moved in the network's layer, or a state's, publish none; any other change to a layer
+    publishes the towns that take it."""
+    root = make_root(tmp_path, towns=("gloucester-ma", "salem-ma"))
+    for folder, name in (("salem-ma", "Salem"), ("gloucester-ma", "Gloucester")):
+        (root / "towns" / folder / "config" / f"{name.lower()}.toml").write_text(
+            f'[town]\nname = "{name}"\nstate_abbr = "MA"\n')
+    layer = root / "defaults" / "network.toml"
+    state = root / "defaults" / "states" / "ma.toml"
+    state.parent.mkdir(parents=True)
+    layer.write_text('[town_data]\nmode = "store"\n\n[runs]\ndaily = "aws"\n')
+    state.write_text('[town]\nstate = "Massachusetts"\n')
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    since = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    layer.write_text('[town_data]\nmode = "store"\n\n[runs]\ndaily = "github"\narchive = "aws"\n')
+    state.write_text('[town]\nstate = "Massachusetts"\n\n[runs]\nrecordings = "aws"\n')
+    changed = ["defaults/network.toml", "defaults/states/ma.toml"]
+    assert batches(network.plan(root, changed=changed, since=since)) == []
+    # Anything else in a layer is what a build reads.
+    layer.write_text('[town_data]\nmode = "both"\n\n[runs]\ndaily = "aws"\n')
+    assert sorted(sum(batches(network.plan(root, changed=["defaults/network.toml"], since=since)), [])) \
+        == ["gloucester-ma", "salem-ma"]
+    state.write_text('[town]\nstate = "Mass."\n')
+    assert sorted(sum(batches(network.plan(root, changed=["defaults/states/ma.toml"], since=since)), [])) \
+        == ["gloucester-ma", "salem-ma"]
+
+
 @pytest.fixture(autouse=True)
 def no_second_bucket(monkeypatch, tmp_path_factory):
     """No second sites bucket, unless a test sets one, whatever the shell running the tests has; and a job of its own
