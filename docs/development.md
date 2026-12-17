@@ -342,6 +342,17 @@ many towns read a vendor at once. `robots.EXCEPTIONS` names the APIs and feeds p
 their own limits: their `robots.txt` isn't read. `PUBLICK_ROBOTS=off` turns reading it off (the tests do, apart from
 `tests/test_robots.py`).
 
+A host's holds are kept by the `HostLimiter` for every process on the machine: a `Retry-After` (waited for, up to
+five minutes), one asking for longer (the host isn't asked again until then, up to a day), and a lane's refusal. A
+network that runs its towns on many machines names its daily-runs table in `DAILY_TABLE` (the table
+`PUBLICK_VENDOR_GATE`'s command keeps its turns in), and each hold of two minutes or more is written there too, an
+item a host (`vendor:hold:<host>`, deleted by the table's time to live, `expires`, an hour after its last hold
+ends), so a town's run on another machine keeps away from the host as well. A process reads a host's item before
+its first request there, and again every five minutes. The table is a help, never a need: with none named (a town
+run on its own, a GitHub runner, the tests), or in a dry run, holds stay on the machine, and a read or write that
+fails is said once and the process goes on with its machine's holds alone. The job's role needs `GetItem` and
+`PutItem` on those items.
+
 With `PUBLICK_SIGNING_KEY` set to an Ed25519 private key (PEM), every request `PoliteClient` sends, each hop of a
 redirect included, is signed with Web Bot
 Auth (`pipeline/web_bot_auth.py`): a `Signature-Agent` header naming `https://publick.org` (or

@@ -10,12 +10,14 @@ import atexit
 import fcntl
 import html
 import json
+import math
 import os
 import re
 import shlex
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -234,18 +236,180 @@ def retry_after(value: str, now: datetime | None = None) -> float | None:
 # every process on the machine (the towns of one network job, each run in its own process).
 RATE_DIR_ENV = "PUBLICK_RATE_DIR"
 
+# The DynamoDB table a network that runs its towns on many machines keeps its daily runs' records in (the table the
+# vendor gate's command keeps its turns in: publick.org's workers/daily_aws.py), when the environment names one. A
+# HostLimiter writes each long hold there too (SharedHolds), so a town's run on another machine keeps away from the
+# host as well, rather than asking it again at once. A run with none (a town run on its own, a GitHub runner, the
+# tests) keeps its holds on its own machine, as before.
+SHARED_HOLDS_ENV = "DAILY_TABLE"
+# The shortest hold (a Retry-After, a lane's refusal, a hold past the cap) written to the table: a shorter one is over
+# by the time another machine's run would read it.
+SHARED_HOLD_MIN = 120
+# How long a process goes by a host's holds as it read them from the table before reading them again.
+SHARED_READ_EVERY = 300
+# Each host's item, under the vendor items' prefix (`vendor:<name>`, the gate's turns; a vendor's name has no
+# colon, so the two never meet).
+SHARED_HOLD_PREFIX = "vendor:hold:"
+# How long an item outlives its last hold before the table deletes it (its `expires`, the table's time to live).
+SHARED_HOLD_KEEP = 3600
+
+
+def merge_holds(state: dict, holds: dict) -> dict:
+    """A host's state (HostLimiter's file) with the holds read elsewhere (SharedHolds) added: each hold the later of
+    the two, a hold past the cap with the status of the one kept."""
+    state = dict(state)
+    if (until := float(holds.get("until") or 0.0)) > float(state.get("until") or 0.0):
+        state["until"] = until
+    if (past_cap := float(holds.get("past_cap") or 0.0)) > float(state.get("past_cap") or 0.0):
+        state["past_cap"], state["past_cap_status"] = past_cap, holds.get("past_cap_status")
+    if holds.get("refused"):
+        refused = dict(state.get("refused") or {})
+        for lane, ends in holds["refused"].items():
+            if float(ends) > float(refused.get(lane) or 0.0):
+                refused[lane] = float(ends)
+        state["refused"] = refused
+    return state
+
+
+def holds_of(item: dict, now: float) -> dict:
+    """A table item's holds that haven't ended, in a HostLimiter file's terms."""
+    holds: dict = {}
+    try:
+        if (until := float(item.get("until") or 0)) > now:
+            holds["until"] = until
+        if (past_cap := float(item.get("past_cap") or 0)) > now:
+            status = item.get("past_cap_status")
+            holds["past_cap"], holds["past_cap_status"] = past_cap, int(status) if status is not None else None
+        refused = {str(lane): float(ends) for lane, ends in (item.get("refused") or {}).items() if float(ends) > now}
+    except (TypeError, ValueError, AttributeError):
+        return {}
+    if refused:
+        holds["refused"] = refused
+    return holds
+
+
+class SharedHolds:
+    """The hosts' long holds, shared by every machine of a network through its daily-runs table (SHARED_HOLDS_ENV):
+    an item a host, `vendor:hold:<host>`, with until when it asked for no requests (`until`, a Retry-After of at
+    least SHARED_HOLD_MIN), for longer than is waited (`past_cap`, with its `past_cap_status`), and its lanes'
+    refusals (`refused`, {lane: until}), each a time.time(), and `expires`, the table's time to live. A process reads a
+    host's item the first time it asks the host, and again every SHARED_READ_EVERY seconds. The table is a help and
+    never a need: a read or write that fails (no table, no credentials, a role that may not write the item) is said
+    once, and the process keeps its holds on its machine alone from then on."""
+
+    def __init__(self, table, clock=None):
+        self.table = table
+        self.clock = clock or (lambda: time.time())
+        self._read: dict[str, tuple[float, dict]] = {}
+
+    @staticmethod
+    def key(host: str) -> dict:
+        return {"key": SHARED_HOLD_PREFIX + host.lower()}
+
+    def _failed(self, e: Exception) -> None:
+        if self.table is not None:
+            shared_holds_failed(e)
+        self.table = None
+
+    def _get(self, host: str, consistent: bool = False) -> dict | None:
+        if self.table is None:
+            return None
+        try:
+            item = self.table.get_item(Key=self.key(host), **({"ConsistentRead": True} if consistent else {}))
+        except Exception as e:  # any failure of the store leaves the machine's holds as they are
+            self._failed(e)
+            return None
+        return holds_of(item.get("Item") or {}, self.clock())
+
+    def read(self, host: str) -> dict:
+        """The host's holds from the table: read once every SHARED_READ_EVERY seconds, {} without one."""
+        host = host.lower()
+        now = self.clock()
+        if (kept := self._read.get(host)) and now - kept[0] < SHARED_READ_EVERY:
+            return kept[1]
+        holds = self._get(host)
+        if holds is None:
+            return {}
+        self._read[host] = (now, holds)
+        return holds
+
+    def write(self, host: str, holds: dict) -> None:
+        """Add holds (in a HostLimiter file's terms) to the host's item: each the later of the item's and these."""
+        host = host.lower()
+        current = self._get(host, consistent=True)
+        if current is None:
+            return
+        now = self.clock()
+        merged = holds_of(merge_holds(current, holds), now)
+        ends = max([merged.get("until", 0.0), merged.get("past_cap", 0.0), *merged.get("refused", {}).values()])
+        if ends <= now:
+            return
+        item = {**self.key(host), "expires": int(ends) + SHARED_HOLD_KEEP}
+        if "until" in merged:
+            item["until"] = math.ceil(merged["until"])
+        if "past_cap" in merged:
+            item["past_cap"] = math.ceil(merged["past_cap"])
+            if merged.get("past_cap_status") is not None:
+                item["past_cap_status"] = int(merged["past_cap_status"])
+        if merged.get("refused"):
+            item["refused"] = {lane: math.ceil(ends) for lane, ends in merged["refused"].items()}
+        try:
+            self.table.put_item(Item=item)
+        except Exception as e:  # as in _get()
+            self._failed(e)
+            return
+        self._read[host] = (now, merged)
+
+
+def shared_holds_failed(e: Exception) -> None:
+    """Said once a process: its type alone, as a store's message may name the account."""
+    print(f"The hosts' shared holds ({SHARED_HOLDS_ENV}) couldn't be used ({type(e).__name__}): this process keeps "
+          "its holds on its own machine.", file=sys.stderr)
+
+
+_SHARED: list = []
+
+
+def shared_holds() -> SharedHolds | None:
+    """The process's SharedHolds, made once from the environment: None when it names no table (SHARED_HOLDS_ENV), or
+    in a dry run."""
+    if not _SHARED:
+        name = os.environ.get(SHARED_HOLDS_ENV, "").strip()
+        holds = None
+        if name and not dry_run():
+            try:
+                import boto3
+                from botocore.config import Config
+                config = Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 2})
+                holds = SharedHolds(boto3.resource("dynamodb", config=config).Table(name))
+            except Exception as e:  # no table to share: the machine's holds alone
+                shared_holds_failed(e)
+        _SHARED.append(holds)
+    return _SHARED[0]
+
 
 class HostLimiter:
     """Spaces requests to a host across every process on this machine, so towns that share a
     source share its rate limit rather than each keeping its own. Each host has a small file:
     when it was last asked, and until when it asked us to wait (Retry-After), read and written
-    under a lock. A process waits its turn holding the lock, so the others queue behind it."""
+    under a lock. A process waits its turn holding the lock, so the others queue behind it.
+    With shared holds (SharedHolds, a network's table), a hold of SHARED_HOLD_MIN or longer is
+    written there too, and the holds other machines wrote are added to the host's file as it's read."""
 
-    def __init__(self, directory: Path | str | None = None):
+    def __init__(self, directory: Path | str | None = None, shared: SharedHolds | None = None):
         self.directory = Path(directory or os.environ.get(RATE_DIR_ENV) or Path(tempfile.gettempdir()) / "publick-rate")
+        self.shared = shared if shared is not None else shared_holds()
+
+    def _from_shared(self, host: str) -> dict:
+        return self.shared.read(host) if self.shared else {}
+
+    def _share(self, host: str, holds: dict) -> None:
+        if self.shared:
+            self.shared.write(host, holds)
 
     def _update(self, host: str, change) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
+        shared = self._from_shared(host)
         with open(self.directory / f"{host}.json", "a+", encoding="utf-8") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             f.seek(0)
@@ -253,6 +417,8 @@ class HostLimiter:
                 state = json.loads(f.read() or "{}")
             except ValueError:
                 state = {}
+            if shared:
+                state = merge_holds(state, shared)
             state = change(state)
             f.seek(0)
             f.truncate()
@@ -285,30 +451,44 @@ class HostLimiter:
         return held[0] if held else None
 
     def hold(self, host: str, seconds: float) -> None:
-        """The host asked for no requests for this many seconds (Retry-After): every process waits."""
-        self._update(host, lambda state: {**state, "until": max(state.get("until", 0.0), time.time() + seconds)})
+        """The host asked for no requests for this many seconds (Retry-After): every process waits (with shared
+        holds, every machine's, for SHARED_HOLD_MIN or longer)."""
+        until = time.time() + seconds
+        self._update(host, lambda state: {**state, "until": max(state.get("until", 0.0), until)})
+        if seconds >= SHARED_HOLD_MIN:
+            self._share(host, {"until": until})
 
     def hold_past_cap(self, host: str, seconds: float, status: int | None = None) -> None:
         """The host asked for no requests for longer than MAX_RETRY_AFTER, answering status: no process on the
-        machine asks it for this many seconds (at most MAX_PAST_CAP)."""
+        machine (with shared holds, on any machine) asks it for this many seconds (at most MAX_PAST_CAP)."""
         until = time.time() + min(seconds, MAX_PAST_CAP)
         self._update(host, lambda state: {**state, "past_cap": max(float(state.get("past_cap", 0.0) or 0.0), until),
                                           "past_cap_status": status})
+        self._share(host, {"past_cap": until, "past_cap_status": status})
 
     def held_past_cap(self, host: str) -> tuple[float, int | None] | None:
-        """Until when (a time.time()) a process on the machine was asked to keep away from the host for longer than
-        MAX_RETRY_AFTER, and the status it was asked with; or None. Read without the lock, to send nothing before
-        the host's turn is even waited for: wait() reads it again under the lock."""
+        """Until when (a time.time()) a process on the machine (or, with shared holds, on any machine) was asked to
+        keep away from the host for longer than MAX_RETRY_AFTER, and the status it was asked with; or None. Read
+        without the lock, to send nothing before the host's turn is even waited for: wait() reads it again under the
+        lock."""
         try:
             state = json.loads((self.directory / f"{host}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        try:
+            state = merge_holds(state if isinstance(state, dict) else {}, self._from_shared(host))
             until = float(state.get("past_cap", 0) or 0)
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError):
             return None
         return (until, state.get("past_cap_status")) if until > time.time() else None
 
     def refuse(self, host: str, lane: str, seconds: float) -> None:
-        """The host refused a lane: no process asks it again for this many seconds."""
-        self._update(host, lambda state: {**state, "refused": {**state.get("refused", {}), lane: time.time() + seconds}})
+        """The host refused a lane: no process (with shared holds, on any machine, for SHARED_HOLD_MIN or longer)
+        asks it again for this many seconds."""
+        until = time.time() + seconds
+        self._update(host, lambda state: {**state, "refused": {**state.get("refused", {}), lane: until}})
+        if seconds >= SHARED_HOLD_MIN:
+            self._share(host, {"refused": {lane: until}})
 
     def _robots_file(self, key: str) -> Path:
         return self.directory / "robots" / (re.sub(r"[^A-Za-z0-9.-]+", "_", key) + ".json")

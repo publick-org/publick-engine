@@ -1242,12 +1242,12 @@ function digestFeed(title, link, pubDate, body) {
 const ISSUE_BODY = '<p>Meetings & minutes</p><p><a href="{{ unsubscribe_url }}">Unsubscribe</a></p>';
 // Due Sunday, December 6, at 7 AM in Salem: 12:00 UTC.
 const DUE = new Date("2026-12-06T12:00:00Z");
-let queued, digestSender;
+let queued, digestSender, infos;
 
 function sender(extra = {}) {
   return makeDigestSender({
     env: { ...env, DIGEST_SEND: "on", SES_CONFIGURATION_SET: "publick-sites", ...extra },
-    store, now: () => now, log: (message) => logged.push(message), sleep: async () => {},
+    store, now: () => now, log: (message) => logged.push(message), info: (message) => infos.push(message), sleep: async () => {},
     getObject: async (key) => objects[key] ?? null,
     listHosts: async () => ["salem-ma.publick.org", "Gloucester-MA.publick.org", "preview.salem-ma.publick.org", "other.example.org",
       ...hosts.slice(2)],
@@ -1277,6 +1277,7 @@ function digestSetUp() {
   objects["blobs/feed"] = digestFeed("Week of December 7, 2026", `${ORIGIN}/digest/2026-12-07/`, "Sun, 06 Dec 2026 07:00:00 -0500", ISSUE_BODY);
   now = new Date(DUE.getTime() + 35 * 60_000);
   queued = [];
+  infos = [];
   digestSender = sender();
 }
 
@@ -1285,7 +1286,7 @@ test("the digest's run puts a message on the queue for each site, ten to a reque
   const many = Array.from({ length: 23 }, (_, n) => `town-${n}.publick.org`);
   const batches = [];
   const planner = makeDigestSender({
-    env: { ...env, DIGEST_SEND: "on" }, store, log: (m) => logged.push(m),
+    env: { ...env, DIGEST_SEND: "on" }, store, log: (m) => logged.push(m), info: (m) => infos.push(m),
     getObject: async () => { throw new Error("no reads"); },
     listHosts: async () => [...many, "preview.salem-ma.publick.org", "publick.org", "other.example.org"],
     sendEmail: async () => { throw new Error("no sends"); },
@@ -1454,6 +1455,24 @@ test("a week skipped, or an issue not sent in its window, is a failure, said onc
   assert.ok(logged.some((m) => m.startsWith("FAILED") && m.includes("wasn't sent within 6 hours")));
   now = new Date(DUE.getTime() + 7 * 3600_000 + 35 * 60_000);
   assert.equal((await digestSender.sendTown(run())).done, "not_due");
+});
+
+test("what became of a town is logged as information, and only a failure as an error", async () => {
+  digestSetUp();
+  await subscribe("a@example.org");
+  // Before its time: not_due, the usual answer, at INFO alone.
+  now = new Date(DUE.getTime() - 3600_000);
+  assert.equal((await digestSender.sendTown(run())).done, "not_due");
+  now = new Date(DUE.getTime() + 35 * 60_000);
+  assert.equal((await digestSender.sendTown(run())).done, "sent");
+  assert.deepEqual(logged, []);
+  assert.ok(infos.some((m) => m.startsWith(`Digest ${HOST}: not_due`)), infos.join("\n"));
+  assert.ok(infos.some((m) => m.startsWith(`Digest ${HOST}: sent`)), infos.join("\n"));
+  // A failure is an error, and not information.
+  infos = [];
+  assert.equal((await digestSender.sendTown(run(new Date(now.getTime() - 50 * 60_000)))).done, "failed");
+  assert.ok(logged.length === 1 && logged[0].startsWith(`FAILED Digest ${HOST}`), logged.join("\n"));
+  assert.deepEqual(infos, []);
 });
 
 test("a list no one is on isn't a failure in the hour after its window", async () => {
