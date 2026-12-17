@@ -33,11 +33,13 @@
 // Testing: test({host, to}) sends a town's newest issue at once to the addresses given (at most TEST_MAX) and to
 // no subscriber, its subject starting TEST_PREFIX, whatever DIGEST_SEND says.
 //
-// makeDigestSender({ env, store, getObject, listHosts, sendEmail, enqueue, now, log, sleep }) takes the
+// makeDigestSender({ env, store, getObject, listHosts, sendEmail, enqueue, now, log, info, sleep }) takes the
 // environment (SITES_DOMAIN, DIGEST_FROM, DIGEST_TOKEN_SECRET, DIGEST_SEND, optionally DIGEST_SEND_RATE and
 // SES_CONFIGURATION_SET), the store (forms-store.mjs), the sites bucket's reader (s3.mjs), listHosts() (the
 // hostnames with a folder under sites/), SES's SendEmail, enqueue(bodies) (puts up to QUEUE_BATCH messages on the
-// digest's queue, and throws if any isn't), the clock, the log and a wait.
+// digest's queue, and throws if any isn't), the clock, the logs and a wait. `log` takes the failures and SES's
+// errors (console.error: ERROR in the function's logs); `info` takes what became of each town and run, a send or
+// not_due alike (console.log: INFO), so a search of the logs for errors finds only the failures.
 import { makeNamesakes, sender } from "../alerts.js";
 import { blobPrefix } from "../blobs.js";
 import { EMAIL, SEND_WINDOW_HOURS, TEST_PREFIX, UNSUBSCRIBE_TAG, issueWeek, newestIssue, tagName, townOf } from "../digest.js";
@@ -85,7 +87,8 @@ export function digestEmail(issue, host, list, email, from, secret) {
 
 export function makeDigestSender({
   env, store, getObject, listHosts, sendEmail, enqueue,
-  now = () => new Date(), log = console.error, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+  now = () => new Date(), log = console.error, info = console.log,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 }) {
   const on = String(env.DIGEST_SEND || "").toLowerCase() === "on";
   const rate = Math.max(1, Math.floor(Number(env.DIGEST_SEND_RATE) || DEFAULT_RATE));
@@ -108,7 +111,7 @@ export function makeDigestSender({
         log(`FAILED Digest: ${batch.join(", ")} not put on the queue: ${quiet(error?.message || error)}`);
       }
     });
-    log(`Digest: ${hosts.length - notQueued.length} of ${hosts.length} sites put on the queue`);
+    info(`Digest: ${hosts.length - notQueued.length} of ${hosts.length} sites put on the queue`);
     return { queued: hosts.length - notQueued.length, failed: notQueued.length };
   }
 
@@ -164,7 +167,7 @@ export function makeDigestSender({
     try {
       const result = await send(host, message, remaining);
       const counts = ["count", "had", "inactive", "invalid"].filter((k) => result[k]).map((k) => `${k} ${result[k]}`);
-      log(`Digest ${host}: ${result.done}${result.subject ? ` (${result.subject})` : ""}${counts.length ? `: ${counts.join(", ")}` : ""}`);
+      info(`Digest ${host}: ${result.done}${result.subject ? ` (${result.subject})` : ""}${counts.length ? `: ${counts.join(", ")}` : ""}`);
       return { host, ...result };
     } catch (error) {
       log(`FAILED Digest ${host}: ${quiet(error?.message || error)}`);
@@ -348,7 +351,7 @@ export function makeDigestSender({
         tags: { kind: "digest-test", list },
       }, env.SES_CONFIGURATION_SET));
     }
-    log(`Digest ${host}: test of "${issue.subject}" sent to ${addresses.length} addresses`);
+    info(`Digest ${host}: test of "${issue.subject}" sent to ${addresses.length} addresses`);
     return { host, subject: `${TEST_PREFIX}${issue.subject}`, sent: addresses.length };
   }
 

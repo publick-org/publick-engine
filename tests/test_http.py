@@ -526,6 +526,139 @@ def test_a_process_queued_for_the_host_before_the_hold_sends_nothing_either(tmp_
     assert c.session.urls == [] and e.value.status == 503
 
 
+class Table:
+    """A stand-in for the network's daily-runs table: its items by key, the calls made, and a failure to raise."""
+
+    def __init__(self, fail=None):
+        self.items, self.calls, self.fail = {}, [], fail
+
+    def get_item(self, Key, ConsistentRead=False):
+        self.calls.append(("get", Key["key"]))
+        if self.fail:
+            raise self.fail
+        return {"Item": self.items[Key["key"]]} if Key["key"] in self.items else {}
+
+    def put_item(self, Item):
+        self.calls.append(("put", Item["key"]))
+        if self.fail:
+            raise self.fail
+        self.items[Item["key"]] = dict(Item)
+
+
+def machine(directory, table, answer, lanes=(LISTING,)):
+    """One town's fetch on a machine of its own (its own rate files), sharing the network's table."""
+    c = PoliteClient("test", delay=0, lanes=lanes, limiter=http.HostLimiter(directory, shared=http.SharedHolds(table)))
+    c.session = Server(answer)
+    return c
+
+
+def test_a_hold_past_the_cap_reaches_the_networks_other_machines_through_the_table(tmp_path, clock):
+    table = Table()
+    first = machine(tmp_path / "a", table, lambda url: (429, {"Retry-After": "7200"}))
+    with pytest.raises(http.RateLimited):
+        first.get(ONE_URL)
+    item = table.items["vendor:hold:seeclickfix.com"]
+    assert item["past_cap"] == clock[0] + 7200 and item["past_cap_status"] == 429
+    assert item["expires"] == clock[0] + 7200 + http.SHARED_HOLD_KEEP
+    # A town's job on another machine, with rate files of its own, sends nothing to the host.
+    http.PAST_CAP.clear()
+    second = machine(tmp_path / "b", table, ok)
+    with pytest.raises(http.RateLimited) as e:
+        second.get(LIST_URL)
+    assert second.session.urls == [] and e.value.status == 429
+    # Once the time asked for has passed, a new process on a third machine asks again.
+    http.PAST_CAP.clear()
+    clock[0] += 7200 + 1
+    third = machine(tmp_path / "c", table, ok)
+    assert third.get(ONE_URL).status_code == 200
+
+
+def test_a_long_retry_after_is_waited_on_other_machines_and_a_short_one_isnt_written(tmp_path, clock):
+    table = Table()
+    answers = iter([(503, {"Retry-After": "200"}), (200, {})])
+    first = machine(tmp_path / "a", table, lambda url: next(answers))
+    assert first.get(ONE_URL).status_code == 200
+    assert table.items["vendor:hold:seeclickfix.com"]["until"] == 1000 + 200
+    # Another machine's first request to the host waits for the end of the hold, which its own files didn't know.
+    clock[0] = 1050.0
+    second = machine(tmp_path / "b", table, ok)
+    assert second.get(ONE_URL).status_code == 200 and clock[0] == 1200.0
+    # A Retry-After shorter than SHARED_HOLD_MIN is the machine's alone: nothing is written for it.
+    other = Table()
+    answers = iter([(429, {"Retry-After": "30"}), (200, {})])
+    assert machine(tmp_path / "c", other, lambda url: next(answers)).get(ONE_URL).status_code == 200
+    assert not [c for c in other.calls if c[0] == "put"]
+
+
+def test_a_lanes_refusal_reaches_the_other_machines(tmp_path, clock):
+    table = Table()
+    first = machine(tmp_path / "a", table, lambda url: (403, {}) if "/issues?" in url else (200, {}))
+    with pytest.raises(http.Refused):
+        first.get(LIST_URL)
+    second = machine(tmp_path / "b", table, ok)
+    with pytest.raises(http.Refused):
+        second.get(LIST_URL)
+    assert second.session.urls == []
+    # The rest of the host is asked as usual.
+    assert second.get(ONE_URL).status_code == 200
+    item = table.items["vendor:hold:seeclickfix.com"]
+    assert item["refused"] == {"/api/v2/issues": 1000 + LISTING.cooldown}
+
+
+def test_a_host_is_read_from_the_table_once_in_a_while_not_for_every_request(tmp_path, clock):
+    table = Table()
+    c = machine(tmp_path / "a", table, ok)
+    for _ in range(5):
+        c.get(ONE_URL)
+    assert table.calls == [("get", "vendor:hold:seeclickfix.com")]
+    clock[0] += http.SHARED_READ_EVERY
+    c.get(ONE_URL)
+    assert len(table.calls) == 2
+
+
+def test_a_table_that_fails_leaves_the_machines_holds_as_before_said_once(tmp_path, clock, capsys):
+    table = Table(fail=RuntimeError("AccessDeniedException for arn:aws:iam::123456789012:role/x"))
+    c = machine(tmp_path / "a", table, lambda url: (429, {"Retry-After": "7200"}) if "/issues/" in url else (200, {}))
+    assert c.get(LIST_URL).status_code == 200
+    with pytest.raises(http.RateLimited):
+        c.get(ONE_URL)
+    # Tried once, then left: the machine's own files keep the hold.
+    assert len(table.calls) == 1
+    http.PAST_CAP.clear()
+    assert http.HostLimiter(tmp_path / "a", shared=None).held_past_cap("seeclickfix.com")[1] == 429
+    err = capsys.readouterr().err
+    assert err.count("shared holds") == 1 and "123456789012" not in err
+
+
+def test_a_table_that_throttles_is_tried_again_at_the_next_read(tmp_path, clock, capsys):
+    throttled = Exception("Rate of requests exceeds the allowed throughput")
+    throttled.response = {"Error": {"Code": "ProvisionedThroughputExceededException"}}
+    table = Table(fail=throttled)
+    c = machine(tmp_path / "a", table, ok)
+    for _ in range(3):
+        assert c.get(ONE_URL).status_code == 200
+    # Read once, not for each request; nothing said, and the table still used.
+    assert table.calls == [("get", "vendor:hold:seeclickfix.com")] and c.limiter.shared.table is table
+    table.fail = None
+    table.items["vendor:hold:seeclickfix.com"] = {"key": "vendor:hold:seeclickfix.com", "past_cap": clock[0] + 9000,
+                                                  "past_cap_status": 503}
+    clock[0] += http.SHARED_READ_EVERY
+    with pytest.raises(http.RateLimited) as e:
+        c.get(ONE_URL)
+    assert e.value.status == 503 and capsys.readouterr().err == ""
+
+
+def test_no_table_without_the_environment_naming_one(monkeypatch):
+    monkeypatch.delenv(http.SHARED_HOLDS_ENV, raising=False)
+    monkeypatch.setattr(http, "_SHARED", [])
+    assert http.shared_holds() is None and http.HostLimiter().shared is None
+    # Nor in a dry run, whose steps save nothing.
+    monkeypatch.setattr(http, "_SHARED", [])
+    monkeypatch.setenv(http.SHARED_HOLDS_ENV, "daily-runs")
+    monkeypatch.setenv(http.DRY_RUN_ENV, "1")
+    assert http.shared_holds() is None
+
+
 def test_the_host_held_is_the_one_that_answered_after_a_redirect(clock):
     c = PoliteClient("test", delay=0)
     c.session = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(

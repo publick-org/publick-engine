@@ -28,7 +28,9 @@ os.environ.pop("PUBLICK_NETWORK_DIR", None)
 # needs them sets them, with a stand-in bucket.
 for _key in ("PRIVATE_ENDPOINT", "PRIVATE_BUCKET", "PRIVATE_ACCESS_KEY_ID", "PRIVATE_SECRET_ACCESS_KEY",
              "SUMMARY_BUDGET", "SUMMARY_BUDGET_MONTH", "PUBLICK_SUMMARY_ALLOWANCE_SHARE", "PUBLICK_SUMMARY_BACKLOG_SHARE",
-             "PUBLICK_SUMMARY_ALLOWANCE", "PUBLICK_SUMMARY_BACKLOG_ALLOWANCE"):
+             "PUBLICK_SUMMARY_ALLOWANCE", "PUBLICK_SUMMARY_BACKLOG_ALLOWANCE",
+             # Nor a network's table of the hosts' holds (pipeline/http.py SHARED_HOLDS_ENV).
+             "DAILY_TABLE"):
     os.environ.pop(_key, None)
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
