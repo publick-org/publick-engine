@@ -501,9 +501,9 @@ def test_a_batch_asks_only_for_a_changed_summarys_new_entries_and_keeps_the_rest
     assert translate.shown(tmp_path, "es", sha, english_of(tmp_path, sha), "agenda")["review"] == "ok"
 
 
-def saving_in_the_store(monkeypatch, push=None):
+def saving_in_the_store(monkeypatch, push=None, files=None):
     """A town kept in the town data store alone, whose job names the run holding its lock: each save of a file alone
-    is recorded, with whether the batch's file was there when it was."""
+    is recorded, with whether the batch's file was there when it was, and in files (a list), the file as saved."""
     from pipeline import town_data
     monkeypatch.setenv(summarize.TOWN_DATA_RUN_ENV, "job-1")
     monkeypatch.setattr(town_data, "mode", lambda config, env=None: "store")
@@ -512,8 +512,11 @@ def saving_in_the_store(monkeypatch, push=None):
     pushes = []
 
     def pushed(store, data_dir, writer, run, at=None, only=None, mid_run=False):
+        path = data_dir / summarize.BATCH_FILE
         pushes.append({"store": store, "writer": writer, "run": run, "only": only, "mid_run": mid_run,
-                       "there": (data_dir / summarize.BATCH_FILE).exists()})
+                       "there": path.exists()})
+        if files is not None:
+            files.append(json.loads(path.read_text()) if path.exists() else None)
         if push:
             push()
     monkeypatch.setattr(town_data, "push", pushed)
@@ -555,3 +558,101 @@ def test_a_batch_file_is_saved_at_once_only_for_a_town_kept_in_the_store_whose_j
     first(with_minutes(tmp_path / "b"), FakeAnthropic(), tmp_path / "b")
     assert pushes == []
 
+
+
+def kept_in_the_store(config):
+    return {**config, "town_data": {"mode": "store"}}
+
+
+def sent_after_spending(config, client, tmp_path):
+    """A run that collects an earlier run's batch, paying for it, then sends its own: what it had spent before its
+    batch isn't 0. Each estimate is twice what a request is paid, so the first batch is of five documents."""
+    assert first(config, client, tmp_path, allowance=REQUEST * 5.5)["queued"] == 5
+    result = first(config, client, tmp_path, allowance=REQUEST * 10)
+    assert result["collected"] == 5 and result["queued"] == 7
+    return round(5 * REQUEST / 2, 6)
+
+
+def test_a_town_kept_in_the_store_keeps_what_the_run_had_spent_in_its_batch_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
+    config = kept_in_the_store(with_minutes(tmp_path))
+    before = sent_after_spending(config, FakeAnthropic(), tmp_path)
+    pending = json.loads((tmp_path / summarize.BATCH_FILE).read_text())
+    assert pending["id"] == "batch-2" and pending["spent_before"] == before and pending["backlog_before"] == 0.0
+    # The same as the machine that sent it keeps.
+    kept = json.loads((tmp_path / "costs" / summarize.BATCH_SPENT).read_text())
+    assert kept == {"id": "batch-2", "spent_before": before, "backlog_before": 0.0}
+
+
+def test_a_collect_on_another_machine_counts_what_the_run_had_spent_before_its_batch(tmp_path, monkeypatch):
+    """A town kept in the town data store alone: its collect is another job, whose folder is pulled from the store,
+    with nothing of data/costs/ (never uploaded). It goes on from what the run had spent before its batch."""
+    import shutil
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
+    config = kept_in_the_store(with_minutes(tmp_path))
+    client = FakeAnthropic()
+    before = sent_after_spending(config, client, tmp_path)
+    shutil.rmtree(tmp_path / "costs")
+    result = collect(config, client, tmp_path, allowance=REQUEST * 10)
+    assert result["collected"] == 7
+    assert result["estimated_cost"] == round(before + 7 * REQUEST / 2, 2)
+
+
+def test_a_collect_the_next_day_doesnt_count_what_an_earlier_days_run_had_spent(tmp_path, monkeypatch):
+    """A batch a job left uncollected, collected by a later day's collect: that run's allowance is its own."""
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
+    config = kept_in_the_store(with_minutes(tmp_path))
+    client = FakeAnthropic()
+    sent_after_spending(config, client, tmp_path)
+    pending = json.loads((tmp_path / summarize.BATCH_FILE).read_text())
+    assert pending["spent_before"] > 0
+    elsewhere = tmp_path / "elsewhere"
+    assert summarize.batch_spent(elsewhere, pending, SENT + summarize.BATCH_RUN) == (pending["spent_before"], 0.0)
+    assert summarize.batch_spent(elsewhere, pending, SENT + summarize.BATCH_RUN + timedelta(minutes=1)) == (0.0, 0.0)
+    result = collect(config, client, tmp_path, clock=at(24 * 60), allowance=REQUEST * 10)
+    assert result["collected"] == 7 and result["estimated_cost"] == round(7 * REQUEST / 2, 2)
+
+
+def test_a_batch_file_keeping_what_was_spent_is_saved_without_it_once_the_town_is_in_git(tmp_path, monkeypatch):
+    """A town moved out of the town data store with a batch waiting: its file may be committed, so what the run had
+    spent goes out of it, to data/costs/, and the same job's collect still counts it."""
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
+    config = kept_in_the_store(with_minutes(tmp_path))
+    client = FakeAnthropic(batch_polls=2)
+    before = sent_after_spending(config, client, tmp_path)
+    (tmp_path / "costs" / summarize.BATCH_SPENT).unlink()
+    config = {**config, "town_data": {"mode": "both"}}
+    assert collect(config, client, tmp_path, ready_only=True)["stopped"] == "the batch isn't done yet"
+    pending = json.loads((tmp_path / summarize.BATCH_FILE).read_text())
+    assert pending["id"] == "batch-2" and "spent_before" not in pending and "backlog_before" not in pending
+    assert pending["documents"] and pending["sent_at"]
+    kept = json.loads((tmp_path / "costs" / summarize.BATCH_SPENT).read_text())
+    assert kept == {"id": "batch-2", "spent_before": before, "backlog_before": 0.0}
+    result = collect(config, client, tmp_path, allowance=REQUEST * 10)
+    assert result["collected"] == 7 and result["estimated_cost"] == round(before + 7 * REQUEST / 2, 2)
+
+
+def test_a_town_in_git_keeps_what_the_run_had_spent_out_of_its_batch_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
+    for mode in (None, "git", "both"):
+        data_dir = tmp_path / str(mode)
+        config = with_minutes(data_dir)
+        if mode:
+            config = {**config, "town_data": {"mode": mode}}
+        before = sent_after_spending(config, FakeAnthropic(), data_dir)
+        pending = json.loads((data_dir / summarize.BATCH_FILE).read_text())
+        assert "spent_before" not in pending and "backlog_before" not in pending
+        # Its collect, in the same job, has it from data/costs/.
+        assert summarize.batch_spent(data_dir, pending, SENT) == (before, 0.0)
+
+
+def test_a_batch_file_saved_in_the_store_at_once_keeps_what_the_run_had_spent(tmp_path, monkeypatch):
+    """A job stopped after its batch's file was saved alone leaves the batch to the town's next run, on another
+    machine: the file it saved already says what the run had spent."""
+    monkeypatch.setattr(summarize, "estimated_cost", lambda kind, pages, settings, content=None: REQUEST * 2)
+    files = []
+    pushes = saving_in_the_store(monkeypatch, files=files)
+    config = kept_in_the_store(with_minutes(tmp_path))
+    before = sent_after_spending(config, FakeAnthropic(), tmp_path)
+    assert [p["there"] for p in pushes] == [True, True]
+    assert files[-1]["id"] == "batch-2" and files[-1]["spent_before"] == before and files[-1]["backlog_before"] == 0.0

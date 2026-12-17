@@ -40,9 +40,11 @@ between its towns, the job collects each batch already ended
 (PUBLICK_SUMMARY_COLLECT=ready, from run --collect --ready), so a town's summaries
 don't wait for the job's last town. One
 not done by then is cancelled, and what it didn't finish is sent one at a time,
-as without a batch, from the same run's budget: it never costs more than
-sending them one at a time, and comes at most about BATCH_WAIT later. A batch a
-job didn't collect (it was stopped) is collected by the town's next run. So
+as without a batch, from the same run's budget (what that run had spent before
+the batch is kept for its collect, in the batch's file itself for a town kept
+in the town data store alone, whose collect may be another job: batch_spent()):
+it never costs more than sending them one at a time, and comes at most about
+BATCH_WAIT later. A batch a job didn't collect (it was stopped) is collected by the town's next run. So
 that run has it, a town kept in the town data store alone saves the batch's
 file there as soon as the batch is sent, when its job names the run holding the
 town's lock (TOWN_DATA_RUN, save_batch_file()), and the cost log gets a line
@@ -1792,15 +1794,34 @@ def load_batch(data_dir: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-# What the run that sent the batch had spent before it, for the run that collects it (the same job): in
-# data/costs/, out of git, since the batch's file is committed.
+# What the run that sent the batch had spent before it, for the run that collects it: in data/costs/, out of git, for
+# a town whose batch file is committed; for a town kept in the town data store alone, whose collect may be another job
+# on another machine, in the batch's file too (spent_in_batch_file()).
 BATCH_SPENT = "batch-spent.json"
+# How long after its batch was sent a collect counts what the run that sent it had spent before it, when the batch's
+# file keeps that: longer than a job and the collects that follow it take, shorter than the day between a town's
+# daily runs, so a batch an earlier day's run left is paid from the collecting run's own allowance.
+BATCH_RUN = timedelta(hours=12)
 
 
-def batch_spent(data_dir: Path, pending: dict) -> tuple[float, float]:
-    """What the run that sent this batch had spent, and spent on older documents, before it: 0 if that
-    isn't known here (a batch from an earlier job). A batch file from before kept them itself."""
+def spent_in_batch_file(config: dict) -> bool:
+    """Whether the batch's file keeps what the run had spent before it: only for a town kept in the town data store
+    alone ([town_data] mode = "store"), whose files git never has: the store's private bucket alone keeps them
+    (pipeline/town_data.py). Read from its config whatever the environment, so a run without the store's settings
+    writes the same file. Any other town's file is committed to git, and its batch is collected by the job that sent
+    it, on the same machine."""
+    return (config.get("town_data") or {}).get("mode") == "store"
+
+
+def batch_spent(data_dir: Path, pending: dict, now: datetime) -> tuple[float, float]:
+    """What the run that sent this batch had spent, and spent on older documents, before it, for its collect at now:
+    from the batch's file when it keeps them (a town kept in the town data store alone), if the batch was sent within
+    BATCH_RUN; else from BATCH_SPENT if the same machine sent it; 0 if neither knows it (a batch an earlier day's run
+    left, or one from an earlier job with its file in git)."""
     if "spent_before" in pending:
+        sent = pending.get("sent_at")
+        if not sent or now - datetime.fromisoformat(sent) > BATCH_RUN:
+            return 0.0, 0.0
         return pending["spent_before"], pending.get("backlog_before", 0.0)
     spent = cost_log.read_json(data_dir / cost_log.FOLDER / BATCH_SPENT) or {}
     if spent.get("id") != pending["id"]:
@@ -1808,14 +1829,27 @@ def batch_spent(data_dir: Path, pending: dict) -> tuple[float, float]:
     return spent.get("spent_before", 0.0), spent.get("backlog_before", 0.0)
 
 
+def spent_out_of_git(config: dict, data_dir: Path, pending: dict) -> dict:
+    """The batch's file without what its run had spent before it, for a town whose file git may commit (no longer kept
+    in the town data store alone, spent_in_batch_file()), saved so: those move to BATCH_SPENT, out of git."""
+    spent = {k: pending[k] for k in ("spent_before", "backlog_before") if k in pending}
+    if not spent or spent_in_batch_file(config):
+        return pending
+    write_atomic(cost_log.ignored(data_dir) / BATCH_SPENT, json.dumps({"id": pending["id"], **spent}) + "\n")
+    pending = {k: v for k, v in pending.items() if k not in spent}
+    write_atomic(data_dir / BATCH_FILE, json.dumps(pending, indent=2) + "\n")
+    return pending
+
+
 def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, dict, dict, bytes]], older: set[str],
                sent_at: datetime, spent_before: float, backlog_before: float,
-               translations: list[tuple[str, dict, dict, dict, str, dict]] = ()) -> dict:
+               translations: list[tuple[str, dict, dict, dict, str, dict]] = (), keep_spent: bool = False) -> dict:
     """Send the documents' summaries, and the translations' requests (kind, meeting, document, English
     record, language, and translate.batch_request()), as one batch and keep what it needs to be collected
     in data/: each document's meeting and file, and each translation's language, what it is (a translation
     or its review), the English it's of, and its model's prices; and, out of git (BATCH_SPENT), what the
-    run had spent before it, so the run that collects it goes on from there."""
+    run had spent before it, so the run that collects it goes on from there. With keep_spent
+    (spent_in_batch_file()), that is in the batch's file as well, so a collect on another machine has it."""
     created = client.messages.batches.create(requests=[
         {"custom_id": f"doc-{i}", "params": summary_request(settings["model"], kind, pdf, meeting["title"], meeting["date"],
                                                             settings.get("effort"), meeting.get("members"))}
@@ -1847,8 +1881,10 @@ def send_batch(client, data_dir: Path, settings: dict, queued: list[tuple[str, d
              "doc": {k: doc[k] for k in ("id", "sha256") if k in doc}}
             for i, (kind, meeting, doc, record, lang, request) in enumerate(translations)],
     }
-    write_atomic(cost_log.ignored(data_dir) / BATCH_SPENT, json.dumps(
-        {"id": created.id, "spent_before": round(spent_before, 6), "backlog_before": round(backlog_before, 6)}) + "\n")
+    spent = {"spent_before": round(spent_before, 6), "backlog_before": round(backlog_before, 6)}
+    if keep_spent:
+        pending.update(spent)
+    write_atomic(cost_log.ignored(data_dir) / BATCH_SPENT, json.dumps({"id": created.id, **spent}) + "\n")
     write_atomic(data_dir / BATCH_FILE, json.dumps(pending, indent=2) + "\n")
     return pending
 
@@ -2149,6 +2185,11 @@ class SummaryRun:
 
     def collect(self, collecting: bool, wait: bool) -> bool:
         """Collect the batch of summaries the town has waiting, if any; False when it's still running."""
+        if self.pending:
+            try:
+                self.pending = spent_out_of_git(self.config, self.data_dir, self.pending)
+            except OSError as e:
+                self.errors.append(f"the batch's file couldn't be saved without what its run had spent ({e})")
         if not self.pending or self.unpriced:
             return True
         got = collect_batch(self.config, self.client, self.data_dir, self.storage, self.settings, self.now,
@@ -2164,7 +2205,7 @@ class SummaryRun:
             self.tokens[k] += got["tokens"][k]
         if collecting:
             # The same run's budget, as its first part left it.
-            before, backlog_before = batch_spent(self.data_dir, self.pending)
+            before, backlog_before = batch_spent(self.data_dir, self.pending, self.clock())
             self.spent, self.spent_backlog = before + got["paid"], backlog_before + got["paid_backlog"]
         else:
             # An earlier run's batch, paid for now.
@@ -2616,7 +2657,7 @@ class SummaryRun:
             pending = send_batch(self.client, self.data_dir, self.settings, self.queued, self.older, self.clock(),
                                  self.spent - estimate,
                                  self.spent_backlog - self.queued_backlog - self.queued_translation_backlog,
-                                 self.queued_translations)
+                                 self.queued_translations, keep_spent=spent_in_batch_file(self.config))
         except Exception as e:
             self.errors.append(f"the batch of {len(self.queued)} summaries and {len(self.queued_translations)} "
                                f"translations couldn't be sent ({e}); the summaries sent one at a time")
