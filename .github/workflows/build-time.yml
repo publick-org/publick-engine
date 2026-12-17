@@ -3,14 +3,18 @@
 # this one job, so the runner's speed is the same for both (.github/scripts/build_time.py). Where the base's engine
 # can't build the fixture (a change to the config or data it reads, or to build()'s arguments), nothing can be
 # measured and the check fails too, unless the pull request is labeled `build-time-ok` by whoever reviews it.
+# A label added or taken off doesn't start the build again: the job reads the pull request's labels when it runs, so
+# after labeling, re-run the failed job.
 name: Build time
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+    types: [opened, reopened, synchronize]
 
 permissions:
   contents: read
+  # The pull request's labels, read when the job runs rather than from the event, so a re-run sees a label added since.
+  pull-requests: read
 
 jobs:
   build-time:
@@ -28,9 +32,20 @@ jobs:
 
       - uses: ./.github/actions/setup
 
+      # In a step of its own, so the token isn't in the environment of the pull request's code below.
+      - name: Read the labels
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '[.labels[].name] | join(",")')
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
+
       - name: Build time
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          LABELS: ${{ steps.labels.outputs.labels }}
         run: |
           if [[ ",$LABELS," == *",build-time-ok,"* ]]; then
             python .github/scripts/build_time.py compare --unmeasured-ok .base .

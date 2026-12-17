@@ -2,15 +2,21 @@
 # (the files the Evaluate workflow runs for) says whether its change was run
 # against the model: this check fails until it carries one of two labels.
 #
-#   evaluate      the Evaluate workflow runs the sets against the model, now
-#                 and on each push after; its own check shows how they went.
+#   evaluate      the Evaluate workflow runs the sets against the model when
+#                 the label is added, and this check waits for that run and
+#                 passes only if the sets passed on the pull request's head
+#                 commit. After a push the sets haven't run on the new head,
+#                 so it fails until they do: take the label off and add it
+#                 again, or run the Evaluate workflow on the branch by hand
+#                 and then re-run this check.
 #                 Not on a pull request from a fork, where it can't run
 #   no evaluate   the change can't alter what the model is asked or how its
 #                 answers are checked (a comment, a rename, a log line)
 #
 # A pull request that changes none of those files passes without a label. The
 # check reads the pull request's labels, file names and requirements.txt's
-# diff, runs nothing against the model, and has no secrets. EVALUATED below
+# diff, and the Evaluate workflow's runs on its head commit; it runs nothing
+# against the model, and has no secrets. EVALUATED below
 # names the same files as evaluate.yml's paths but requirements.txt
 # (tests/test_workflows.py holds the two together), the Evaluate workflow
 # itself among them, since it names the models the sets run with: of the pinned
@@ -25,10 +31,19 @@ on:
 
 permissions:
   contents: read
+  # The Evaluate workflow's runs, read to see whether the sets passed on the head.
+  actions: read
+
+# The newest event's check replaces one still waiting for the sets.
+concurrency:
+  group: evaluate-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   label:
     runs-on: ubuntu-latest
+    # Longer than the Evaluate job's own timeout, since this one waits for it.
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +56,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          # The label this event added, if any. Labels added together each start this check, and only the newest
+          # goes on: the Evaluate run that adding 'evaluate' started may not be listed yet when it looks.
+          ADDED: ${{ github.event.action == 'labeled' && github.event.label.name || '' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # Seconds between looks at the Evaluate workflow's runs.
+          POLL: "60"
           EVALUATED: >-
             ^(pipeline/(summarize|factcheck|translate|glossary|evaluate|evaluate_translations|evaluate_agendas|evaluate_recordings|transcribe|moments|digest_subject|evaluate_digest)\.py|evals/(minutes|translations|agendas|recordings|digest_subjects)\.json|evals/planted/.+|\.github/workflows/evaluate\.yml)$
           # A line of requirements.txt's diff that adds or removes the SDK's pin.
@@ -67,7 +89,30 @@ jobs:
                 echo "::error::Labeled 'evaluate', but the sets can't run on a pull request from a fork: push its branch to this repository and open the pull request from there."
                 exit 1
               fi
-              echo "Labeled 'evaluate': the Evaluate workflow runs the sets, and its own check shows how they went." ;;
+              # The newest run of the Evaluate workflow on the head commit, by label or by hand, that didn't skip its
+              # job (another label's event starts the workflow too, with nothing run): "status conclusion url".
+              query='[.workflow_runs[] | select(.conclusion != "skipped")] | max_by(.created_at) // empty
+                     | "\(.status) \(.conclusion) \(.html_url)"'
+              missing=0
+              while :; do
+                run=$(gh api "repos/$REPO/actions/workflows/evaluate.yml/runs?head_sha=$HEAD_SHA&per_page=100" --jq "$query")
+                read -r status conclusion url <<< "$run"
+                if [ -z "$run" ]; then
+                  # After a label is added, the run it started may not be listed yet.
+                  missing=$((missing + 1))
+                  if [ -n "$ADDED" ] && [ "$missing" -lt 5 ]; then sleep "$POLL"; continue; fi
+                  echo "::error::Labeled 'evaluate', but the sets haven't run on this commit ($HEAD_SHA), as after a push. Take the 'evaluate' label off and add it again to run them on it, or run the Evaluate workflow on the branch and then re-run this check."
+                  exit 1
+                fi
+                if [ "$status" = completed ]; then break; fi
+                echo "The sets are running on this commit: $url"
+                sleep "$POLL"
+              done
+              if [ "$conclusion" != success ]; then
+                echo "::error::The sets didn't pass on this commit ($conclusion): $url"
+                exit 1
+              fi
+              echo "Labeled 'evaluate': the sets passed on this commit: $url" ;;
             *",no evaluate,"*) echo "Labeled 'no evaluate': not run against the model." ;;
             *)
               echo "::error::This pull request changes how summaries are made, checked, or translated. Label it 'evaluate' to run the sets against the model, or 'no evaluate' if the change can't alter their results."
