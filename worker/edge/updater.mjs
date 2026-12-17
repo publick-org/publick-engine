@@ -7,10 +7,14 @@
 //
 // Several batches may run at once. Each write names the store's ETag (its version) as it was before the sites
 // were read, and succeeds only if no other write came since: so what it writes was read after every write
-// before it, and a batch that read a site before a publish can't write over one that read it after. On a
-// conflict, the ETag is read again, then the sites still to write, then they're written. A site whose
-// current.json is gone (removed from the bucket) is deleted from the store. The store is written in as few
-// requests as can hold the batch (MAX_KEYS a request), since each costs.
+// before it, and a batch that read a site before a publish can't write over one that read it after. The ETag
+// a write returns is kept for the instance's next batch, whose sites are read after it, so a batch reads the
+// ETag (DescribeKeyValueStore, a request of its own) only when it has none: the instance's first batch, or
+// after a write that failed. If another writer came in between, the kept ETag is out of date and the first write
+// meets a conflict: the ETag and the sites are read again at once, with no wait and none of its tries used. On
+// any other conflict, the same after a wait. A site whose current.json is gone (removed from the bucket) is deleted
+// from the store. The store is written in as few requests as can hold the batch (MAX_KEYS a request), since
+// each costs.
 //
 // makeUpdater({ getObject, store, sleep }) takes the bucket's reader, getObject(key): the body as a string, or
 // null; the store's writer: store.etag() its ETag now, store.update({ ifMatch, puts, deletes }) the new ETag,
@@ -99,8 +103,9 @@ export function makeUpdater({ getObject, store, log = console.error, sleep = pau
     return true;
   }
 
-  // Write the changes in requests of MAX_KEYS, each on the ETag the store had before they were read.
-  async function writeAll(changes, failed) {
+  // Write the changes in requests of MAX_KEYS, each on the ETag the store had before they were read. kept: the
+  // first is on an ETag kept from an earlier batch, whose conflict is only that it's out of date.
+  async function writeAll(changes, failed, kept) {
     let attempt = 1;
     for (let i = 0; i < changes.length;) {
       const batch = changes.slice(i, i + MAX_KEYS);
@@ -115,15 +120,21 @@ export function makeUpdater({ getObject, store, log = console.error, sleep = pau
         }
         i += MAX_KEYS;
         attempt = 1;
+        kept = false;
         continue;
       } catch (error) {
-        if (error.conflict && attempt < TRIES) {
+        if (error.conflict && kept) {
+          // A write by another instance since this one's last: read again at once, and no try used.
+          kept = false;
+        } else if (error.conflict && attempt < TRIES) {
           // Another write since these were read: they're read again after its ETag.
           await sleep(Math.random() * BACKOFF_MS * attempt);
           attempt++;
         } else {
           log(`writing ${batch.length} sites to the store: ${error.message}`);
           for (const change of batch) for (const id of change.messages) failed.add(id);
+          // The write may have been made all the same: the next is on the ETag read again.
+          etag = null;
           i += MAX_KEYS;
           attempt = 1;
         }
@@ -142,13 +153,15 @@ export function makeUpdater({ getObject, store, log = console.error, sleep = pau
     const sites = changedSites(event.Records || []);
     const failed = new Set();
     if (!sites.size) return { batchItemFailures: [] };
-    // The ETag first, read now (one kept from this instance's last batch is likely out of date): the sites are
-    // read after it.
-    try {
-      etag = await store.etag();
-    } catch (error) {
-      log(`reading the store: ${error.message}`);
-      return { batchItemFailures: [...sites.values()].flatMap((ids) => [...ids]).map((itemIdentifier) => ({ itemIdentifier })) };
+    // The ETag first, the one this instance's last write returned or else read now: the sites are read after it.
+    const kept = etag !== null;
+    if (!kept) {
+      try {
+        etag = await store.etag();
+      } catch (error) {
+        log(`reading the store: ${error.message}`);
+        return { batchItemFailures: [...sites.values()].flatMap((ids) => [...ids]).map((itemIdentifier) => ({ itemIdentifier })) };
+      }
     }
     const changes = [];
     await Promise.all([...sites].map(async ([host, messages]) => {
@@ -160,7 +173,7 @@ export function makeUpdater({ getObject, store, log = console.error, sleep = pau
       }
     }));
     changes.sort((a, b) => a.host.localeCompare(b.host));
-    await writeAll(changes, failed);
+    await writeAll(changes, failed, kept);
     return { batchItemFailures: [...failed].map((itemIdentifier) => ({ itemIdentifier })) };
   };
 }

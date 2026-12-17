@@ -452,6 +452,57 @@ test("the updater tries again after another write, and reports what it couldn't 
   assert.deepEqual(refused, { batchItemFailures: [{ itemIdentifier: "c" }] });
 });
 
+test("the updater keeps the ETag its write returned, and reads the store's only when it has none", async () => {
+  const kvs = fakeStore();
+  let described = 0;
+  const counted = { etag: async () => { described++; return kvs.etag(); }, update: (change) => kvs.update(change) };
+  const waits = [];
+  const update = makeUpdater({ getObject: async () => JSON.stringify(MANIFEST), store: counted, log: () => {},
+                               sleep: async (ms) => { waits.push(ms); } });
+  for (const id of ["1", "2", "3"]) {
+    assert.deepEqual(await update({ Records: [notice("sites/a.publick.org/current.json", id)] }), { batchItemFailures: [] });
+  }
+  assert.equal(described, 1);
+  assert.equal(kvs.store.writes.length, 3);
+  // Another writer since: the kept ETag meets a conflict, and the ETag and the site are read again.
+  const later = { ...MANIFEST, build: "20261003T110000Z-new" };
+  kvs.store.etag = "theirs";
+  const again = makeUpdater({ getObject: async () => JSON.stringify(later), store: counted, log: () => {} });
+  await again({ Records: [notice("sites/a.publick.org/current.json", "x")] }); // its first batch: reads the ETag
+  assert.equal(described, 2);
+  kvs.store.etag = "theirs again";
+  assert.deepEqual(await update({ Records: [notice("sites/a.publick.org/current.json", "4")] }), { batchItemFailures: [] });
+  assert.equal(described, 3);
+  assert.equal(kvs.store.values.get("a.publick.org"), siteValue(MANIFEST));
+  assert.deepEqual(waits, []); // read again at once: only out of date, no one to wait for
+  // A write that failed for another reason: the next batch reads the ETag first.
+  const failing = { ...counted, update: async () => { throw new Error("throttled"); } };
+  const flaky = makeUpdater({ getObject: async () => JSON.stringify(MANIFEST), store: failing, log: () => {} });
+  assert.deepEqual(await flaky({ Records: [notice("sites/a.publick.org/current.json", "y")] }),
+                   { batchItemFailures: [{ itemIdentifier: "y" }] });
+  await flaky({ Records: [notice("sites/a.publick.org/current.json", "z")] });
+  assert.equal(described, 5);
+});
+
+test("a kept ETag out of date is read again at once, and uses none of a write's tries", async () => {
+  const kvs = fakeStore();
+  let described = 0;
+  const waits = [];
+  const store = { etag: async () => { described++; return kvs.etag(); }, update: (change) => kvs.update(change) };
+  const update = makeUpdater({ getObject: async () => JSON.stringify(MANIFEST), store, log: () => {},
+                               sleep: async (ms) => { waits.push(ms); } });
+  await update({ Records: [notice("sites/a.publick.org/current.json", "1")] });
+  // Another writer since, and a store that then refuses every write: the first conflict, on the kept ETag, is
+  // read again at once, and the write still gets all its tries, each after a wait.
+  kvs.store.etag = "moved on";
+  store.update = async () => { throw Object.assign(new Error("conflict"), { conflict: true }); };
+  described = 0;
+  assert.deepEqual(await update({ Records: [notice("sites/a.publick.org/current.json", "2")] }),
+                   { batchItemFailures: [{ itemIdentifier: "2" }] });
+  assert.equal(described, 8);
+  assert.equal(waits.length, 7);
+});
+
 test("a manifest in a format the edge can't read leaves the site as it was", async () => {
   const kvs = fakeStore();
   kvs.store.values.set("a.publick.org", "old");
