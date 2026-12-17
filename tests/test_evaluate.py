@@ -150,16 +150,34 @@ def test_a_summary_cut_off_is_reported_and_the_set_goes_on():
 
 def test_a_model_with_list_prices_needs_none_and_another_needs_them():
     import pytest
-    assert evaluate.prices_for("claude-sonnet-5") == evaluate.DEFAULT_PRICES
+    assert evaluate.prices_for("claude-sonnet-5") == {**evaluate.PRICES["claude-sonnet-5"], "model": "claude-sonnet-5"}
     haiku = evaluate.prices_for("claude-haiku-5-5")
     assert haiku["input_price"] == 0.1 and haiku["long_prompt_tokens"] == 100_000 and haiku["long_input_price"] == 0.5
     # Prices given win, and the long-prompt prices stay.
     assert evaluate.prices_for("claude-haiku-5-5", 0.2)["input_price"] == 0.2
     assert evaluate.prices_for("claude-haiku-5-5", 0.2)["long_output_price"] == 2.5
-    assert evaluate.prices_for("claude-test", 1.0, 5.0) == {"input_price": 1.0, "output_price": 5.0}
+    assert evaluate.prices_for("claude-test", 1.0, 5.0) == {"input_price": 1.0, "output_price": 5.0, "model": "claude-test"}
     with pytest.raises(SystemExit, match="give --input-price"):
         evaluate.prices_for("claude-test")
 
+
+def test_without_a_model_the_run_takes_the_networks(tmp_path, monkeypatch):
+    """The model, effort and prices of a run given none: the network's [summaries] when PUBLICK_NETWORK_DEFAULTS
+    names its file, else DEFAULT_MODEL at its list prices with no effort sent."""
+    import pytest
+    monkeypatch.delenv(evaluate.NETWORK_DEFAULTS_ENV, raising=False)
+    assert evaluate.default_model() == evaluate.DEFAULT_MODEL in evaluate.PRICES and evaluate.default_effort() is None
+    network = tmp_path / "network.toml"
+    network.write_text('[summaries]\nmodel = "claude-opus-5-5"\neffort = "xhigh"\ninput_price = 3.0\n'
+                       'output_price = 15.0\n')
+    monkeypatch.setenv(evaluate.NETWORK_DEFAULTS_ENV, str(network))
+    assert (evaluate.default_model(), evaluate.default_effort()) == ("claude-opus-5-5", "xhigh")
+    # The network's prices for the model it runs; list prices for another.
+    assert evaluate.prices_for("claude-opus-5-5")["input_price"] == 3.0
+    assert evaluate.prices_for("claude-sonnet-5-5")["input_price"] == 2.0
+    monkeypatch.setenv(evaluate.NETWORK_DEFAULTS_ENV, str(tmp_path / "missing.toml"))
+    with pytest.raises(SystemExit, match="can't be read"):
+        evaluate.default_model()
 
 def test_a_long_prompt_is_priced_at_its_own_price_request_by_request():
     import pytest
@@ -174,11 +192,11 @@ def test_a_long_prompt_is_priced_at_its_own_price_request_by_request():
     cached = {"input_tokens": 1_000, "cache_read_input_tokens": 100_000, "output_tokens": 0}
     assert summarize.cost(cached, haiku) == pytest.approx((1_000 + 0.1 * 100_000) * 0.5 / 1e6)
     # Without long-prompt prices (a town's [summaries]), every request is priced the same.
-    assert summarize.cost(long, evaluate.DEFAULT_PRICES) == pytest.approx((100_001 * 2 + 10_000 * 10) / 1e6)
+    assert summarize.cost(long, evaluate.PRICES["claude-sonnet-5"]) == pytest.approx((100_001 * 2 + 10_000 * 10) / 1e6)
     # The batch price halves every price, not the length.
     batch = summarize.at_batch_price(haiku)
     assert batch["long_prompt_tokens"] == 100_000 and batch["long_input_price"] == 0.25 and batch["input_price"] == 0.05
-    assert summarize.at_batch_price(evaluate.DEFAULT_PRICES) == {"input_price": 1.0, "output_price": 5.0}
+    assert summarize.at_batch_price(evaluate.PRICES["claude-sonnet-5"]) == {"input_price": 1.0, "output_price": 5.0}
     # Requests priced one by one: a transcription's short requests stay at the short price.
     requests = [{"usage": long, "seconds": 30.0}, {"usage": short, "seconds": 3.0}]
     used = evaluate.spent(requests, haiku)
@@ -223,7 +241,7 @@ def test_the_set_runs_with_another_model_at_an_effort_and_says_what_it_used(tmp_
     assert result["pages"] == summarize.page_count(pdf)
     # Without an effort, none is sent: the model's default, as a run sends it.
     client = FakeAnthropic()
-    evaluate.evaluate(document, client, "claude-sonnet-5", evaluate.DEFAULT_PRICES, get=lambda url: pdf)
+    evaluate.evaluate(document, client, "claude-sonnet-5", evaluate.PRICES["claude-sonnet-5"], get=lambda url: pdf)
     assert all("effort" not in c["output_config"] for c in client.calls)
     run = {"set": "minutes", "model": "claude-haiku-5-5", "effort": "high", "prices": prices}
     text, _ = evaluate.report([result], run)

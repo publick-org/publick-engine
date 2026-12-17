@@ -134,6 +134,9 @@ MAX_TOKENS = 32000
 # streaming (it estimates an hour for 128,000 tokens, and refuses past ten minutes when no timeout is given);
 # a translation at MAX_TOKENS takes a few minutes.
 REQUEST_TIMEOUT = 600
+# A review's timeout, in seconds: its answer is at most review_params()' 4,000 tokens, a minute or two at most.
+# Given, so a review that hangs fails here rather than at the SDK's default of ten minutes.
+REVIEW_TIMEOUT = 300
 
 
 # The errors the API answers a request with that the SDK would send it again for, which aren't paid for: a request
@@ -155,6 +158,13 @@ def once(client):
     one translation. A client without with_options() (a stand-in, or one that records requests) is used as it is."""
     with_options = getattr(client, "with_options", None)
     return with_options(max_retries=0) if callable(with_options) else client
+
+
+def unanswered(e: Exception) -> bool:
+    """Whether a request's error says it was sent and may still be answered, and paid for, though no answer came
+    back: it timed out here (the SDK's APITimeoutError), or its connection was lost while it waited (an
+    APIConnectionError not of a connection never made: unpaid())."""
+    return (any(c.__name__ == "APIConnectionError" for c in type(e).__mro__) and not unpaid(e))
 
 
 def unpaid(e: Exception) -> bool:
@@ -1367,9 +1377,11 @@ def make(client, config: dict, data_dir: Path, lang: str, kind: str, meeting: di
         result, usage = translate(client, config, lang, kind, record, meeting, before if start["wrong"] else None,
                                   start["wrong"] or "", lambda response, usage: answered.append((response, usage)),
                                   town_names(config, data_dir, lang), start["keep"])
-    except Exception:
-        if answered:
-            # Paid for, though nothing is saved: counted against ATTEMPTS (tried_out()).
+    except Exception as e:
+        if answered or unanswered(e):
+            # Paid for, though nothing is saved: counted against ATTEMPTS (tried_out()). So is a request that timed
+            # out or lost its connection, which may have been answered and paid for: one that does so every run
+            # isn't sent again on every run.
             record_failed_try(data_dir, lang, doc["sha256"], tries_as(config, lang, record, kind))
         if answered and log:
             response, usage = answered[0]
@@ -1535,7 +1547,7 @@ def review_meaning(client, config: dict, lang: str, pairs: list[tuple[str, objec
     if not rows:
         return {}, 0.0
     try:
-        response = create(client, **review_params(config, lang, rows))
+        response = create(client, **review_params(config, lang, rows), timeout=REVIEW_TIMEOUT)
     except Exception as e:
         if out_of_credit(e):
             raise
@@ -1772,7 +1784,8 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
     drafts_to_remake()), check each, and save them in data/strings/<language>.json.
     Stops before a batch once allowance (dollars) is spent. Returns how many were drafted and what
     they cost. log: the month's cost log, which gets each request, a batch's drafts and their review,
-    as it's answered. errors: the run's, which get a batch whose drafts couldn't be used."""
+    as it's answered. errors: the run's, which get a batch whose drafts couldn't be used. A request that
+    fails is raised, with how many the batches before it drafted and what they cost (drafts_of())."""
     tsettings = settings(config)
     saved = saved_drafts(data_dir, lang)
     done, spent = 0, 0.0
@@ -1825,6 +1838,10 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
                     checked = f"review: {problems.get(str(i)) or problems[UNREVIEWED]}"
                 save_draft(saved, en, tr, checked, tsettings["model"], at)
                 done += 1
+    except Exception as e:
+        # What the batches answered before it drafted and cost, for the run to count (drafts_of()).
+        e.drafted, e.paid = done, spent
+        raise
     finally:
         # Written even when a later batch's request fails: the batches answered before it were paid for.
         if done or saved["batches"]:
@@ -1834,6 +1851,11 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
             saved["batches"] = [cost_log.without_costs(b) for b in saved["batches"]]
             write_atomic(file, json.dumps(saved, indent=1, ensure_ascii=False) + "\n")
     return done, spent
+
+
+def drafts_of(error: Exception) -> tuple[int, float]:
+    """How many texts draft_texts() drafted, and what they cost, before the request that raised error."""
+    return getattr(error, "drafted", 0), getattr(error, "paid", 0.0)
 
 
 def toml_string(text: str) -> str:

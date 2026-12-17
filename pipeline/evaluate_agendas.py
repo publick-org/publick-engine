@@ -312,9 +312,11 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", help="the one agenda of the set to run (its name)")
-    parser.add_argument("--model", default=minutes_set.DEFAULT_MODEL)
-    parser.add_argument("--effort", choices=minutes_set.EFFORTS, help="for the summaries and the scan's transcription "
-                        "(default: none sent, the model's own, as a town's run sends them)")
+    parser.add_argument("--model", default=minutes_set.default_model(), help="default: the network's, else "
+                        + minutes_set.DEFAULT_MODEL)
+    parser.add_argument("--effort", choices=minutes_set.EFFORTS, default=minutes_set.default_effort(),
+                        help="for the summaries and the scan's transcription (default: the network's, else none "
+                        "sent, the model's own)")
     parser.add_argument("--input-price", type=float, help="dollars per million tokens (default: the model's in PRICES)")
     parser.add_argument("--output-price", type=float)
     parser.add_argument("--json", type=Path, help="also save every result here")

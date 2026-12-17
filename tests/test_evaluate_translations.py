@@ -1,7 +1,7 @@
 """The translation prompt's evaluation (pipeline/evaluate_translations.py), against the fake model."""
 
 from fakes import FakeAnthropic
-from pipeline import evaluate_translations, translate
+from pipeline import evaluate as minutes_set, evaluate_translations, translate
 
 SET = {
     "town": "t-ma",
@@ -60,14 +60,24 @@ def is_review(call):
 
 def test_by_default_the_models_are_the_towns():
     run = evaluate_translations.runs_with(SET, options())
-    assert run["translation"] == {"model": "claude-sonnet-5-5", "effort": "low",
-                                  "prices": {"input_price": 2.0, "output_price": 10.0}}
-    assert run["review"] == {"model": "claude-sonnet-5-5", "effort": "low",
-                             "prices": {"input_price": 2.0, "output_price": 10.0}}
+    sonnet = {"input_price": 2.0, "output_price": 10.0, "model": "claude-sonnet-5-5"}
+    assert run["translation"] == {"model": "claude-sonnet-5-5", "effort": "low", "prices": sonnet}
+    assert run["review"] == {"model": "claude-sonnet-5-5", "effort": "low", "prices": sonnet}
     client = FakeAnthropic()
     evaluate_translations.evaluate(SET, client, None, run["summaries"], run["translation"]["prices"], run["review"]["prices"])
     assert {(c["model"], c["output_config"]["effort"]) for c in client.calls} == {("claude-sonnet-5-5", "low")}
 
+
+def test_the_networks_settings_name_the_models(tmp_path, monkeypatch):
+    """With the network's defaults file (PUBLICK_NETWORK_DEFAULTS), its [summaries] translator and reviewer, each
+    with its effort, are the run's."""
+    network = tmp_path / "network.toml"
+    network.write_text('[summaries]\ntranslation_model = "claude-haiku-5-5"\ntranslation_effort = "high"\n'
+                       'translation_review_model = "claude-opus-5-5"\ntranslation_review_effort = "medium"\n')
+    monkeypatch.setenv(minutes_set.NETWORK_DEFAULTS_ENV, str(network))
+    run = evaluate_translations.runs_with(SET, options())
+    assert (run["translation"]["model"], run["translation"]["effort"]) == ("claude-haiku-5-5", "high")
+    assert (run["review"]["model"], run["review"]["effort"]) == ("claude-opus-5-5", "medium")
 
 def test_another_translator_and_reviewer_each_with_its_effort():
     run = evaluate_translations.runs_with(SET, options(model="claude-haiku-5-5", review_effort="medium"))

@@ -283,6 +283,21 @@ def test_a_request_refused_before_the_model_begins_is_sent_again_after_a_wait(st
     assert len(sent) == len(translate.UNPAID_WAITS) + 1 and waits == list(translate.UNPAID_WAITS)
 
 
+def test_a_review_is_sent_with_its_own_timeout():
+    from types import SimpleNamespace
+    seen = []
+
+    def create(**params):
+        seen.append(params.get("timeout"))
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text='{"problems": []}')],
+                               usage=SimpleNamespace(input_tokens=600, output_tokens=300))
+
+    stand_in = SimpleNamespace(messages=SimpleNamespace(create=create))
+    problems, _ = translate.review_meaning(stand_in, spanish_gloucester(), "es", [("0", "Approved 5-0.", "Aprobado 5-0.")],
+                                           summarize.cost)
+    assert problems == {} and seen == [translate.REVIEW_TIMEOUT]
+
+
 def test_a_translation_answered_is_paid_for_once():
     sent = []
 
@@ -336,8 +351,11 @@ def test_drafts_answered_before_a_batch_that_fails_are_kept(tmp_path):
         return httpx2.Response(200, json=message(json.dumps({"translations": [f"Junta {n}" for n in
                                                                               range(translate.NAMES_BATCH)]})))
 
-    with pytest.raises(anthropic.APITimeoutError):
+    with pytest.raises(anthropic.APITimeoutError) as raised:
         translate.draft_texts(retrying_client(answer), spanish_gloucester(), tmp_path, "es", texts, SENT, summarize.cost)
     # The first batch was paid for: its drafts are saved, and the one that failed was sent once.
     assert len(drafts) == 2
+    # What it drafted and cost goes with the error, for the run to count (translate.drafts_of()).
+    drafted, paid = translate.drafts_of(raised.value)
+    assert drafted == translate.NAMES_BATCH and paid > 0
     assert set(translate.saved_drafts(tmp_path, "es")["drafts"]) == set(texts[:translate.NAMES_BATCH])

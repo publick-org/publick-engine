@@ -1663,7 +1663,10 @@ def estimated_input_tokens(kind: str, pages: int, content: bytes | None = None,
 
 
 # What cached input costs, as a share of the input price: written to the cache (5 minutes), and read from it.
+# Reading is CACHE_READ for most models, and the model's own in CACHE_READ_SHARES where its list price differs
+# (cache_read_share()).
 CACHE_WRITE, CACHE_READ = 1.25, 0.1
+CACHE_READ_SHARES = {"claude-opus-5-5": 0.05, "claude-sonnet-5-5": 0.05}
 # The settings' prices, dollars per million tokens. A model priced higher for a long prompt has all three
 # long_ keys: a request whose prompt (its input, cached or not) is over long_prompt_tokens is priced, input
 # and output, at long_input_price and long_output_price. Without them, every request is priced the same.
@@ -1671,14 +1674,21 @@ PRICES = ("input_price", "output_price", "long_input_price", "long_output_price"
 LONG_PROMPT = ("long_prompt_tokens", "long_input_price", "long_output_price")
 
 
+def cache_read_share(model: str | None) -> float:
+    """What reading cached input costs with this model, as a share of its input price: CACHE_READ_SHARES' for
+    a model there, else CACHE_READ (and for no model named)."""
+    return CACHE_READ_SHARES.get(model or "", CACHE_READ)
+
+
 def cost(usage: dict, settings: dict) -> float:
     """What one request's tokens cost at the settings' prices (or several requests' together, at a price that
-    doesn't depend on the prompt's length). input_tokens doesn't count cached input, which is priced apart.
-    A usage with "requests" (transcribe_pdf()'s) is several requests, each priced by its own prompt."""
+    doesn't depend on the prompt's length). input_tokens doesn't count cached input, which is priced apart: a
+    read at the settings' model's share of the input price (cache_read_share()). A usage with "requests"
+    (transcribe_pdf()'s) is several requests, each priced by its own prompt."""
     if "requests" in usage:
         return sum(cost(request, settings) for request in usage["requests"])
     written, read = usage.get("cache_creation_input_tokens", 0), usage.get("cache_read_input_tokens", 0)
-    paid_input = usage["input_tokens"] + CACHE_WRITE * written + CACHE_READ * read
+    paid_input = usage["input_tokens"] + CACHE_WRITE * written + cache_read_share(settings.get("model")) * read
     input_price, output_price = settings["input_price"], settings["output_price"]
     if (all(settings.get(k) is not None for k in LONG_PROMPT)
             and usage["input_tokens"] + written + read > settings["long_prompt_tokens"]):
@@ -2085,8 +2095,9 @@ def collect_batch(config: dict, client, data_dir: Path, storage, settings: dict,
         out["errors"].append(f"the batch of summaries {pending['id']} couldn't be collected ({e}); the next run tries again")
         out["waiting"] = shas
         return out
-    prices = at_batch_price(pending.get("prices") or settings)
     model = pending["model"]
+    # With the batch's model, whose share of the input price a cache read costs (cost()).
+    prices = at_batch_price({**(pending.get("prices") or settings), "model": model})
     for entry in pending["documents"]:
         kind, meeting, doc = entry["kind"], entry["meeting"], entry["doc"]
         key = cost_log.batch_key(pending["id"], entry["custom_id"])
@@ -2184,7 +2195,7 @@ def collect_translations(config: dict, data_dir: Path, pending: dict, results: d
                                  "sent in the town's next batch")
             continue
         usage = translate.usage_of(result.message)
-        paid = cost(usage, at_batch_price(entry["prices"]))
+        paid = cost(usage, at_batch_price({**entry["prices"], "model": entry["model"]}))
 
         def failed(why: str) -> None:
             """Paid for, though nothing is saved."""
@@ -2391,6 +2402,10 @@ class SummaryRun:
                     self.drafted_texts += count
                     self.spent += paid
             except Exception as e:
+                # The batches answered before the one that failed were paid for.
+                count, paid = translate.drafts_of(e)
+                self.drafted_texts += count
+                self.spent += paid
                 self.failed += 1
                 if self.out_of_credit(e):
                     self.work = []

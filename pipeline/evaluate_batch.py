@@ -163,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--efforts", default="low,medium,high", help="comma-separated: " + ", ".join(EFFORTS))
     parser.add_argument("--wait-minutes", type=float, default=100, help="cancel a batch not ended by then")
     parser.add_argument("--only", help="the one document of the set to run (its name)")
-    parser.add_argument("--model", default=evaluate.DEFAULT_MODEL)
+    parser.add_argument("--model", default=evaluate.default_model(), help="default: the network's, else "
+                        + evaluate.DEFAULT_MODEL)
     parser.add_argument("--input-price", type=float, help="dollars per million tokens (default: the model's in "
                         "pipeline/evaluate.py's PRICES)")
     parser.add_argument("--output-price", type=float)

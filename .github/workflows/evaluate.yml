@@ -33,11 +33,13 @@
 #     SDK that every set calls the model through, or this workflow, which
 #     names the models and runs the sets: every set. Of the requirements
 #     only a change to the SDK's pin is held for a label (evaluate-label.yml).
-# Each with the models the network runs (its defaults/network.toml
-# [summaries]): MODEL and EFFORT for summaries and translation drafts, and
-# REVIEW_MODEL and REVIEW_EFFORT for the review of each translation; and
-# for the digest's subject, the models a town may choose between ([summaries]
-# digest_model), so the set shows which writes the better subjects.
+# Each with the models the network runs, read from its defaults/network.toml
+# [summaries] (publick.org, checked out for that file alone, and named to
+# the sets by PUBLICK_NETWORK_DEFAULTS): model, effort and prices for the
+# summaries, and the translator's and the reviewer's for the translations;
+# and for the digest's subject, the models a town may choose between
+# ([summaries] digest_model), so the set shows which writes the better
+# subjects.
 #
 # The report is the run's summary, and every result the artifact
 # evaluation-<set>. The log and the report leave out what the run cost
@@ -79,10 +81,6 @@ permissions:
   contents: read
 
 env:
-  MODEL: claude-haiku-5-5
-  EFFORT: high
-  REVIEW_MODEL: claude-sonnet-5-5
-  REVIEW_EFFORT: low
   DIGEST_MODELS: claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
 
 jobs:
@@ -107,6 +105,17 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup
+
+      # The network's shared settings, whose [summaries] name the models the sets run.
+      - name: Check out the network's settings
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: publick-org/publick.org
+          path: .network
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /defaults/network.toml
 
       # A pull request's own base and head; run by hand, the branch against main.
       - name: Choose the sets
@@ -138,6 +147,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           PUBLICK_HIDE_COSTS: "1"
+          PUBLICK_NETWORK_DEFAULTS: .network/defaults/network.toml
           SETS: ${{ steps.sets.outputs.sets }}
           ACTOR: ${{ github.actor }}
         # Each report goes to the run's summary whether or not it passes; the job fails if either set does.
@@ -153,12 +163,12 @@ jobs:
           status=0
           for set in $SETS; do
             case "$set" in
-              minutes) args=(--model "$MODEL" --effort "$EFFORT") ;;
-              agendas) args=(--set agendas --model "$MODEL" --effort "$EFFORT") ;;
-              recordings) args=(--set recordings --model "$MODEL" --effort "$EFFORT") ;;
+              # The model, effort and prices of each: the network's (PUBLICK_NETWORK_DEFAULTS).
+              minutes) args=() ;;
+              agendas) args=(--set agendas) ;;
+              recordings) args=(--set recordings) ;;
               digest) args=(--set digest --models "$DIGEST_MODELS") ;;
-              translations) args=(--set translations --model "$MODEL" --effort "$EFFORT"
-                                  --review-model "$REVIEW_MODEL" --review-effort "$REVIEW_EFFORT") ;;
+              translations) args=(--set translations) ;;
             esac
             python -m pipeline.evaluate "${args[@]}" --json "evaluation-$set.json" > "evaluation-$set.md" || status=1
             cat "evaluation-$set.md"
