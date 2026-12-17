@@ -43,12 +43,16 @@ still running is left for later, and the town isn't built again.
 canaries picks the fewest towns that between them have every state, every
 config table, every kind of meeting source, and every runner ([runs]) the
 network's towns have: the
-towns whose every page an engine update's pull request checks, while the rest
-are checked on a sample (publick.org's network.yml), so the run's time grows
-with the kinds of town, not their number. They are also the towns a publish
+towns whose every page an engine update's pull request checks, beside a
+rotating sample of the rest checked on a sample of their pages (publick.org's
+network.yml), so the run's time grows with the kinds of town, not their number.
+They are also the towns a publish
 (plan --engine-canaries) of an engine moved to a newer release, or of a change
 to the daily worker, publishes at once: every other town takes it at its next
-daily run.
+daily run. With --sample, such a plan adds a rotating sample of the other towns
+(sample()): the check of an engine move's pull request builds the canaries and
+those, and each move's turn takes the next slice of them, so every town is
+checked within a bounded number of moves.
 
 budget splits what's left of the month's summary budget among the towns in a
 run, keeping back every other town's floor for the rest of the month. With the
@@ -664,7 +668,8 @@ def balance(towns: list[str], batch_size: int, seconds: dict[str, float]) -> lis
 
 def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str] | None = None,
          changed: list[str] | None = None, batch_size: int = 4, due_hours: float | None = None,
-         at: datetime | None = None, since: str | None = None, engine_canaries: bool = False) -> dict:
+         at: datetime | None = None, since: str | None = None, engine_canaries: bool = False,
+         sample_size: int = 0, sample_within: int | None = None, turn: int = 0) -> dict:
     _LEFT_OUT[str(root.resolve())] = set()
     towns = town_dirs(root)
     unknown = sorted(set(only or []) - set(towns))
@@ -681,7 +686,7 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
         moved_up = engine_canaries and ENGINE_FILE in changed and engine_moved_up(root, since)
         if engine_canaries and ENGINE_FILE in changed and not moved_up:
             print("::notice::engine-version didn't move to a newer release since the commit compared with (a rollback, "
-                  "or a version that isn't a release, or no commit to compare with): every town is published.",
+                  "or a version that isn't a release, or no commit to compare with): every town is taken.",
                   file=sys.stderr)
         # A publish (engine_canaries) of what each town's next daily run takes anyway: an engine moved to a newer
         # release, which that run builds with, and the daily worker, which it runs from main. The canaries take it
@@ -692,7 +697,15 @@ def plan(root: Path, slots: int = 1, run_slot: int | None = None, only: list[str
             later |= set(WORKER_FILES) & set(changed)
         picked = changed_towns([f for f in changed if f not in later], towns, states)
         if later and len(picked) < len(towns):
-            picked = sorted(set(picked) | (set(canaries(root)) & set(towns)))
+            canary_towns = set(canaries(root))
+            picked = sorted(set(picked) | (canary_towns & set(towns)))
+            # A pull request's check of the move: a rotating sample of the other towns too (sample()).
+            if sample_size > 0 or sample_within:
+                others = [t for t in town_dirs(root) if t not in canary_towns]
+                sampled = [t for t in sample(others, sample_size, turn, sample_within) if t in towns]
+                print(f"::notice::Turn {turn}'s sample of the {len(others)} towns that aren't canaries: "
+                      f"{', '.join(sampled) or 'none'}.", file=sys.stderr)
+                picked = sorted(set(picked) | set(sampled))
             if later & set(WORKER_FILES):
                 print(f"::notice::The daily worker changed ({', '.join(sorted(later & set(WORKER_FILES)))}): the "
                       "canaries are published now, and every other town runs the change at its next daily run.",
@@ -2819,6 +2832,22 @@ def canaries(root: Path, towns: list[str] | None = None) -> list[str]:
     return sorted(picked)
 
 
+def sample(towns: list[str], size: int, turn: int, within: int | None = None) -> list[str]:
+    """A rotating sample of the towns, about size of them: the towns are dealt into slices by each name's hash, as
+    many slices as there are runs of size among them (at least one, and at most within, with within), and the turn
+    takes slice turn mod slices. So any that many turns in a row take every town once, and a town's slice depends
+    only on its name and the number of slices: adding or removing towns moves no other town while that number holds,
+    as it does once there are size x within towns or more (then within slices, of about towns / within each). The
+    same towns and turn give the same sample on any machine."""
+    if size > 0:
+        slices = max(1, min(len(towns) // size, within or len(towns)))
+    elif within and within > 0:
+        slices = within
+    else:
+        return []
+    return sorted(t for t in towns if int(hashlib.sha256(t.encode()).hexdigest(), 16) * slices >> 256 == turn % slices)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2833,6 +2862,13 @@ def main() -> int:
                    f"({', '.join(WORKER_FILES)}), publishes the canaries alone, and every other town takes it at its "
                    "next daily run (up to about a day later). To publish every town at once (an urgent fix), plan without "
                    "--changed (the network workflow run by hand with no towns and no fetch)")
+    p.add_argument("--sample", type=int, default=0, metavar="N", help="with --engine-canaries, where it takes the "
+                   "canaries alone, also N of the other towns, a rotating sample: the check of an engine move's pull "
+                   "request")
+    p.add_argument("--sample-within", type=int, metavar="TURNS", help="with --sample, a sample large enough that "
+                   "every other town is taken within this many turns (more than N once there are more than N x TURNS)")
+    p.add_argument("--turn", type=int, default=0, help="with --sample, which turn of the rotation this is (the "
+                   "number of moves so far, say): consecutive turns take the next slice of the towns")
     p.add_argument("--since", help="with --changed, the commit they changed since: a town config changed in its "
                    "[runs] table alone touches no town")
     p.add_argument("--batch-size", type=int, default=4)
@@ -2918,7 +2954,8 @@ def main() -> int:
         only = args.towns.split(",") if args.towns else None
         print(json.dumps(plan(args.root.resolve(), args.slots, args.slot, only, changed, max(args.batch_size, 1),
                               args.due_hours, since=args.since if changed is not None else None,
-                              engine_canaries=args.engine_canaries)))
+                              engine_canaries=args.engine_canaries, sample_size=args.sample,
+                              sample_within=args.sample_within, turn=args.turn)))
         if args.unread:
             left_out = _LEFT_OUT.get(str(args.root.resolve()), set())
             args.unread.write_text("".join(f"{t}\n" for t in sorted(left_out)))
