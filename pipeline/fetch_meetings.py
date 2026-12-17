@@ -433,7 +433,7 @@ class Calendar:
     reason the document links of the last events() it left out (ical.event_documents), kept in the run's status the same way. past_link(client, meeting,
     storage, stamp), if given, reads a past meeting's own page for the other listing it links (its agenda
     in an Agenda Center, agenda_listing), once (PAST_LINK_DAYS); past_limit, if set, is how many past_link a run asks
-    for, counted apart from the pages of max_event_pages (an Agenda Center's past agendas), with those it left
+    for, counted apart from the other calendars' past pages (max_past_pages: an Agenda Center's past agendas), with those it left
     for later counted in the run's status (past_waiting). filed_by_title, if given, lists the
     listings of the last events() filed under a committee their title names, not under the board the source
     files them under (an Agenda Center's category: agendacenter.body_for), kept in the run's status
@@ -444,7 +444,12 @@ class Calendar:
     ahead (a year's schedule of dates): a calendar is taken as broken when that count drops to none, not when
     the window ahead is empty because the source's last listed date has passed. table is the config table it's
     read by ("meetings.civicclerk", "schedule_meetings"), noted with its kind of error when it fails
-    (http.note_failed_source()) so the daily alert names that source, not another of the town's."""
+    (http.note_failed_source()) so the daily alert names that source, not another of the town's. last is set by
+    run() before events(): the calendar's status from its last successful check, for one that reads only part of
+    its source on some runs (an Agenda Center: agenda_center_calendar()). Such a calendar's events() sets before,
+    what the part it read this run listed last time, which it's judged broken against in place of the status's
+    count, and kept, what its status keeps besides, over what run() gives (its listed and filed_by_title counts,
+    of the whole source)."""
     name: str
     events: Callable[..., list[dict]]
     owns: Callable[[dict], bool]
@@ -460,6 +465,9 @@ class Calendar:
     videos: Callable[..., dict[str, dict]] | None = None
     on_page: int | None = None
     table: str | None = None
+    last: dict | None = None
+    before: int | None = None
+    kept: dict | None = None
 
 
 # How many listings of each kind the run's status names, after the count of them all: a calendar's filed under
@@ -509,6 +517,10 @@ AGENDA_LINK_DAYS = 14
 # Gloucester's City Council's was the day before its meeting of 2026-11-24, moving two public hearings.
 # One request a run for each meeting this close, on top of its event page, which is read anyway.
 AGENDA_RECHECK_DAYS = 7
+# How many past listings' pages a run reads for the agenda they link (Calendar.past_link), unless the town sets
+# [meetings] max_past_pages: apart from max_event_pages, which the upcoming meetings' pages count toward. A day's
+# new past listings are a few; the rest is a town's first runs, which reach back PAST_LINK_DAYS over a few days.
+PAST_PAGES = 20
 # How far back a calendar's past listings have their event pages read, once each, for the agenda they link
 # (Calendar.past_link): the window of the network's report of meetings listed twice
 # (document_gaps.WINDOW_DAYS). A listing the calendar showed only after its meeting, or recorded before the
@@ -673,6 +685,47 @@ def civicplus_list_calendar(config: dict) -> Calendar:
                     past_link=text_past_link if settings.get("agenda_text") else None, past_wants=no_agenda)
 
 
+# How many calendar months before the current one an Agenda Center's listing is read from on the days between its
+# whole reads (agenda_center_calendar()): minutes are mostly posted within a few months of their meeting; those posted
+# later are found by the whole read, once a week (FULL_READ_DAYS).
+RECENT_MONTHS = 3
+# How often, in days, an Agenda Center's listing is read whole, from `since`. Each town's day is its own
+# (full_read_day()), so a network's whole reads are spread over the week.
+FULL_READ_DAYS = 7
+
+
+def recent_start(today: date) -> date:
+    """The first day of the month RECENT_MONTHS before today's."""
+    month = today.year * 12 + today.month - 1 - RECENT_MONTHS
+    return date(month // 12, month % 12 + 1, 1)
+
+
+def full_read_day(key: str, today: date) -> date:
+    """The latest day, today or before it, of a town's weekly whole read of its Agenda Center: a day of the week
+    taken from a hash of key (the town's slug), so it stays the same from run to run and differs between towns."""
+    offset = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % FULL_READ_DAYS
+    return today - timedelta(days=(today.toordinal() - offset) % FULL_READ_DAYS)
+
+
+def full_read_due(last: dict, since: str, key: str, today: date) -> bool:
+    """Whether an Agenda Center's listing is read whole this run, from since, by its status from the last run
+    (last): where no whole read is recorded since the town's last day for one (full_read_day()), the first run of
+    that day or the next run after a missed one; where the last whole read was from another since; and where what it
+    kept (older) isn't whole."""
+    older = last.get("older")
+    try:
+        if older["since"] != since or date.fromisoformat(older["before"]).isoformat() != older["before"]:
+            return True
+        counts = (last.get("recent"), older["listed"], older["filed_by_title"]["count"])
+        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
+            return True
+        if not all(isinstance(row, str) for row in older["filed_by_title"]["rows"]):
+            return True
+        return str(last["full_read"]) < full_read_day(key, today).isoformat()
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 # How many past agendas an Agenda Center's past_agendas asks for a run (max_past_agendas_per_run), the newest
 # first: a busy town's first runs reach back as far as these allow before the oldest pass PAST_LINK_DAYS.
 MAX_PAST_AGENDAS = 20
@@ -689,14 +742,16 @@ def agenda_center_calendar(config: dict) -> Calendar:
     filed_by_title: list[str] = []
 
     def events(client, today, store):
-        # Every run lists every meeting since `since`, one search a calendar month
-        # (agendacenter.search()): a board can post its minutes months after the
-        # meeting (Lawrence's), and a meeting is only known to have minutes from this
-        # listing. A town may limit later runs to the last recheck_days days.
-        start = date.fromisoformat(settings["since"])
-        if "recheck_days" in settings and any(m.get("source") == "agendacenter" for m in store.values()):
-            start = max(start, today - timedelta(days=settings["recheck_days"]))
+        # The whole listing from `since`, one search a calendar month (agendacenter.search()), on the town's day of
+        # the week (full_read_due()): a board can post its minutes months after the meeting (Lawrence's), and a
+        # meeting is only known to have minutes from this listing. The other days, only the months from the
+        # first of RECENT_MONTHS before the last whole read's on. What the whole read listed before that first day
+        # is kept in the status (older), so the counts it gives are of the whole listing either way.
+        last = calendar.last or {}
+        since = settings["since"]
         end = today + timedelta(days=settings.get("days_ahead", 60))
+        older = None if full_read_due(last, since, config.get("slug") or settings["base_url"], today) else last["older"]
+        start = date.fromisoformat(older["before"] if older else since)
         rows = agendacenter.search(client, settings["base_url"], start, end)
         # The boards the town's other sources list each day, the calendars' read this run among them: a row
         # whose title names one of its category's board's committees listed that day is filed under it, so
@@ -708,6 +763,7 @@ def agenda_center_calendar(config: dict) -> Calendar:
         aliases, committees = source.get("aliases", {}), settings.get("committees", {})
         found = []
         filed_by_title.clear()
+        filed_days = []
         for r in rows:
             if r["category"].lower() in excluded:
                 continue
@@ -715,7 +771,25 @@ def agenda_center_calendar(config: dict) -> Calendar:
             # Filed by the day's other listings, not by the category (or the town's committees) alone.
             if event["body"] != (filed := agendacenter.body_for(r, aliases, committees)):
                 filed_by_title.append(f"{event['id']} ({r['date']}): {filed} -> {event['body']}")
+                filed_days.append(r["date"])
             found.append(event)
+        if older:
+            # Judged by what the same months listed last time, not by the whole listing's count.
+            calendar.before = last.get("recent", 0)
+            calendar.kept = {
+                "full_read": last["full_read"], "older": older, "recent": len(found),
+                "listed": older["listed"] + len(found),
+                "filed_by_title": {"count": older["filed_by_title"]["count"] + len(filed_by_title),
+                                   "rows": sorted(filed_by_title + older["filed_by_title"]["rows"])[:FILED_BY_TITLE]}}
+        else:
+            before = max(recent_start(today), start).isoformat()
+            earlier = [line for line, day in zip(filed_by_title, filed_days, strict=True) if day < before]
+            calendar.before = None
+            calendar.kept = {
+                "full_read": today.isoformat(),
+                "older": {"since": since, "before": before, "listed": sum(e["date"] < before for e in found),
+                          "filed_by_title": {"count": len(earlier), "rows": sorted(earlier)[:FILED_BY_TITLE]}},
+                "recent": sum(e["date"] >= before for e in found)}
         return found
 
     def details(client, meeting, storage, stamp):
@@ -746,10 +820,11 @@ def agenda_center_calendar(config: dict) -> Calendar:
         # one whose meeting another listing has documents for: past_limit.)
         return not meeting.get("agendas") and not meeting.get("minutes") and not meeting.get("minutes_url")
 
-    return Calendar("Agenda Center", events, lambda m: m.get("source") == "agendacenter", details,
-                    filed_by_title=filed_by_title,
-                    past_link=past_agenda if settings.get("past_agendas") else None, past_wants=without_documents,
-                    past_limit=settings.get("max_past_agendas_per_run", MAX_PAST_AGENDAS))
+    calendar = Calendar("Agenda Center", events, lambda m: m.get("source") == "agendacenter", details,
+                        filed_by_title=filed_by_title,
+                        past_link=past_agenda if settings.get("past_agendas") else None, past_wants=without_documents,
+                        past_limit=settings.get("max_past_agendas_per_run", MAX_PAST_AGENDAS))
+    return calendar
 
 
 def civicclerk_calendar(config: dict) -> Calendar:
@@ -1111,6 +1186,22 @@ def unavailable(stored: dict, url: str, day: str, today: date) -> bool:
     return day < today.isoformat() or date.fromisoformat(when[:10]) > today - timedelta(days=UNAVAILABLE_DAYS)
 
 
+class Counted:
+    """A client that counts the requests asked of it (asked), for a limit on requests rather than on meetings: an
+    upcoming meeting's details() that ask for nothing (its agenda saved already) count toward no limit."""
+
+    def __init__(self, client):
+        self.client = client
+        self.asked = 0
+
+    def get(self, *args, **kwargs):
+        self.asked += 1
+        return self.client.get(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+
 class Unavailable(FetchError):
     """A file that isn't to be had at its link: a sign-in page, Google's 401 or 403 (not shared), or Google's 404 or
     410 (a Google Doc linked by its Drive address, which Drive doesn't download)."""
@@ -1270,6 +1361,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # last checked (status): a recording comes days after its meeting.
     made = [recording_calendar(config, data_dir)] if recording_meetings.TABLE in config else []
     for calendar in calendars(config) + made:
+        calendar.last = checked.get(calendar.name) or {}
         try:
             events = calendar.events(client, today, store)
         except Exception as e:  # a page it can't read, or can't parse: the other calendars still count
@@ -1286,7 +1378,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         # changed layout), not emptied: it counts as failed, every run until it lists meetings again. One that
         # keeps only the entries ahead of today counts what its page lists (Calendar.on_page).
         last = checked.get(calendar.name) or {}
-        before = last.get("on_page", last.get("listed", 0))
+        before = last.get("on_page", last.get("listed", 0)) if calendar.before is None else calendar.before
         if not (len(events) if calendar.on_page is None else calendar.on_page) and before:
             errors.append(f"{calendar.name}: lists no meetings, after {before} last time")
             failed.append(calendar.name)
@@ -1306,6 +1398,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             # a board's rows filed anew.
             checked[calendar.name]["filed_by_title"] = {"count": len(calendar.filed_by_title),
                                                          "rows": sorted(calendar.filed_by_title)[:FILED_BY_TITLE]}
+        if calendar.kept:
+            checked[calendar.name].update(calendar.kept)
         # Listings whose note (a CivicPlus event's description) has a status word the reader didn't read as the
         # meeting's status (civicplus.status_note()): kept in the run's status, for the network's report
         # (pipeline/document_gaps.py), so a cancellation written another way is seen, not missed.
@@ -1342,7 +1436,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
 
     # Event pages hold details the listing leaves out (location, agenda). Only
     # upcoming meetings are re-checked, so a run makes a few dozen requests at most: a page each, and the
-    # agenda of those in the next AGENDA_RECHECK_DAYS from a source whose agendas are rechecked.
+    # agenda of those in the next AGENDA_RECHECK_DAYS from a source whose agendas are rechecked. Only a meeting
+    # whose details() asked for something counts toward max_event_pages: one whose agenda is saved already (a
+    # portal's, read from its listing) costs nothing, so a busy portal's meetings further ahead are still reached.
     pages = 0
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"])):
         calendar = seen.get(meeting["id"])
@@ -1352,18 +1448,21 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             continue
         if pages >= source.get("max_event_pages", 40):
             break
+        counted = Counted(client)
         try:
-            pages += 1
-            calendar.details(client, meeting, storage, stamp)
+            calendar.details(counted, meeting, storage, stamp)
             meeting["checked_at"] = stamp
         except Exception as e:  # one meeting's page doesn't stop the rest, or the save
             errors.append(str(e) if isinstance(e, FetchError) else f"{meeting['id']}: {e!r}")
+        pages += counted.asked > 0
 
-    # A past listing's page, read once for the agenda it links, with what's left of the run's pages: newest
-    # first, back PAST_LINK_DAYS, and only one whose board the Agenda Center doesn't list that day by the same
-    # name (wants). A page that's gone (404, 410) isn't asked for again. A calendar with a past_limit (an Agenda
-    # Center's past agendas) counts its own, so upcoming pages can't use them up, and what it leaves waits.
+    # A past listing's page, read once for the agenda it links, up to max_past_pages (PAST_PAGES) a run, apart
+    # from the upcoming meetings' max_event_pages, so a town with that many upcoming meetings still reads them:
+    # newest first, back PAST_LINK_DAYS, and only one whose board the Agenda Center doesn't list that day by the
+    # same name (wants). A page that's gone (404, 410) isn't asked for again. A calendar with a past_limit (an
+    # Agenda Center's past agendas) counts its own, and what it leaves waits.
     oldest = (today - timedelta(days=PAST_LINK_DAYS)).isoformat()
+    past_pages = 0
     town_calendars = calendars(config)
     asked: dict[str, int] = {}
     waiting: dict[str, int] = {}
@@ -1383,7 +1482,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             continue
         calendar = next((c for c in town_calendars if c.past_link and c.owns(meeting)), None)
         # A calendar with its own limit that failed to list this run isn't asked again for its past agendas.
-        if (not calendar or (calendar.past_limit is None and pages >= source.get("max_event_pages", 40))
+        if (not calendar or (calendar.past_limit is None and past_pages >= source.get("max_past_pages", PAST_PAGES))
                 or (calendar.past_limit is not None and (calendar.name in failed or meeting["id"] in shown))
                 or (calendar.wants and not calendar.wants(meeting, store, today))
                 or (calendar.past_wants and not calendar.past_wants(meeting, store))):
@@ -1391,12 +1490,11 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         if calendar.past_limit is not None and asked.get(calendar.name, 0) >= calendar.past_limit:
             waiting[calendar.name] = waiting.get(calendar.name, 0) + 1
             continue
+        counted = Counted(client)
         try:
-            if calendar.past_limit is None:
-                pages += 1
-            else:
+            if calendar.past_limit is not None:
                 asked[calendar.name] = asked.get(calendar.name, 0) + 1
-            calendar.past_link(client, meeting, storage, stamp)
+            calendar.past_link(counted, meeting, storage, stamp)
             meeting["agenda_link_checked"] = stamp
         except FetchError as e:
             if e.status in (404, 410):
@@ -1409,6 +1507,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
                 asked[calendar.name] = calendar.past_limit
         except Exception as e:  # one meeting's page doesn't stop the rest, or the save
             errors.append(f"{meeting['id']}: {e!r}")
+        past_pages += calendar.past_limit is None and counted.asked > 0
 
     for calendar in town_calendars:
         if calendar.past_link and calendar.past_limit is not None and calendar.name in checked and calendar.name not in failed:
@@ -1433,6 +1532,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "calendars": checked,
         "new_meetings": new_count,
         "event_pages_checked": pages,
+        "past_pages_checked": past_pages,
         # Recorded listings given another board's name this run than they were saved with (rename()).
         "renamed": renamed,
         # Calendar listings titled by their subject, filed under the board whose meeting they share their

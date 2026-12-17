@@ -2,7 +2,7 @@
 
 import copy
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 from conftest import TZ
@@ -433,14 +433,117 @@ def test_later_runs_reread_from_the_start_and_record_revised_agendas(malden, tmp
     assert finance["history"][-1]["field"] == "agenda"
 
 
-def test_recheck_days_limits_later_runs(malden, tmp_path):
-    malden["meetings"]["agenda_center"].update(since="2026-06-01", recheck_days=60)
-    first = FakeAgendaCenter()
-    fetch_meetings.run(malden, first, tmp_path, now=NOW)
-    assert "startDate=06/01/2026" in first.urls[0]
+def first_search(client) -> str:
+    """The first day a run's searches start from, as mm/dd/yyyy."""
+    return SEARCH_DATES.search(next(u for u in client.urls if "/AgendaCenter/Search/" in u)).group(0)[10:20]
+
+
+def whole_read_day(config, on_or_before: datetime) -> datetime:
+    """The town's day for reading its whole listing, on or in the six days before on_or_before."""
+    day = fetch_meetings.full_read_day(config["slug"], on_or_before.date())
+    return on_or_before.replace(year=day.year, month=day.month, day=day.day)
+
+
+def test_between_whole_reads_only_the_recent_months_are_read(malden, tmp_path):
+    """The town's day of the week reads the listing from since; the other days only from the first of the month
+    RECENT_MONTHS before the whole read's (June, for September), about half the searches. The status counts the whole
+    listing either way."""
+    malden["meetings"]["agenda_center"]["since"] = "2026-03-01"
+    day = whole_read_day(malden, NOW.replace(day=23))  # and the next one in September too
+    whole = FakeAgendaCenter()
+    status = fetch_meetings.run(malden, whole, tmp_path, now=day)
+    assert first_search(whole) == "03/01/2026"
+    kept = status["calendars"]["Agenda Center"]
+    assert (kept["listed"], kept["recent"], kept["full_read"]) == (15, 15, day.date().isoformat())
+    assert kept["older"] == {"since": "2026-03-01", "before": "2026-06-01", "listed": 0,
+                             "filed_by_title": {"count": 0, "rows": []}}
+
+    for later in (day + timedelta(days=1), day + timedelta(days=6), (day + timedelta(days=7)).replace(hour=9)):
+        recent = FakeAgendaCenter()
+        status = fetch_meetings.run(malden, recent, tmp_path, now=later)
+        assert first_search(recent) == "06/01/2026" and not status["failed_calendars"]
+        assert len([u for u in recent.urls if "/AgendaCenter/Search/" in u]) < len(
+            [u for u in whole.urls if "/AgendaCenter/Search/" in u])
+        assert status["calendars"]["Agenda Center"]["listed"] == 15
+        assert status["calendars"]["Agenda Center"]["older"] == kept["older"]
+        if later.day == (day + timedelta(days=6)).day:
+            # The next week's day: its first run reads the whole listing again (the run at 9 the same day doesn't).
+            again = FakeAgendaCenter()
+            fetch_meetings.run(malden, again, tmp_path, now=day + timedelta(days=7))
+            assert first_search(again) == "03/01/2026"
+
+
+def test_a_missed_whole_read_is_made_on_the_next_run(malden, tmp_path):
+    malden["meetings"]["agenda_center"]["since"] = "2026-03-01"
+    day = whole_read_day(malden, NOW.replace(day=26))
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=day)
     client = FakeAgendaCenter()
-    fetch_meetings.run(malden, client, tmp_path, now=NOW.replace(day=21))
-    assert "startDate=07/23/2026" in client.urls[0]
+    fetch_meetings.run(malden, client, tmp_path, now=day + timedelta(days=8))
+    assert first_search(client) == "03/01/2026"
+
+
+def test_a_changed_since_reads_the_whole_listing(malden, tmp_path):
+    malden["meetings"]["agenda_center"]["since"] = "2026-03-01"
+    day = whole_read_day(malden, NOW.replace(day=26))
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=day)
+    malden["meetings"]["agenda_center"]["since"] = "2026-02-01"
+    client = FakeAgendaCenter()
+    fetch_meetings.run(malden, client, tmp_path, now=day + timedelta(days=1))
+    assert first_search(client) == "02/01/2026"
+
+
+def test_whole_read_days_are_spread_over_the_week():
+    """Each town keeps one day of the week, from its slug; a network's towns fall on every day of it."""
+    start = date(2026, 12, 14)
+    for slug in ("gloucester", "malden", "beverly"):
+        days = {fetch_meetings.full_read_day(slug, start + timedelta(days=i)) for i in range(7, 14)}
+        assert len({d.weekday() for d in days}) == 1
+        assert all(d <= start + timedelta(days=i) < d + timedelta(days=7)
+                   for i in range(7, 14) for d in [fetch_meetings.full_read_day(slug, start + timedelta(days=i))])
+    assert len({fetch_meetings.full_read_day(f"town-{i}", start).weekday() for i in range(100)}) == 7
+
+
+def test_a_recent_read_that_lists_none_counts_as_failed(malden, tmp_path):
+    """Judged by what the recent months listed last time: none after some is broken, and keeps the status."""
+    day = whole_read_day(malden, NOW.replace(day=26))
+    first = fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=day)
+    status = fetch_meetings.run(malden, FakeAgendaCenter(""), tmp_path, now=day + timedelta(days=1))
+    assert status["failed_calendars"] == ["Agenda Center"]
+    assert "lists no meetings, after 15 last time" in status["errors"][0]
+    assert status["calendars"]["Agenda Center"] == first["calendars"]["Agenda Center"]
+
+
+def test_a_town_with_no_recent_meetings_isnt_failed_between_whole_reads(malden, tmp_path):
+    """A town whose Agenda Center lists nothing in the recent months (its rows all before them) lists none on the
+    days between its whole reads without being taken as broken; the whole listing is still counted."""
+    day = whole_read_day(malden, datetime(2027, 6, 20, 7, 0, tzinfo=TZ))
+    malden["meetings"]["agenda_center"]["days_ahead"] = 0
+    first = fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=day)
+    assert first["calendars"]["Agenda Center"]["recent"] == 0
+    status = fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=day + timedelta(days=1))
+    assert not status["failed_calendars"] and status["calendars"]["Agenda Center"]["listed"] == 15
+    # Its whole read listing none is still broken.
+    status = fetch_meetings.run(malden, FakeAgendaCenter(""), tmp_path, now=day + timedelta(days=7))
+    assert status["failed_calendars"] == ["Agenda Center"]
+
+
+def test_rows_filed_by_title_are_counted_over_the_whole_listing(malden, tmp_path):
+    """The count of rows filed under a committee their title names is of the whole listing on every run, so the
+    days between whole reads don't drop the older rows from it (the daily alert watches it for jumps)."""
+    page = PAGE.replace("City Council Agenda - September 22, 2026", "City Council Workshop Agenda, 6pm")
+    (tmp_path / "meetings").mkdir()
+    files.save_json(tmp_path / "meetings" / "meetings.json", {"2121": {
+        "id": "2121", "date": "2026-09-22", "body": "City Council Workshop", "title": "City Council Workshop",
+        "start_time": "18:00", "first_seen": "2026-09-01T07:00:00-04:00", "slug": "2026-09-22-city-council-workshop",
+        "status": "scheduled", "listed": True}})
+    # In January the recent months start October 1: September's rows are older.
+    day = whole_read_day(malden, datetime(2027, 1, 10, 7, 0, tzinfo=TZ))
+    row = "agendacenter-4441 (2026-09-22): City Council -> City Council Workshop"
+    for later in (day, day + timedelta(days=1)):
+        status = fetch_meetings.run(malden, FakeAgendaCenter(page), tmp_path, now=later)
+        assert status["calendars"]["Agenda Center"]["filed_by_title"] == {"count": 1, "rows": [row]}
+        assert status["calendars"]["Agenda Center"]["listed"] == 15
+    assert status["calendars"]["Agenda Center"]["older"]["before"] == "2026-10-01"
 
 
 def test_minutes_posted_months_late_are_found(malden, tmp_path):
@@ -683,6 +786,36 @@ def test_a_calendar_that_cant_be_parsed_doesnt_stop_the_others(malden, tmp_path,
     status = fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
     assert status["failed_calendars"] == ["Broken"] and "ValueError" in status["errors"][0]
     assert "agendacenter-4453" in load_store(tmp_path)
+
+
+def test_only_upcoming_meetings_whose_details_ask_count_toward_max_event_pages(malden, tmp_path, monkeypatch):
+    """A portal's upcoming meetings whose agendas are saved already ask for nothing, so they don't use up
+    max_event_pages: the meetings past them that still have an agenda to fetch are reached."""
+    upcoming = [{"id": f"p{i:02d}", "date": f"2026-10-{i + 1:02d}", "body": "City Council", "title": "City Council",
+                 "start_time": None, "status": "scheduled"} for i in range(30)]
+    fetched = [f"p{i:02d}" for i in (3, 17, 25, 29)]
+
+    class Portal:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url):
+            self.urls.append(url)
+            return FakeResponse(b"page")
+
+    def details(client, meeting, storage, stamp):
+        if meeting["id"] in fetched:
+            client.get(f"https://portal.example/{meeting['id']}")
+
+    monkeypatch.setattr(fetch_meetings, "calendars", lambda config: [fetch_meetings.Calendar(
+        "Portal", lambda *a: [dict(e) for e in upcoming], lambda m: m["id"].startswith("p"), details)])
+    malden["meetings"]["max_event_pages"] = 3
+    client = Portal()
+    status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    assert client.urls == [f"https://portal.example/{i}" for i in fetched[:3]]
+    assert status["event_pages_checked"] == 3
+    store = load_store(tmp_path)
+    assert "checked_at" in store["p24"] and "checked_at" not in store["p26"]
 
 
 def test_excluded_categories_are_skipped(malden, tmp_path):
