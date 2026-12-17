@@ -23,6 +23,10 @@ Each run:
    transcripts/, and the recording's entry in recordings.json is saved after
    each one, so a run stopped partway keeps what it finished.
 
+At the end, the run writes when the next one has something likely to do
+(next_due()) in recordings_status.json, so a runner can start a town's run
+only then, and at least once a day.
+
 A recording that fails to be read or transcribed is tried again on the next
 run, up to MAX_TRIES times. One whose platform has no audio for it yet (the
 Internet Archive converting an upload, a YouTube video not public yet) waits
@@ -287,6 +291,110 @@ def needs_transcript(recording: dict) -> bool:
     return not recording.get("transcript") or (bool(recording.get("redo")) and recordings.usable(recording))
 
 
+# Days from a meeting's start in which a run is due for its recording (next_due()): most are posted the night of
+# the meeting or the next day (113 of the 140 transcribed in the Recordings runs of 2026-12-02 to 2026-12-11 were
+# found within two days of their meeting's date).
+FRESH_DAYS = 2
+
+
+def next_due(config: dict, store: dict, meetings: dict, since: str, now: datetime) -> str | None:
+    """When a run of the town's recordings next has something likely to do, as an ISO time (now, where it has
+    now), or None where nothing is foreseen: for a runner that starts a town's run only when it's due (publick.org's
+    workers/recordings_aws.py). Each run lists every recording of its window (earliest()), so a run left out loses
+    nothing that a later one inside the window finds; but a runner that reads this must still run each town at
+    least once a day, for what it can't foresee: a meeting listed after this run, a recording posted more than
+    FRESH_DAYS after its meeting, or the first recording of a board the town's recordings haven't had.
+
+    An open meeting is one on or after since whose minutes haven't come and whose transcript isn't made, as
+    to_transcribe() reads them: it has no recording chosen (recordings.chosen()), or one to transcribe, or is
+    transcribed from parts (a later part is a new document). Not a cancelled one with no recording: none is
+    matched to it. A run is due now where an open meeting that has started has a recording to transcribe (waiting
+    for a run's hours, another try, or its platform's audio, this last for FRESH_DAYS: long_not_ready()); or where
+    one started less than FRESH_DAYS ago has none transcribed, and a board likely recorded (likely_recorded()) or
+    a listing that links a recording, read by a source (reads_links()). Else it's due at the start of the next
+    such meeting. "Now" is the time of this run: a runner starts a town's next run at its own next time, not at
+    once."""
+    zone = ZoneInfo(config["site"]["timezone"])
+    groups = recordings.by_meeting(store, meetings)
+    seen = recorded_boards(store, meetings)
+    # No recording found before the window: which boards are recorded isn't known yet.
+    learning = not any((r.get("found_at") or "")[:10] < since for r in store.values())
+    soonest = None
+    for meeting in meetings.values():
+        if meeting["date"] < since or meeting.get("minutes"):
+            continue
+        group = groups.get(meeting["id"], [])
+        todo = recordings.chosen(group)
+        if todo and not todo[0].get("part") and not any(needs_transcript(r) for r in todo):
+            continue
+        if not group and meeting.get("status") == "cancelled":
+            continue
+        start = meeting_start(meeting, zone)
+        if start is None:
+            continue
+        if start <= now and any(needs_transcript(r) and not long_not_ready(r, now) for r in todo):
+            return now.isoformat(timespec="seconds")
+        if start + timedelta(days=FRESH_DAYS) <= now:
+            continue
+        linked = not group and linked_recording(meeting) and reads_links(config)
+        if not (linked or likely_recorded(config, seen, learning, meeting)):
+            continue
+        if start <= now:
+            return now.isoformat(timespec="seconds")
+        soonest = min(soonest or start, start)
+    return soonest.isoformat(timespec="seconds") if soonest else None
+
+
+def long_not_ready(recording: dict, now: datetime) -> bool:
+    """Whether a recording's platform has had no audio for it for FRESH_DAYS or more (a stream scheduled and never
+    run, or deleted before it did): it's left to the runner's daily run, not looked at every run."""
+    try:
+        return now - datetime.fromisoformat(recording["not_ready_since"]) >= timedelta(days=FRESH_DAYS)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def meeting_start(meeting: dict, zone: ZoneInfo) -> datetime | None:
+    """When a meeting starts: its start_time on its day, or its day's start where it has none that reads; None
+    for a date that doesn't read."""
+    try:
+        day = date.fromisoformat(meeting["date"])
+    except (TypeError, ValueError):
+        return None
+    try:
+        hour, minute = (int(n) for n in (meeting.get("start_time") or "").split(":")[:2])
+        return datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+    except ValueError:
+        return datetime(day.year, day.month, day.day, tzinfo=zone)
+
+
+def recorded_boards(store: dict, meetings: dict) -> set[str]:
+    """The boards the town's recordings have been of, as their sources name them and as their meetings do."""
+    names = {r.get("board") or "" for r in store.values()}
+    for r in store.values():
+        if r.get("meeting") in meetings:
+            names.update(coverage.names(meetings[r["meeting"]]))
+    return {" ".join(n.lower().split()) for n in names if n}
+
+
+def likely_recorded(config: dict, seen: set[str], learning: bool, meeting: dict) -> bool:
+    """Whether a meeting's board is likely to have its recording posted: a source names it (its boards), or the
+    town's recordings have been of it (seen, recorded_boards()); or a source reads every board listed
+    (recordings.LISTED) while learning: the store has no recording found before the run's window, so which boards
+    are recorded isn't known yet."""
+    names = {" ".join(n.lower().split()) for n in coverage.names(meeting)}
+    if names & seen:
+        return True
+    for source in config["recordings"]["sources"]:
+        boards = source.get("boards")
+        if boards == recordings.LISTED:
+            if learning:
+                return True
+        elif names & {" ".join(b.lower().split()) for b in boards or ()}:
+            return True
+    return False
+
+
 def likely_seconds(recording: dict, audio: bool = False, prompted: bool = False) -> float:
     """How long the recording is likely to take to read and transcribe: by Whisper here, slower where it's given
     the meeting's agenda as hotwords (prompted: transcribe.PROMPTED_SPEED), or by Gemini (a fraction of that,
@@ -517,6 +625,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, hours
         "refused": refused,
         # Why Gemini was asked nothing more this run, if it wasn't: the network's requests for the day used up.
         "gemini_stopped": meter.stopped,
+        # When the next run has something likely to do (next_due()): now, a meeting's start, or None.
+        "next_due": next_due(config, store, meetings, since, now),
         "requests": getattr(client, "request_count", None),
         "errors": errors,
     }
