@@ -2557,6 +2557,86 @@ def test_a_record_the_bucket_cant_give_is_warned_of_with_why(tmp_path, monkeypat
     assert str(root.resolve()) not in network._STORED_RECORDS
 
 
+def test_a_job_reads_the_buckets_run_records_once_with_a_records_file(tmp_path, monkeypatch, capsys):
+    """With PUBLICK_RUN_RECORDS set (publick.org's home job), the first process to read the run records of the towns
+    kept in the bucket alone keeps them in that file, and the job's later processes read it, not the bucket."""
+    from pipeline import town_data
+    names = [f"town{i:02d}-ma" for i in range(20)]
+    root = make_root(tmp_path / "network", towns=(*names, "gloucester-ma"))
+    objects = {}
+    for i, name in enumerate(names):
+        (root / "towns" / name / "config" / f"{name.split('-')[0]}.toml").write_text(
+            f'[storage]\nprefix = "{name}"\n[town_data]\nmode = "store"\n')
+        objects[f"{name}/data/run.json"] = json.dumps({"finished_at": f"2026-12-{i + 1:02d}T09:00:00+00:00"}).encode()
+        objects[f"{name}/data/published.json"] = json.dumps(
+            {"fetched_at": f"2026-12-{i + 1:02d}T09:00:00+00:00", "published_at": f"2026-12-{i + 1:02d}T10:00:00+00:00",
+             "steps": [{"name": "deploy", "ok": True}]}).encode()
+    objects["town03-ma/refused.json"] = json.dumps({"writer": "daily", "newer": ["meetings.json (3, reads 2)"]}).encode()
+    write_record(root, "gloucester-ma", finished_at="2026-12-16T09:00:00+00:00")
+    s3 = RecordsS3(objects)
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    for var, value in (("GITHUB_RUN_ID", "7"), ("GITHUB_RUN_ATTEMPT", "1"), ("GITHUB_JOB", "home")):
+        monkeypatch.setenv(var, value)
+    kept = tmp_path / "runner" / "run-records.json"
+
+    def new_process():
+        for cache in ("_STORED_RECORDS", "_STORE_TOWNS", "_UNREAD_RECORDS", "_REFUSALS", "_NEWER_RECORDS"):
+            monkeypatch.setattr(network, cache, {})
+
+    def job(steps):
+        """The GETs of a job whose steps each read every town's run record, as the home job's do."""
+        s3.gets.clear()
+        seen = []
+        for _ in range(steps):
+            new_process()
+            seen.append(({n: network.run_record(root, n) for n in (*names, "gloucester-ma")},
+                         network.refusals(root), network.unread_records(root)))
+        assert all(s == seen[0] for s in seen)
+        return len(s3.gets), seen[0]
+
+    # Without the file, each of the home job's nine readers reads every town's three files: 540 GETs for 20 towns.
+    monkeypatch.delenv(network.RECORDS_FILE_ENV, raising=False)
+    before, read = job(9)
+    assert before == 9 * 3 * len(names)
+    # With it, the first reads them and the others read the file: 60 GETs, and the same records, refusals and
+    # (no) unread towns in every step.
+    monkeypatch.setenv(network.RECORDS_FILE_ENV, str(kept))
+    after, kept_read = job(9)
+    assert after == 3 * len(names) and kept_read == read
+    assert read[0]["town05-ma"]["published_at"] == "2026-12-06T10:00:00+00:00"
+    assert read[0]["gloucester-ma"]["finished_at"] == "2026-12-16T09:00:00+00:00"  # its folder's, as before
+    assert read[1] == {"town03-ma": ["meetings.json (3, reads 2)"]} and read[2] == set()
+
+    # Another job's file (a runner's folder that wasn't emptied), or one read for other towns, isn't used.
+    monkeypatch.setenv("GITHUB_RUN_ID", "8")
+    assert job(2)[0] == 3 * len(names)
+    (root / "towns" / "town19-ma" / "config" / "town19.toml").write_text("")
+    assert job(1)[0] == 3 * (len(names) - 1)
+    capsys.readouterr()
+    # A file that can't be read is warned of, and the bucket read again (and the file written over).
+    kept.write_text("{not json")
+    assert job(2)[0] == 3 * (len(names) - 1)
+    assert "can't be read (JSONDecodeError" in capsys.readouterr().err
+
+    # A reading with a town the bucket couldn't give isn't kept: each process reads again, and may get it.
+    kept.unlink()
+    s3.objects["town07-ma/data/run.json"] = b"not json"
+    new_process()
+    assert "town07-ma" in network.unread_records(root) and not kept.exists()
+    s3.objects["town07-ma/data/run.json"] = objects["town00-ma/data/run.json"]
+    new_process()
+    assert network.unread_records(root) == set() and kept.exists()
+    # Nor is one whose later publish or refused pull couldn't be read.
+    for key in ("town02-ma/data/published.json", "town02-ma/refused.json"):
+        kept.unlink(missing_ok=True)
+        s3.objects[key] = b"{"
+        new_process()
+        network.stored_records(root)
+        assert not kept.exists()
+        del s3.objects[key]
+
+
 def test_a_run_record_a_newer_engine_wrote_is_that_towns_alone(tmp_path, monkeypatch, capsys):
     """Towns move to an engine at different times: a town's run record in a format newer than this engine's is read
     as one that can't be read, with why, and every other town's is read."""

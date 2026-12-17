@@ -308,6 +308,12 @@ def town_state(root: Path, name: str) -> str:
 
 # Towns' run records read from the town data bucket at once, by network folder and town folder: read once a process.
 _STORED_RECORDS: dict[str, dict[str, dict]] = {}
+# A file that keeps those records for the rest of a job, when set (publick.org's network workflow's home job, whose
+# steps each read every such town's): the first process to read them writes it, and the later ones read it rather
+# than the bucket (stored_records()). Set it only in a job that writes no run record while it runs: a process that
+# reads the file sees the records as they were when the first one read them.
+RECORDS_FILE_ENV = "PUBLICK_RUN_RECORDS"
+RECORDS_FILE_FORMAT = 1
 # The towns kept in the bucket alone whose run record it couldn't give, by root: their folders were read instead.
 _UNREAD_RECORDS: dict[str, set[str]] = {}
 # The towns kept in their folders whose run record a newer engine saved (run_record()), with its file and formats.
@@ -459,7 +465,9 @@ def named(names: list[str], why: dict[str, str], shown: int = 5) -> str:
 
 def stored_records(root: Path) -> dict[str, dict]:
     """The run records of the towns kept in the town data bucket alone, by town folder, read in parallel, once a
-    process: about three thousand small reads at a thousand towns (run.json, published.json and a refused pull's record). Its warnings go to stderr, as the readers' output
+    process: about three thousand small reads at a thousand towns (run.json, published.json and a refused pull's record).
+    With RECORDS_FILE_ENV set, once a job: the first process keeps a reading with nothing missing in that file, and
+    the later ones read it rather than the bucket. Its warnings go to stderr, as the readers' output
     is a matrix or an issue's body. A town whose config can't be read is left to its own job, which fails on it;
     a town whose record can't be read from the bucket (or every such town, without the bucket or its keys) is read
     from its folder, which may be old, with a warning."""
@@ -472,6 +480,11 @@ def stored_records(root: Path) -> dict[str, dict]:
     _NEWER_RECORDS[key] = {}
     store_only = store_towns(root)
     if not store_only:
+        return records
+    kept = kept_records(key, store_only)
+    if kept is not None:
+        records.update(kept["records"])
+        refused.update(kept["refused"])
         return records
     if not os.environ.get("TOWN_DATA_BUCKET"):
         warn(f"{len(store_only)} towns keep their data in the town data bucket alone, and TOWN_DATA_BUCKET isn't "
@@ -576,7 +589,54 @@ def stored_records(root: Path) -> dict[str, dict]:
              f"they're read from their folders, which may be old: {named(failed, why)}")
     records.update({n: r for n, r in found.items() if r is not None})
     unread.update(failed)
+    if not failed and not unpublished and not unrefused:
+        # Only a reading with nothing missing is kept for the job's later processes: one with a town the bucket
+        # couldn't give is read again by each, which may then get it.
+        keep_records(key, store_only, records, refused)
     return records
+
+
+def records_file_key(root_key: str, store_only: dict) -> dict:
+    """What a records file (RECORDS_FILE_ENV) was read for: the network folder, the bucket, the job (its run, attempt,
+    and name, where it's a GitHub Actions job), and the towns kept in the bucket alone. A file read for any other is
+    not used."""
+    job = "-".join(os.environ.get(v, "") for v in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
+    return {"format": RECORDS_FILE_FORMAT, "root": root_key, "bucket": os.environ.get("TOWN_DATA_BUCKET", ""),
+            "job": job, "towns": sorted(store_only)}
+
+
+def kept_records(root_key: str, store_only: dict) -> dict | None:
+    """The records and refusals an earlier process of this job read from the town data bucket (keep_records()), or
+    None: no RECORDS_FILE_ENV, no file yet, or one read for another job, folder, bucket, or list of towns. A file that
+    can't be read is warned of, and the bucket read again."""
+    path = os.environ.get(RECORDS_FILE_ENV)
+    if not path or not Path(path).exists():
+        return None
+    try:
+        kept = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(kept, dict) or kept.get("key") != records_file_key(root_key, store_only):
+            return None
+        if not isinstance(kept.get("records"), dict) or not isinstance(kept.get("refused"), dict):
+            raise ValueError("not a records file")
+        return kept
+    except (OSError, ValueError) as e:
+        warn(f"the run records kept for this job ({path}) can't be read ({type(e).__name__}: {str(e)[:150]}): "
+             f"they're read from the town data bucket again.")
+        return None
+
+
+def keep_records(root_key: str, store_only: dict, records: dict, refused: dict) -> None:
+    """Write the records and refusals read from the town data bucket to RECORDS_FILE_ENV's file, if it's set, for the
+    job's later processes (kept_records()). One that can't be written is a warning: they read the bucket again."""
+    path = os.environ.get(RECORDS_FILE_ENV)
+    if not path:
+        return
+    try:
+        write_atomic(Path(path), json.dumps({"key": records_file_key(root_key, store_only), "records": records,
+                                             "refused": refused}))
+    except (OSError, TypeError, ValueError) as e:
+        warn(f"the run records read from the town data bucket couldn't be kept for this job ({path}: "
+             f"{type(e).__name__}): each later step reads them again.")
 
 
 def refusals(root: Path) -> dict[str, list[str]]:
