@@ -2935,7 +2935,7 @@ msgstr "Calculado por Publick con datos del estado"
 msgid "Calculated by Publick."
 msgstr "Calculado por Publick."
 
-#: pipeline/meeting_calendar.py site/templates/macros.html
+#: pipeline/meeting_status.py site/templates/macros.html
 msgctxt "meeting"
 msgid "Cancelled"
 msgstr "Cancelada"
@@ -5707,7 +5707,7 @@ msgctxt "month, short"
 msgid "May"
 msgstr "may"
 
-#: site/templates/macros.html
+#: pipeline/meeting_status.py site/templates/macros.html
 msgctxt "meeting"
 msgid "May not take place"
 msgstr "Puede que no se realice"
@@ -6434,6 +6434,10 @@ msgstr ""
 msgid "No upcoming meeting listed"
 msgstr "No hay una próxima reunión anunciada"
 
+#: site/pages/meetings/boards/index.html
+msgid "No upcoming meeting still on"
+msgstr "Ninguna próxima reunión sigue en pie"
+
 #. %(listing)s is where meetings are listed, such as "city calendar".
 #: site/templates/board.html
 #, python-format
@@ -6465,6 +6469,10 @@ msgstr "Sin voto"
 #: site/pages/streets/index.html
 msgid "None found."
 msgstr "No se encontró nada."
+
+#: site/templates/board.html
+msgid "None of the upcoming meetings listed is still on."
+msgstr "Ninguna de las próximas reuniones anunciadas sigue en pie."
 
 #: site/templates/reporters.html
 msgid "None of this week's agenda items meet these rules."
@@ -6975,7 +6983,7 @@ msgstr "Población: %(population)s (censo de 2020)."
 msgid "Population: %(population)s."
 msgstr "Población: %(population)s."
 
-#: pipeline/meeting_calendar.py site/templates/macros.html
+#: pipeline/meeting_status.py site/templates/macros.html
 msgctxt "meeting"
 msgid "Postponed"
 msgstr "Aplazada"
@@ -7294,7 +7302,7 @@ msgid "Referred"
 msgstr "Remitido"
 
 #. %(listing)s is where the city lists meetings, such as "city's meeting portal".
-#: site/templates/macros.html
+#: pipeline/meeting_status.py site/templates/macros.html
 #, python-format
 msgid "Removed from %(listing)s"
 msgstr "Ya no está en el %(listing)s"
@@ -7305,7 +7313,7 @@ msgid "Removed from the %(listing)s."
 msgstr "Dejó de aparecer en el %(listing)s."
 
 #. %(source)s is who keeps the schedule, such as a school district's name.
-#: site/templates/macros.html
+#: pipeline/meeting_status.py site/templates/macros.html
 #, python-format
 msgid "Removed from the %(source)s schedule"
 msgstr "Ya no está en el calendario de %(source)s"
@@ -7456,7 +7464,7 @@ msgstr ""
 msgid "Requests, past 12 months"
 msgstr "Solicitudes, últimos 12 meses"
 
-#: site/templates/macros.html
+#: pipeline/meeting_status.py site/templates/macros.html
 msgctxt "meeting"
 msgid "Rescheduled"
 msgstr "Reprogramada"
@@ -11222,7 +11230,7 @@ msgstr ""
 "grabación. “none”: sin verificar, o actas resumidas antes de que cada decisión se comparara con "
 "las palabras de las actas."
 
-#: pipeline/build_site.py
+#: pipeline/build_site.py pipeline/meeting_status.py
 msgid "city calendar"
 msgstr "calendario de la ciudad"
 

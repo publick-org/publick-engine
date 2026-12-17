@@ -23,6 +23,7 @@ import re
 import unicodedata
 from urllib.parse import quote
 
+from pipeline import meeting_status
 from pipeline import streets as streets_mod
 
 # The words of a question, and others that say nothing about what's searched for, in each language the site has,
@@ -78,17 +79,18 @@ def street_answers(index: dict, prefix: str) -> list[dict]:
 
 
 def board_answers(boards: list[dict], today: str, prefix: str) -> list[dict]:
-    """Each board with meetings, with the day it meets next or last met, linked to its page: a meeting cancelled or
-    postponed isn't one it meets. A board's name in English is a name of it too, on another language's site."""
+    """Each board with meetings, with the day it meets next or last met, linked to its page: a meeting to come that
+    isn't still on (pipeline/meeting_status.py: called off, taken off the town's listing, or doubtful) isn't one it
+    meets, and one cancelled or postponed isn't one it met. A board's name in English is a name of it too, on another
+    language's site."""
     out = []
     for b in boards:
         answer = {"k": "board", "n": b["name"], "u": prefix + b["url"]}
         if b.get("name_en") and b["name_en"] != b["name"]:
             answer["a"] = [b["name_en"]]
-        held = [m for m in b["meetings"] + ([b["next"]] if b.get("next") else [])
-                if m.get("status", "scheduled") not in ("cancelled", "postponed")]
-        upcoming = [m["date"] for m in held if m["date"] >= today]
-        past = [m["date"] for m in held if m["date"] < today]
+        meetings = b["meetings"] + ([b["next"]] if b.get("next") else [])
+        upcoming = [m["date"] for m in meetings if m["date"] >= today and meeting_status.still_on(m)]
+        past = [m["date"] for m in meetings if m["date"] < today and not meeting_status.called_off(m)]
         if upcoming:
             answer["next"] = min(upcoming)
         if past:

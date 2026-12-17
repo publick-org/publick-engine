@@ -15,6 +15,7 @@ from defusedxml import ElementTree as ET
 
 from pipeline import build_site, digest
 from pipeline import search_index as site_search
+from site_checks import still_on
 from site_checks.conftest import BROWSER_PATHS, PREFIXES, time_limit
 
 WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"]
@@ -246,6 +247,13 @@ def test_no_board_is_named_for_a_date(site_dir):
     slugs = set(re.findall(r'href="/meetings/boards/([^/"]+)/"', html.read_text(encoding="utf-8")))
     dated = sorted(s for s in slugs if BOARD_DATE.search(s))
     assert not dated, "board pages named for a date:\n" + "\n".join(f"/meetings/boards/{s}/" for s in dated)
+
+
+def test_no_meeting_that_is_off_is_named_as_on(site_dir):
+    """A meeting cancelled, postponed, taken off the town's listing, or doubted by a correction is never confirmed
+    in a meetings calendar file, nor a board's "Next meeting", in any language (site_checks/still_on.py)."""
+    problems = still_on.site_problems(site_dir, PREFIXES.values())
+    assert not problems, "meetings named as on that aren't:\n" + "\n".join(problems)
 
 
 def test_officials_page_says_why_there_is_no_ward_map(site_dir, config):

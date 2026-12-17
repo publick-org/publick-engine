@@ -3,7 +3,7 @@ Facebook, in a message, or anywhere else that draws a preview.
 
 A 1200 x 630 PNG in the site's masthead style: the board, the date and time, and what the
 meeting will take up or decided (the AI summary's headline, labeled as one), or that it was
-cancelled. The town's main color is the band across the top, its name, and the rule; the text is
+cancelled, taken off the town's listing, or may not take place, as its page says. The town's main color is the band across the top, its name, and the rule; the text is
 the site's ink and grays, which read better than a town color at these sizes. The town's own share image (pipeline/make_share_image.py) is every other page's.
 Cards are drawn for meetings from CARD_DAYS ago on, the ones people share; older meetings keep
 the town's image. They're English only: another language's pages keep the town's image too.
@@ -24,6 +24,7 @@ from datetime import date, timedelta
 from html import escape
 from pathlib import Path
 
+from pipeline import meeting_status
 from pipeline.config import INK, colors
 
 # Meetings this many days back, and every later one, get a card. The summaries' remake_since
@@ -49,6 +50,9 @@ def card(m: dict, today: date, domain: str, when: str) -> dict | None:
         kicker, headline, foot = "What was decided", ms["headline"], f"AI summary of the minutes · {domain}"
     elif rs:
         kicker, headline, foot = "What happened", rs["headline"], f"AI summary of the recording · {domain}"
+    elif not meeting_status.still_on(m):
+        # Taken off the town's listing, or most likely not taking place: as its page says, never "Coming up".
+        kicker, headline, foot = " · ".join(meeting_status.flags(m)), "", domain
     elif pv:
         kicker, headline, foot = "On the agenda", pv["headline"], f"AI summary of the agenda · {domain}"
     else:
