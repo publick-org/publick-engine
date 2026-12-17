@@ -961,6 +961,129 @@ def test_parts_are_at_most_200_pages_and_22_mb(monkeypatch):
         summarize.part_ranges(blank_pdf(2), 2)
 
 
+# ---- Parts sized under the long-prompt price's threshold (long_prompt_tokens) ----
+
+LONG = {"input_price": 0.1, "output_price": 0.5, "long_prompt_tokens": 100_000, "long_input_price": 0.5,
+        "long_output_price": 2.5}
+
+
+def test_a_pdf_estimated_over_the_long_prompt_threshold_is_summarized_in_parts():
+    # A blank page is sent whole, as a PDF: 1,500 tokens and 3,000 a page.
+    assert summarize.estimated_input_tokens("minutes", 33, blank_pdf(33)) == 100_500
+    assert summarize.in_parts("minutes", blank_pdf(33), 33, LONG)
+    assert not summarize.in_parts("minutes", blank_pdf(32), 32, LONG)
+    # Without all three long-prompt keys there's no threshold: cut by pages and bytes alone, as before.
+    assert not summarize.in_parts("minutes", blank_pdf(150), 150, {"input_price": 0.1, "output_price": 0.5})
+    assert not summarize.in_parts("minutes", blank_pdf(150), 150, {**LONG, "long_input_price": None})
+    assert summarize.in_parts("minutes", blank_pdf(201), 201, {"input_price": 0.1, "output_price": 0.5})
+    # Never a transcript, nor a PDF whose pages can't be counted.
+    assert not summarize.in_parts("recording", "x".encode() * 2_000_000, 167, LONG)
+    assert not summarize.in_parts("minutes", blank_pdf(150), None, LONG)
+    assert summarize.part_prompt_tokens(LONG) == 80_000 and summarize.part_prompt_tokens({}) is None
+
+
+def test_parts_are_sized_under_the_threshold_with_a_margin():
+    pdf = blank_pdf(100)
+    parts = summarize.part_ranges(pdf, 100, "minutes", 80_000)
+    # 301,500 tokens in all: four runs of 25 pages, 76,500 tokens each.
+    assert [(first, last) for first, last, _ in parts] == [(1, 25), (26, 50), (51, 75), (76, 100)]
+    assert all(summarize.estimated_input_tokens("minutes", last - first + 1, content) <= 80_000
+               for first, last, content in parts)
+    # Without a threshold, by pages and bytes alone.
+    assert [(first, last) for first, last, _ in summarize.part_ranges(pdf, 100)] == [(1, 100)]
+
+
+def test_a_run_of_pages_estimated_over_it_is_halved(monkeypatch):
+    """Pages 1 to 3 are heavy (30,000 tokens each, marked by their width), the rest light (1,000): the first run of
+    pages is over, and halved until each part is under, down to a page."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    writer = PdfWriter()
+    for n in range(10):
+        writer.add_blank_page(width=600 if n < 3 else 612, height=792)
+    out = io.BytesIO()
+    writer.write(out)
+    pdf = out.getvalue()
+
+    def estimate(kind, pages, content=None, sizes=None):
+        return sum(30_000 if p.mediabox.width == 600 else 1_000 for p in PdfReader(io.BytesIO(content)).pages)
+    monkeypatch.setattr(summarize, "estimated_input_tokens", estimate)
+    parts = summarize.part_ranges(pdf, 10, "minutes", 50_000)
+    assert [(first, last) for first, last, _ in parts] == [(1, 1), (2, 2), (3, 4), (5, 8), (9, 10)]
+    # A page alone over it is a part of its own.
+    assert [(f, l) for f, l, _ in summarize.part_ranges(pdf, 10, "minutes", 20_000)][:3] == [(1, 1), (2, 2), (3, 3)]
+
+
+def test_parts_too_many_under_the_threshold_are_cut_by_pages_and_bytes(monkeypatch):
+    monkeypatch.setattr(summarize, "MAX_PARTS", 5)
+    pdf = blank_pdf(100)
+    # 301,500 tokens in parts of at most 10,000 would be 51: cut as without a threshold.
+    assert [(first, last) for first, last, _ in summarize.part_ranges(pdf, 100, "minutes", 10_000)] == [(1, 100)]
+    # As few as fit, but halving takes them past it: the same.
+    assert [(first, last) for first, last, _ in summarize.part_ranges(pdf, 100, "minutes", 61_000)] == [(1, 100)]
+
+
+def summary_requests(client):
+    """The summary requests a run sent (its parts', and their combining), without a scan's transcription."""
+    return [c for c in client.calls if c not in transcription_requests(client)]
+
+
+def test_a_run_sends_a_document_over_the_threshold_in_parts_sized_under_it(tmp_path):
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, blank_pdf(40))
+    client = FakeAnthropic()
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)
+    assert result["summarized"] == 1 and result["errors"] == []
+    calls = summary_requests(client)
+    prompts = [call["messages"][0]["content"][-1]["text"] for call in calls[:2]]
+    assert [re.search(r"its pages (\d+) to (\d+) of (\d+)", p).groups() for p in prompts] == [
+        ("1", "20", "40"), ("21", "40", "40")]
+    assert len(calls) == 3 and "Part 2, pages 21 to 40:" in calls[2]["messages"][0]["content"][0]["text"]
+    assert [e["kind"] for e in logged(tmp_path) if e["kind"] != "transcript"] == ["part", "part", "summary"]
+    assert "fact_check" in saved(tmp_path, sha)
+    entry = summarize.parts_entry(tmp_path, sha)
+    assert entry["prompt_tokens"] == 80_000 and [p[:2] for p in entry["parts"]] == [[1, 20], [21, 40]]
+    # Under the threshold: one request, as before.
+    config = haiku(load_config("gloucester"))
+    minutes_town(tmp_path / "b", blank_pdf(32))
+    client = FakeAnthropic()
+    assert summarize.run(config, client, tmp_path / "b", limit=50, now=FETCHED_AT)["summarized"] == 1
+    (call,) = summary_requests(client)
+    assert "its pages" not in call["messages"][0]["content"][-1]["text"]
+
+
+def test_a_document_cut_before_parts_were_sized_by_tokens_is_cut_again(tmp_path):
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, blank_pdf(250))
+    # Cut by pages alone, with a part's summary kept: neither fits the threshold's parts.
+    summarize.save_parts_entry(tmp_path, sha, {"pages": 250, "parts": [[1, 200, None], [201, 250, None]],
+                                               "results": {"x": {"1": FakeAnthropic.MINUTES}}})
+    client = FakeAnthropic()
+    assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
+    entry = summarize.parts_entry(tmp_path, sha)
+    assert entry["prompt_tokens"] == 80_000 and len(entry["parts"]) == 10 and len(summary_requests(client)) == 11
+
+
+def test_a_batch_leaves_a_document_over_the_threshold_to_be_sent_in_parts(tmp_path):
+    config = haiku(load_config("gloucester"))
+    minutes_town(tmp_path, blank_pdf(40))
+    client = FakeAnthropic()
+    result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT, batch=True)
+    assert result["summarized"] == 1 and len(summary_requests(client)) == 3
+    assert not (tmp_path / summarize.BATCH_FILE).exists()
+
+
+def test_the_evaluation_sets_summarize_in_parts_where_a_run_would():
+    client = FakeAnthropic()
+    result, _, parts = summarize.summarize_document(client, "claude-haiku-5-5", "minutes", blank_pdf(40), "Council",
+                                                    "2026-07-28", LONG, "high")
+    assert parts == 2 and len(client.calls) == 3 and result["headline"] == FakeAnthropic.MINUTES["headline"]
+    client = FakeAnthropic()
+    assert summarize.summarize_document(client, "claude-haiku-5-5", "minutes", blank_pdf(40), "Council", "2026-07-28",
+                                        {"input_price": 0.1, "output_price": 0.5})[2] == 0
+    assert len(client.calls) == 1
+
+
 def test_a_document_that_would_take_too_many_parts_is_said_once_and_left_out(tmp_path, monkeypatch):
     config = load_config("gloucester")
     sha = minutes_town(tmp_path, blank_pdf(450))
