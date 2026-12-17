@@ -780,6 +780,19 @@ def test_an_agenda_posted_a_day_after_its_link_is_saved(stamford, tmp_path):
     assert STEERING_PDF in second.urls and len(next(iter(load_store(tmp_path).values()))["agendas"]) == 1
 
 
+def test_a_link_that_fails_on_every_run_keeps_the_day_its_errors_began(stamford, tmp_path):
+    """The meetings status keeps errors_since, as a platform reader's does, so the daily alert names a link that
+    fails on every run (pipeline/alerts.py reader_errors()) rather than only warning in each run's log."""
+    broken = {STEERING_PDF: FetchError(f"{STEERING_PDF}: HTTP 500", status=500)}
+    assert fetch_meetings.run(stamford, Answers(feed(STEERING_AGENDA), broken), tmp_path, now=at(12))["errors_since"] == (
+        "2026-12-12")
+    assert fetch_meetings.run(stamford, Answers(feed(STEERING_AGENDA), broken), tmp_path, now=at(14))["errors_since"] == (
+        "2026-12-12")
+    # Saved at last: a run without errors keeps none. The status keeps the run's own time apart from its calendars'.
+    clean = fetch_meetings.run(stamford, FeedAndFiles(feed(STEERING_AGENDA)), tmp_path, now=at(15))
+    assert "errors_since" not in clean and clean["run_at"].startswith("2026-12-15")
+
+
 def test_a_sites_refusal_of_the_reader_is_tried_again(stamford, tmp_path):
     from pipeline.http import BrowserCheck
     refused = Answers(feed(STEERING_AGENDA), {STEERING_PDF: BrowserCheck(f"{STEERING_PDF}: a browser check",

@@ -66,6 +66,7 @@ from pipeline.documents import open_documents
 from pipeline.files import save_json
 from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, RateLimited, Refused, note_failed_source, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
+from pipeline.meeting_reader import errors_since
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
                                     save_store, slugify, unique_slug)
 
@@ -1526,8 +1527,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # "checked" date and the stale-data alert (pipeline/freshness.py) notice
     # one calendar failing day after day. One never checked counts from the last update.
     since_last = previous.get("updated_at", stamp)
+    # The day the runs started having errors, one after another (as a platform reader's status keeps it,
+    # pipeline/meeting_reader.py), for the daily alert (pipeline/alerts.py reader_errors()): a calendar's link that
+    # fails on every run is named after a week, not only warned of in each run's log.
+    failing_since = errors_since({"errors": errors}, previous, today.isoformat())
     status = {
         "updated_at": min([checked[n]["updated_at"] if n in checked else since_last for n in names], default=stamp),
+        # This run's time, whatever the calendars': what's said of the run (its errors) is this run's
+        # (pipeline/document_gaps.py readers_health()).
+        "run_at": stamp,
         "listed_in_feed": sum(checked[n]["listed"] for n in names if n in checked and n not in failed),
         "calendars": checked,
         "new_meetings": new_count,
@@ -1547,6 +1555,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "agendas_revised": sum(h["field"] == "agenda" and h["at"] == stamp for m in store.values() for h in m.get("history", [])),
         "requests": getattr(client, "request_count", None),
         "errors": errors,
+        **({"errors_since": failing_since} if failing_since else {}),
         "failed_calendars": failed,
         **({"refused_calendars": refused} if refused else {}),
         # Calendars that list meetings but whose documents have stopped coming (quiet_calendars()).

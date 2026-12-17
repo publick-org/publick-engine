@@ -88,6 +88,8 @@ KINDS = {
     "count_error": "couldn't be counted",
     "read_failures": "a jump in documents that couldn't be read, to check",
     "reader_errors": "errors on every run for a week or more, to check",
+    "rejected_links": "a jump in links left out of a calendar feed, to check",
+    "past_waiting": "past agendas waiting to be read, and not going down",
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
@@ -115,11 +117,20 @@ NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site
 # How a line names what a check to make is about.
 REVIEWED = {"correction": "Corrections", "agenda_actions": "Agenda item actions", "filed_by_title": "Listings",
             "count_error": "Watched counts", "library_names": "Document libraries", "read_failures": "Documents read",
-            "reader_errors": "Readers' errors"}
+            "reader_errors": "Readers' errors", "rejected_links": "Calendar feeds' links"}
+# How a line names what a calendar's waiting past agendas are about.
+PAST_AGENDAS = "Past agendas"
 # Days a reader's runs have had errors, one after another (its status's errors_since, kept in the run record's
 # documents, pipeline/document_gaps.py), before the alert asks a person to look: past a week, a file or page that
 # fails on every run, not one that failed once and is tried again (pipeline/revize.py RETRY_GIVEN_UP_DAYS).
 ERROR_DAYS = 7
+# Days a calendar's past agendas waiting to be read (meetings/status.json past_waiting) may stay above zero without
+# going below the fewest it had in that time before the alert names it (calendar_findings()): a run asks for up to its
+# limit, newest first, so a backlog that's read goes down run after run, and a new town's first one shrinks each day.
+PAST_WAITING_DAYS = 3
+# The kinds of problem that list a town in the daily alert on their own, whatever its last update
+# (listed_alone(), pipeline/network.py behind()): each says something's wrong while the town's update is still good.
+LISTED_ALONE = ("documents_missing", "downloads_failing", "reader_errors", "rejected_links", "past_waiting")
 # The kinds of refusal a step's result lists the addresses of, each under its own name (pipeline/browser_checks.py).
 REFUSALS = ("browser_check", "network_block")
 # The steps that put the site up.
@@ -396,6 +407,16 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
     errors = reader_errors(documents.get("reader_errors"), (record.get("finished_at") or "")[:10])
     if errors:
         add(problem("reader_errors|reader_errors", REVIEWED["reader_errors"], "reader_errors", REVIEW, "; ".join(errors)))
+    findings: dict[str, list[str]] = {}
+    for kind, detail in calendar_findings(record):
+        findings.setdefault(kind, []).append(detail)
+    if findings.get("rejected_links"):
+        add(problem("rejected_links|rejected_links", REVIEWED["rejected_links"], "rejected_links", REVIEW,
+                    "; ".join(findings["rejected_links"])))
+    if findings.get("past_waiting"):
+        # Agendas the site doesn't have, and each a day nearer leaving the window they're read in: a source falling
+        # behind, not a check to make.
+        add(problem("past_waiting|past_waiting", PAST_AGENDAS, "past_waiting", DOCUMENT, "; ".join(findings["past_waiting"])))
     for label in record.get("failing") or []:
         add(problem(f"figure:{label}|checks_failing", label, "checks_failing", DOCUMENT, f"{label}: checks failing"))
     corrections = record.get("corrections") or []
@@ -440,6 +461,63 @@ def reader_errors(readers, day: str) -> list[str]:
         if days >= ERROR_DAYS:
             found.append(f"{name}: {r.get('errors')} errors in its last run, and errors on every run since {since}")
     return found
+
+
+def calendar_findings(record: dict) -> list[tuple[str, str]]:
+    """(kind, the town's detail) for each of its calendars whose counts in the run record (calendar_feeds,
+    pipeline/network.py calendar_feeds()) say to look: links left out for a reason (rejected_links) that jumped above
+    the count before (a baseline kept below the count while the jump lasts), and past agendas waiting (past_waiting)
+    that haven't gone below the fewest they were for PAST_WAITING_DAYS by the record's run. None from a record
+    without them."""
+    feeds = record.get("calendar_feeds")
+    if not isinstance(feeds, dict):
+        return []
+    at = parse(record.get("finished_at"))
+    found = []
+    for name, feed in sorted(feeds.items()):
+        if not isinstance(feed, dict):
+            continue
+        rejected = feed.get("rejected") if isinstance(feed.get("rejected"), dict) else {}
+        jumps = [f"{why} {r['baseline']} to {r['count']}" for why, r in sorted(rejected.items())
+                 if isinstance(r, dict) and isinstance(r.get("count"), int) and isinstance(r.get("baseline"), int)
+                 and r["count"] > r["baseline"]]
+        if jumps:
+            found.append(("rejected_links", f"{name}: links left out, by reason: {', '.join(jumps)}, of "
+                                            f"{feed.get('listed', 0)} listings"))
+        waiting, low, since = feed.get("past_waiting"), feed.get("past_low"), parse(feed.get("past_low_since"))
+        if (isinstance(waiting, int) and waiting > 0 and isinstance(low, int) and at and since
+                and at - since >= timedelta(days=PAST_WAITING_DAYS)):
+            found.append(("past_waiting", f"{name}: {waiting} past agendas waiting to be read, none fewer than {low} "
+                                          f"since {since.date()}"))
+    return found
+
+
+def listed_alone(record: dict) -> list[str]:
+    """What in a town's run record lists it in the daily alert even when its update is good (pipeline/network.py
+    behind()), as the alert's table words it, by kind (LISTED_ALONE): a source whose documents went missing, or
+    whose files stopped downloading (an update step that failed with that kind, of its own or a source it noted, or
+    a reader's finding in the record's documents); readers whose runs have had errors on every run for ERROR_DAYS
+    (reader_errors()); and its calendars' findings (calendar_findings())."""
+    found: list[str] = []
+    kinds: set[str] = set()
+    for step in (record.get("update") or {}).get("steps") or []:
+        if step.get("ok", True):
+            continue
+        noted = [n for n in step.get("failed_sources") or [] if isinstance(n, dict) and n.get("kind") in LISTED_ALONE]
+        for n in noted:
+            kinds.add(n["kind"])
+            found.append(f"{step['name']}: {n.get('name') or n.get('table')}: {kind_text(n['kind'])}")
+        if not noted and step.get("error_kind") in LISTED_ALONE:
+            kinds.add(step["error_kind"])
+            found.append(f"{step['name']}: {kind_text(step['error_kind'])}")
+    documents = record.get("documents") if isinstance(record.get("documents"), dict) else {}
+    if "downloads_failing" not in kinds:
+        # A reader's finding with no failed step naming it, from its status: the same cause.
+        found += [f"{name}: {finding.get('files')} files given up since {finding.get('since')}"
+                  for name, finding in reader_findings(documents.get("downloads"), "failing")]
+    found += [f"reader errors: {e}" for e in reader_errors(documents.get("reader_errors"), (record.get("finished_at") or "")[:10])]
+    found += [detail for _, detail in calendar_findings(record)]
+    return [f.replace("|", "\\|") for f in found]
 
 
 def governing_text(result: dict | None) -> str | None:

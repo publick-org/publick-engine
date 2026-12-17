@@ -1222,6 +1222,11 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
         count_watched(result, town_dir / "data", previous, name)
+        try:
+            result["calendar_feeds"] = calendar_feeds(town_dir / "data", previous, result["finished_at"])
+        except Exception as e:  # noqa: BLE001 - counts for the alert; never a reason for the town's run to fail
+            print(f"::warning::{name}: calendar feeds not counted: {e!r}")
+            result["calendar_feeds"] = previous.get("calendar_feeds")
         # The platform each host the town's sources read was last seen on (pipeline/platforms.py), for the daily
         # alert's causes once a site stops answering: its pages' this run, its saved documents', and the last run's.
         result["platforms"] = town_platforms(town_dir / "data", previous, result)
@@ -1481,6 +1486,53 @@ def filed_by_title(data: Path, previous: dict, engine: str | None = None) -> dic
         found[name] = {"count": filed["count"], "listed": listed,
                        "baseline": base if jumped(filed["count"], base, listed) else filed["count"],
                        "rows": filed.get("rows") or []}
+    return found or None
+
+
+def calendar_feeds(data: Path, previous: dict, at: str) -> dict | None:
+    """What the daily alert reads of each of the city's calendars (pipeline/alerts.py calendar_findings()), from
+    data/meetings/status.json's calendars, as the alert job reads only run records: the listings it lists; the links
+    it left out by reason (rejected_links), each counted with the baseline it's compared with (jumped(), as
+    filed_by_title()'s: kept from run to run while the count stays a jump above it, else this run's count; a reason
+    the calendar's last count didn't have starts from 0, and a calendar's first count from itself); and its past
+    agendas waiting (past_waiting), with the fewest there have been since they were last none, and since when (at,
+    this run's time, when there are fewer than before). A calendar whose status this run didn't read again (its read
+    failed) keeps its last counts. None for a town with no calendars in its status."""
+    path = data / "meetings" / "status.json"
+    try:
+        status = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        status = {}
+    calendars = status.get("calendars") if isinstance(status, dict) and isinstance(status.get("calendars"), dict) else {}
+    before = previous.get("calendar_feeds") if isinstance(previous.get("calendar_feeds"), dict) else {}
+    found = {}
+    for name, checked in sorted(calendars.items()):
+        if not isinstance(checked, dict):
+            continue
+        last = before.get(name) if isinstance(before.get(name), dict) else {}
+        if last and last.get("checked_at") == checked.get("updated_at"):
+            found[name] = last  # its read failed this run: what it says is the last run's, counted then
+            continue
+        listed = checked.get("listed", 0)
+        rejected = checked.get("rejected_links") if isinstance(checked.get("rejected_links"), dict) else {}
+        counts = {why: len(names) for why, names in rejected.items() if isinstance(names, list)}
+        seen = last.get("rejected") if isinstance(last.get("rejected"), dict) else None
+        entry: dict = {"checked_at": checked.get("updated_at"), "listed": listed, "rejected": {}}
+        for why, count in sorted(counts.items()):
+            was = (seen or {}).get(why) or {}
+            base = was.get("baseline", was.get("count")) if was else (0 if seen is not None else None)
+            if count:
+                entry["rejected"][why] = {"count": count, "baseline": base if jumped(count, base, listed) else count}
+        waiting = checked.get("past_waiting")
+        if isinstance(waiting, int) and not isinstance(waiting, bool) and waiting > 0:
+            low = last.get("past_low") if isinstance(last.get("past_low"), int) else None
+            fewer = low is None or waiting < low
+            entry.update(past_waiting=waiting, past_low=waiting if fewer else low,
+                         past_low_since=at if fewer else last.get("past_low_since") or at)
+        elif isinstance(waiting, int):
+            entry["past_waiting"] = 0
+        # Kept for a calendar with nothing left out too, so a reason it starts having is counted from 0.
+        found[name] = entry
     return found or None
 
 
@@ -2056,9 +2108,11 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
     run counted something going wrong in its listings or agendas (filed_by_title_jumps(),
     agenda_action_problems()), or whose governing body matches no board its meetings are listed under
     (governing_body()), or whose last address alerts send failed or is overdue (alerts_send_problem(): only for a town
-    that still follows them, whose config is read for it), with what their last run says went wrong."""
+    that still follows them, whose config is read for it), or whose record says a source's documents went missing or
+    stopped downloading, a reader has had errors on every run for a week, or a calendar's links left out jumped or its
+    past agendas waiting aren't going down (alerts.listed_alone()), with what their last run says went wrong."""
     at = at or datetime.now(timezone.utc)
-    rows = []
+    rows, alone_rows = [], []
     unread = unread_records(root)
     statuses = first_fetches_statuses(root, [t for t in town_dirs(root) if t not in unread
                                              and not launched(run_record(root, t))])
@@ -2094,8 +2148,10 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
             continue  # being added, its first fetches going and not stuck: nothing for anyone to do yet
         if not launched(record) and not unlaunched and status is not ...:
             unlaunched = ["not launched"]  # kept in the bucket alone, its first fetches ended or failing
+        alone = alerts.listed_alone(record)
         if (not unlaunched and last and datetime.fromisoformat(last) >= at - timedelta(hours=hours) and not record.get("failing")
-                and not empty and not record.get("corrections") and not watched and not governing and not sending):
+                and not empty and not record.get("corrections") and not watched and not governing and not sending
+                and not alone):
             continue
         problems = [NO_MEETINGS] if empty else []
         problems += unlaunched
@@ -2108,6 +2164,7 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
         if len(corrections) > CORRECTIONS_LISTED:
             problems.append(f"and {len(corrections) - CORRECTIONS_LISTED} more corrections not shown")
         problems += watched
+        problems += alone
         if governing:
             problems.append("governing body: " + governing.replace("|", "\\|"))
         if sending:
@@ -2117,8 +2174,10 @@ def behind(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) 
             row["alerts_send_since"] = sending[1]  # when its sends started failing, or the last was tried, to date it by
         if unlaunched and isinstance(status, dict) and status.get("at"):
             row["first_fetches_at"] = status["at"]  # when its first fetches' state was last written, to date it by
-        rows.append(row)
-    return rows + failing_states(root) + gemini_refusals(root, hours, at)
+        # A town listed only for what its record says while its update is good comes after those that aren't
+        # updating, so the table's first rows (TABLE_ROWS) are the towns behind however many such findings there are.
+        (alone_rows if alone and problems == alone else rows).append(row)
+    return rows + failing_states(root) + gemini_refusals(root, hours, at) + alone_rows
 
 
 # A town's first fetches on AWS still "going" this long after their last run ended are taken as stuck.
@@ -2274,8 +2333,9 @@ def behind_text(rows: list[dict], hours: float, limit: int = TABLE_ROWS) -> str:
         return ""
     lines = [f"{len(rows)} of the network's towns need attention: no good update (published, with fresh data) "
              f"in the last {hours:g} hours, a figure source whose checks keep failing, a correction that's no longer "
-             f"shown and needs checking again, or a jump in listings filed by their title or a problem with agenda item "
-             f"actions in its last run. This issue is updated "
+             f"shown and needs checking again, a jump in listings filed by their title or a problem with agenda item "
+             f"actions in its last run, or a source whose documents or downloads stopped, a reader's errors on every "
+             f"run for a week, or a calendar's links left out or past agendas falling behind. This issue is updated "
              f"after each daily run and closed when every town is caught up.", "", "| Town | Last good update | Last run | What went wrong |", "|---|---|---|---|"]
     for r in rows[:limit]:
         what = ", ".join(r["problems"]) or "no run since"

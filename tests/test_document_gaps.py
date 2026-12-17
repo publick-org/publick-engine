@@ -161,6 +161,12 @@ def test_each_readers_failed_downloads_and_errors_are_counted(data_dir):
         "failed_files": {"https://x.gov/e.pdf": {**day, "tries": 3}}}))
     later = document_gaps.gaps(data_dir, today=TODAY)
     assert list(later["downloads"]) == list(later["reader_errors"]) == ["page_status"]
+    # The meetings status's updated_at is its calendar read longest ago: its run's own time (run_at) counts, so a
+    # calendar failing for a week doesn't hide the run's errors.
+    (data_dir / "meetings" / "status.json").write_text(json.dumps({
+        "updated_at": "2026-10-20T07:00:00-05:00", "run_at": "2026-11-02T07:00:00-05:00", "errors": ["x", "y"],
+        "errors_since": "2026-10-20", "calendars": {}}))
+    assert document_gaps.gaps(data_dir, today=TODAY)["reader_errors"]["status"] == {"errors": 2, "since": "2026-10-20"}
 
 
 def test_one_meeting_listed_twice_is_no_gap_once_it_is_listed_once(data_dir):
