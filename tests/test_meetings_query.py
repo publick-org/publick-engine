@@ -368,6 +368,8 @@ def test_search_decisions_takes_or_in_capitals_between_alternatives():
     assert m.search_decisions("pfas or joined")["count"] == 0  # or in lowercase is a word
     with pytest.raises(mq.QueryError):
         m.search_decisions(" OR ")
+    with pytest.raises(mq.QueryError, match="at most 8"):
+        m.search_decisions(" OR ".join(f"w{n}x" for n in range(9)))
 
 
 def test_search_decisions_refuses_too_many_towns_for_one_reading_files():

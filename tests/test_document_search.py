@@ -151,7 +151,11 @@ def test_match_query_takes_or_in_capitals_between_alternatives():
     assert ds.match_query('"this OR that" OR b') == '("this or that") OR ("b")'  # OR inside quotes is a word
     assert ds.match_query("a OR a") == '"a"'
     many = ds.match_query(" OR ".join(f"w{n}x" for n in range(12)))
-    assert many.count(") OR (") == ds.MAX_ALTERNATIVES - 1 and '"w11x"*' in many
+    # Only the first eight: never the rest joined to the last as words it must all have.
+    assert many.count(") OR (") == ds.MAX_ALTERNATIVES - 1 and "AND" not in many and '"w8x"*' not in many
+    assert ds.too_many_alternatives(" OR ".join("abc" for _ in range(9))) and not ds.too_many_alternatives("a OR b")
+    assert ds.match_query("zoning OR OR moratorium") == '("zoning"*) OR ("moratorium"*)'
+    assert ds.match_query("OR zoning OR") == '"zoning"*'
 
 
 def test_an_excerpt_of_an_or_search_needs_one_alternative_found_as_written():
@@ -350,7 +354,11 @@ def test_a_search_by_words_is_best_match_first_unless_asked_for_newest(tmp_path)
     archive = make(SearchReader(), tmp_path)
     assert archive.search("gloucester-ma", text="rental")["full_text"]["sort"] == "best match"
     assert archive.search("gloucester-ma", text="rental", sort="newest")["full_text"]["sort"] == "newest"
-    assert archive.search("gloucester-ma", text="rental OR conditions")["count"] == 3
+    # Each alternative alone: ordinance in two documents, wetlands in the third; both in none.
+    assert archive.search("gloucester-ma", text="ordinance wetlands")["count"] == 0
+    assert archive.search("gloucester-ma", text="ordinance OR wetlands")["count"] == 3
+    with pytest.raises(aq.QueryError, match="at most 8"):
+        archive.search("gloucester-ma", text=" OR ".join(f"w{n}x" for n in range(9)))
 
 
 def test_site_reader_streams_a_large_file_a_piece_at_a_time():

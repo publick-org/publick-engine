@@ -62,7 +62,8 @@ def search3(mount, text, **kw):
     db, stats = files.get("ma")
     from pipeline.meetings_query import _has_all
     return sq.search(db, stats, text, kw.get("towns"), kw.get("kind"), kw.get("start"), kw.get("end"),
-                     kw.get("board", []), kw.get("sort", "newest"), kw.get("limit", 20), _has_all)
+                     kw.get("board", []), kw.get("sort", "newest"), kw.get("limit", 20), _has_all,
+                     town_limit=kw.get("town_limit", sq.BY_TOWN_LIMIT))
 
 
 def keys(found):
@@ -117,7 +118,8 @@ def test_best_match_of_an_or_search_ranks_delta_rows_as_one_file_would(state):
 
 def test_by_town_counts_every_match_of_each_town_with_its_dates_and_best_match(state):
     mount, full, *_ = state
-    _, _, towns = search3(mount, "budget", limit=1)
+    _, _, (towns, matched) = search3(mount, "budget", limit=1)
+    assert matched == 2
     # alpha: a2 (re-dated, from the delta) and a3 (new); beta: b2 only, b1 being gone.
     assert [(t["town"], t["count"], t["newest"], t["oldest"]) for t in towns] == [
         ("alpha-ma", 2, "2026-12-12", "2026-12-10"), ("beta-ma", 1, "2026-11-20", "2026-11-20")]
@@ -129,26 +131,52 @@ def test_by_town_counts_every_match_of_each_town_with_its_dates_and_best_match(s
             "WHERE fulltext MATCH ? AND w.slug = ? ORDER BY bm25(fulltext) LIMIT 1", ('"budget"*', t["town"])).fetchone()
         assert t["best"]["key"] == want[0] and "town" not in t["best"] and "excerpt" not in t["best"]
     db.close()
-    assert [t["town"] for t in search3(mount, "budget", towns=["beta-ma"])[2]] == ["beta-ma"]
+    assert [t["town"] for t in search3(mount, "budget", towns=["beta-ma"])[2][0]] == ["beta-ma"]
+    # The first town_limit towns, and all of them counted.
+    few, matched = search3(mount, "budget", town_limit=1)[2]
+    assert [t["town"] for t in few] == ["alpha-ma"] and matched == 2
 
 
-def test_by_town_is_left_out_where_there_was_no_time_for_it(state, monkeypatch):
+@pytest.mark.parametrize("left", [0, 1])
+def test_by_town_comes_after_the_excerpts_and_is_left_out_where_time_runs_out(state, monkeypatch, left):
+    """The page and its excerpts are made first; by_town has what time is left, and is interrupted when it runs out
+    (left 1: a check that there's time, then the clock past the deadline at the first progress step)."""
     mount, *_ = state
-    def late(*a, **k):
-        raise sq.sqlite3.OperationalError("interrupted")
-    monkeypatch.setattr(sq, "by_town", late)
-    monkeypatch.setattr(sq.time, "monotonic", iter([0.0] + [1e9] * 1000).__next__)
+    clock = {"after": None}
+    real = sq.document_search._excerpts
+
+    def excerpts(query, texts, deadline):
+        got = real(query, texts, deadline)
+        clock["after"] = left
+        return got
+
+    def now():
+        if clock["after"] is None:
+            return 0.0
+        if clock["after"] > 0:
+            clock["after"] -= 1
+            return 0.0
+        return 1e9
+
+    monkeypatch.setattr(sq.document_search, "_excerpts", excerpts)
+    monkeypatch.setattr(sq.time, "monotonic", now)
+    monkeypatch.setattr(sq, "PROGRESS_STEPS", 1)
     found, total, towns = search3(mount, "budget")
     assert total == 3 and len(found) == 3 and towns is None
+    assert all("«budget»" in r["excerpt"] for r in found)
 
 
 def test_rescore_matches_bm25_for_a_phrase():
     db = sq.sqlite3.connect(":memory:")
     db.execute(f"CREATE VIRTUAL TABLE fulltext USING fts5(text, tokenize='{sq.TOKENIZER}')")
-    rows = {1: "The budget hearings were held.", 2: "Public hearing on the school budget", 3: "nothing here at all"}
+    rows = {1: "The budget hearings were held.", 2: "Public hearing on the school budget", 3: "nothing here at all",
+            4: "council council council moratorium", 5: "the council discussed a zoning moratorium"}
     db.executemany("INSERT INTO fulltext (rowid, text) VALUES (?, ?)", rows.items())
     db.execute("ATTACH ':memory:' AS d")
-    for phrase in ('"public hearing"', '"budget"*', '"public hearing" AND "budget"*'):
+    for phrase in ('"public hearing"', '"budget"*', '"public hearing" AND "budget"*',
+                   # A row with an alternative's words but not all of them: those count nothing in bm25().
+                   sq.guarded_query("council zoning OR moratorium"), sq.guarded_query("budget OR council moratorium"),
+                   sq.guarded_query("council OR council moratorium")):
         want = dict(db.execute("SELECT rowid, bm25(fulltext) FROM fulltext WHERE fulltext MATCH ?", (phrase,)))
         got = sq.rescore(db, phrase, {r: rows[r] for r in want}, {})
         assert got == pytest.approx(want, rel=1e-9, abs=1e-12), phrase
@@ -160,7 +188,7 @@ def test_filters(state):
     assert keys(run(mount, "budget", start="2026-12-11")[0]) == [("alpha-ma", "a3")]
     assert keys(run(mount, "budget", board=["school"])[0]) == [("beta-ma", "b2")]
     assert run(mount, "budget", kind="agenda") == ([], 0)
-    assert search3(mount, "budget", kind="agenda")[2] == []
+    assert search3(mount, "budget", kind="agenda")[2] == ([], 0)
 
 
 def test_short_words_are_whole_words():
@@ -204,6 +232,11 @@ def test_search_handler(state, monkeypatch):
     answer = sl.search({"state": "MA", "query": "budget", "limit": 2})
     assert answer["total"] == 3 and [r["key"] for r in answer["results"]] == ["a3", "a2"]
     assert [(t["town"], t["count"]) for t in answer["by_town"]] == [("alpha-ma", 2), ("beta-ma", 1)]
+    assert answer["towns_matched"] == 2 and answer["alternatives"] is True
+    one = sl.search({"state": "MA", "query": "budget", "limit": 2, "town_limit": 1})
+    assert [t["town"] for t in one["by_town"]] == ["alpha-ma"] and one["towns_matched"] == 2
+    for town_limit in (0, sl.MAX_TOWNS + 1, True, "5"):
+        assert sl.search({"state": "MA", "query": "budget", "town_limit": town_limit})["reason"] == "request"
     assert sl.search({"state": "MA", "query": "x", "limit": 500})["reason"] == "request"
     assert sl.search({"state": "Massachusetts"})["reason"] == "request"
     assert sl.search({"state": "ct", "query": "budget"})["reason"] == "unavailable"
@@ -302,7 +335,8 @@ def test_an_empty_town_filter_finds_nothing(state, monkeypatch):
     mount, *_ = state
     monkeypatch.setenv("STATE_SEARCH_FOLDER", str(mount))
     monkeypatch.setattr(sl, "_files", None)
-    assert sl.search({"state": "ma", "query": "budget", "towns": []}) == {"total": 0, "results": []}
+    assert sl.search({"state": "ma", "query": "budget", "towns": []}) == {"total": 0, "results": [],
+                                                                               "alternatives": True}
 
 
 def test_a_failed_connection_is_opened_again(state, monkeypatch):
@@ -313,3 +347,12 @@ def test_a_failed_connection_is_opened_again(state, monkeypatch):
     sl._files.get("ma")[0].close()
     assert sl.search({"state": "ma", "query": "budget"})["reason"] == "unavailable"
     assert sl.search({"state": "ma", "query": "budget"})["total"] == 3
+
+
+def test_by_town_gives_a_best_match_for_a_town_found_only_in_the_delta_past_its_candidates(state, monkeypatch):
+    mount, *_ = state
+    monkeypatch.setattr(sq, "DELTA_CANDIDATES", 0)
+    towns, matched = search3(mount, "budget")[2]
+    # alpha-ma's matches are both in the delta (a2 re-dated, a3 new), and none was a candidate.
+    alpha = next(t for t in towns if t["town"] == "alpha-ma")
+    assert matched == 2 and alpha["best"]["key"] in {"a2", "a3"}

@@ -80,17 +80,22 @@ def _tokens(text: str) -> list[str]:
 
 # Alternatives a search's words can give, joined by OR in capitals ("data center" OR moratorium): at most this many.
 MAX_ALTERNATIVES = 8
-# OR in capitals between words, outside "quotes".
-_OR = re.compile(r'\s+OR\s+(?=(?:[^"]*"[^"]*")*[^"]*$)')
+# OR in capitals between words (once or more: "a OR OR b" is a OR b), outside "quotes".
+_OR = re.compile(r'\s+(?:OR\s+)+(?=(?:[^"]*"[^"]*")*[^"]*$)')
 
 
 def alternatives(text: str | None) -> list[str]:
     """text's alternatives, where OR in capitals joins them ("data center" OR moratorium); text whole where it has no
-    OR. Those past MAX_ALTERNATIVES are joined to the last."""
-    parts = [p for p in _OR.split(f" {text or ''} ") if p.strip()]
-    if len(parts) > MAX_ALTERNATIVES:
-        parts = parts[:MAX_ALTERNATIVES - 1] + [" ".join(parts[MAX_ALTERNATIVES - 1:])]
-    return parts
+    OR. Only the first MAX_ALTERNATIVES are kept: the tools refuse more (too_many_alternatives())."""
+    return [p for p in _OR.split(f" {text or ''} ") if p.strip()][:MAX_ALTERNATIVES]
+
+
+def too_many_alternatives(text: str | None) -> str | None:
+    """Why text can't be searched, where it has more alternatives than MAX_ALTERNATIVES; None where it can."""
+    n = len([p for p in _OR.split(f" {text or ''} ") if p.strip()])
+    if n > MAX_ALTERNATIVES:
+        return f"OR joins at most {MAX_ALTERNATIVES} alternatives; this has {n}."
+    return None
 
 
 def match_query(text: str | None) -> str | None:

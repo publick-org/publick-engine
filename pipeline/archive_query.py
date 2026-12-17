@@ -131,7 +131,8 @@ class StateSearch:
         if not self.function:
             raise StateUnavailable("it isn't set up for this server")
         event = {"state": state, "query": text, "towns": towns, "kind": kind, "start": start, "end": end,
-                 "board": board, "sort": sort, "limit": limit, "seconds": STATE_FUNCTION_SECONDS}
+                 "board": board, "sort": sort, "limit": limit, "seconds": STATE_FUNCTION_SECONDS,
+                 "town_limit": BY_TOWN_LIMIT}
 
         def invoke():
             answer = self.client().invoke(FunctionName=self.function, InvocationType="RequestResponse",
@@ -159,6 +160,8 @@ class StateSearch:
             raise StateUnavailable("it answered with an error" + (f" ({why})" if isinstance(why, str) else ""))
         if not isinstance(out.get("total"), int) or not isinstance(out.get("results"), list):
             raise StateUnavailable("its answer wasn't one this reads")
+        if len(document_search.alternatives(text)) > 1 and out.get("alternatives") is not True:
+            raise StateUnavailable("its release reads OR as a word, not as alternatives")
         return out
 
 
@@ -303,6 +306,9 @@ class Archive:
     def search(self, town: str | None, text: str | None = None, board: str | None = None,
                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                limit: int = 20, sort: str | None = None, state: str | None = None) -> dict:
+        why = document_search.too_many_alternatives(text)
+        if why:
+            raise QueryError(why)
         start, end = _dates(date_from, date_to)
         kind = (kind or "").strip().lower() or None
         if kind and kind not in SEARCH_KINDS:
@@ -561,7 +567,8 @@ class Archive:
             matched = [_state_town(t) for t in answer["by_town"]
                        if isinstance(t, dict) and t.get("town") in listed and isinstance(t.get("best"), dict)
                        and isinstance(t["best"].get("sha256"), str)]
-            out["towns_matched"] = len(matched)
+            counted = answer.get("towns_matched")
+            out["towns_matched"] = counted if isinstance(counted, int) and counted >= len(matched) else len(matched)
             out["by_town"] = matched[:BY_TOWN_LIMIT]
         out.update({"documents": documents[:limit],
                     "full_text": {"searched": True, "sort": sort,

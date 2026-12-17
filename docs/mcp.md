@@ -149,7 +149,7 @@ until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recent
 first. A search there matches every word of three letters or more as the start of a word (porter-stemmed:
 "rental" finds "rentals"), a shorter one whole ("a" doesn't match every word starting with "a"), and each
 "quoted phrase" as it stands, in SQLite's FTS5. `OR` in capitals between words gives alternatives, at most
-eight (`MAX_ALTERNATIVES`): `"data center" OR moratorium` finds a document with either, and
+eight (`MAX_ALTERNATIVES`; a search with more is refused): `"data center" OR moratorium` finds a document with either, and
 `zoning appeal OR zoning variance` one with both words of either side; `or` in lower case, or inside quotes, is a
 word. A search by words lists best match first (bm25), or newest first with `sort: "newest"`; and gives each
 match's snippet with the words marked «like this». A snippet is cut from the text in Python, where the most of
@@ -180,10 +180,14 @@ matches them (a word of one or two letters whole).
 The answer also gives `by_town`: each town with a matching document, most matches first, with how many of its
 documents match (every one, not capped as `count` is), the newest and oldest dates, and its best match (by bm25,
 the delta's scored as the base would score them), with the fields a document has but its snippet. At most
-`BY_TOWN_LIMIT` (50) towns are given; `towns_matched` counts them all. A town not in it has no matching document
-in the state's files, within the board, kind and dates asked for. The function counts them in one more pass over
-the matches, inside its time; where there's no time left for it, or the function is from a release before it,
-the answer has no `by_town`.
+`BY_TOWN_LIMIT` (50) towns are given (the server asks the function for that many, `town_limit`); `towns_matched`
+counts them all. A town not in it has no matching document in the state's files, within the board, kind and dates
+asked for. The function counts the towns and their dates in one grouped pass over the matches, after the page and
+its snippets, and reads bm25 only for the rows of the towns it gives; where there's no time left for it, or the
+function is from a release before it, the answer has no `by_town`.
+
+A function from a release before `OR` reads it as a word, so it doesn't say `alternatives` in its answer; a
+search with `OR` that it answers is searched town by town instead (below).
 
 Where the function isn't set (the variable unset, as for a server run by hand), answers with an error, fails,
 or doesn't answer within 15 seconds (`STATE_SEARCH_SECONDS`), the state is searched town by town instead, and

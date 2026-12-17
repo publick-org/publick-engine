@@ -52,7 +52,7 @@ import requests
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as ET
 
-from pipeline.document_search import alternatives
+from pipeline.document_search import alternatives, too_many_alternatives
 
 NETWORK = "https://publick.org"
 # The documents host, where each state's public coverage file is (coverage/<st>.json).
@@ -551,6 +551,9 @@ class Meetings:
     def search_decisions(self, text: str, town: str | None = None, state: str | None = None,
                          kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                          limit: int = 25) -> dict:
+        why = too_many_alternatives(text)
+        if why:
+            raise QueryError(why)
         groups = _any_of(text)
         if not groups:
             raise QueryError("Give some words to search the decisions for, such as \"short-term rentals\".")
