@@ -18,7 +18,9 @@ when its content changed. Minutes, where the district posts them on BoardBook
 new version when their content changes. Newest meetings first, until a run
 has saved max_documents_per_run (default 60). A cancelled meeting's documents
 aren't read. An upcoming meeting that leaves the page is marked as no longer
-listed.
+listed, unless the page is short (pipeline/listing_guard.py: it lists no
+meetings, or far fewer than on the last run, or would take off most of those
+ahead): then its meetings are kept as they were and the step fails.
 
 Meetings with no board are listed in the run's summary, not guessed at.
 
@@ -33,7 +35,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import boardbook, meeting_reader
+from pipeline import boardbook, listing_guard, meeting_reader
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -136,6 +138,9 @@ def read(job: Run) -> dict:
     found, unrecognized = boardbook.parse_listing(page, settings)
     if not found and boardbook.TABLE.search(page) is None:
         raise FetchError(f"{settings['page_url']}: no table of meetings on the page")
+    # The page's meetings, judged against the last run's before it takes meetings off (pipeline/listing_guard.py).
+    listings = listing_guard.Listings(previous, [settings["page_url"]])
+    listings.read(settings["page_url"], len(found))
 
     created, listed, items = 0, set(), {}
     for item in found:
@@ -157,14 +162,15 @@ def read(job: Run) -> dict:
         listed.add(meeting["id"])
         items[meeting["id"]] = item
 
+    # An upcoming meeting no longer listed was most likely called off or moved.
+    listings.unlist((m for m in store.values() if m.get("source") == boardbook.SOURCE), listed, today, stamp,
+                    lambda m: settings["page_url"])
+
     errors, counts = [], {"added": 0, "changed": 0, "checked": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
         if meeting.get("source") != boardbook.SOURCE or meeting["date"] < since:
             continue
-        # An upcoming meeting no longer listed was most likely called off or moved.
-        if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
-            merge(meeting, {"listed": False}, stamp, track=True)
         item = items.get(meeting["id"])
         if item is None or meeting["status"] == "cancelled":
             continue
@@ -195,6 +201,7 @@ def read(job: Run) -> dict:
         # Meetings with no board: add their name, or words in it, to [boardbook_meetings.bodies] if they're a board's.
         **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
+        **listings.status(),
     }
     return status
 

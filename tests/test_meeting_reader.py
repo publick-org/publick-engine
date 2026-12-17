@@ -89,6 +89,22 @@ def test_a_readers_own_checks_decide_the_step(made):
     assert checked == [{"errors": []}]
 
 
+def test_a_short_listing_fails_the_step(made, capsys, monkeypatch, tmp_path):
+    """A listing that answered short (pipeline/listing_guard.py) fails the step, noted for the daily alert as the
+    reader's error, whichever reader read it."""
+    failed = tmp_path / "failed.tsv"
+    monkeypatch.setenv("PUBLICK_FAILED_SOURCES", str(failed))
+    short = {"short_listings": {"https://portal.example/": {"listed": 0, "before": 12, "taking_off": 3,
+                                                            "upcoming": 3, "runs": 1, "on": "2026-10-01"}},
+             "errors": []}
+    reader = Reader("example_meetings", "example", "The example portal")
+    assert meeting_reader.main(reader, lambda *a: short, None) == 1
+    assert ("::error::https://portal.example/ would take off 3 of its 3 upcoming meetings, listing 0 meetings where it "
+            "listed 12") in capsys.readouterr().out
+    assert failed.read_text().split("\t")[2] == "reader_error"
+    assert meeting_reader.main(reader, lambda *a: {**short, "short_listings": {}}, None) == 0
+
+
 def test_each_readers_table_is_its_sources():
     """A reader's table is the one pipeline/meeting_sources.py names for its source, the one place a source is named."""
     import importlib

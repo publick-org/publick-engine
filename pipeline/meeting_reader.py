@@ -5,7 +5,7 @@ Each fetch_*_meetings.py module reads one platform's listing into the town's mee
 (pipeline/http.py vendor_client), and what its command line says. main() does the rest, the same
 for every platform: read the town's config, skip a town without the table, make the client, run, print the
 run's status, warn about what it couldn't place (new_names()) and its errors, and fail the step when the
-platform can't be read, or when it still lists meetings but its documents have stopped coming
+platform can't be read, when one of its listings answers short (pipeline/listing_guard.py), or when it still lists meetings but its documents have stopped coming
 (pipeline/documents_missing.py quiet_stretch(), judged from the store once the run is done: the status's
 documents_missing, the step's own kind of error).
 
@@ -24,7 +24,7 @@ from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import documents_missing, meeting_sources
+from pipeline import documents_missing, listing_guard, meeting_sources
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
@@ -180,6 +180,9 @@ def main(reader: Reader, run: Callable[[dict, object, Path], dict], doc: str | N
     for error in reader.errors(status):
         print(f"::warning::{error}")
     failed = reader.checks(config, status)
+    # A listing that answered short (pipeline/listing_guard.py) took none of its meetings off: the step fails.
+    failed = max(failed, listing_guard.checks(reader.table, config[reader.table].get("source_name") or reader.table,
+                                              status))
     if not reader.judges_documents and status.get("documents_missing"):
         note_failed_source(reader.table, config[reader.table].get("source_name") or reader.table,
                            kind=DOCUMENTS_MISSING)

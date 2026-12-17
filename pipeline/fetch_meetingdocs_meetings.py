@@ -18,7 +18,9 @@ posted, and again, as a new version with the change in the meeting's history, wh
 one is posted (a revised agenda, the minutes once adopted) and its content differs. Minutes
 posted as a Word file are saved as a PDF of their text. A cancelled meeting's documents
 aren't saved. Newest meetings first, until a run has saved max_documents_per_run (default
-60). An upcoming meeting that leaves the listing is marked as no longer listed.
+60). An upcoming meeting that leaves the listing that named it is marked as no longer listed, unless
+that listing is short (pipeline/listing_guard.py: it lists no meetings, or far fewer than on the last run,
+or would take off most of those ahead): then its meetings are kept as they were and the step fails.
 
 Meetings with no board are listed in the run's summary, not guessed at.
 
@@ -39,7 +41,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import documents_missing, meeting_reader, meetingdocs, wordfile
+from pipeline import documents_missing, listing_guard, meeting_reader, meetingdocs, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -129,11 +131,15 @@ def read(job: Run) -> dict:
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
 
     events, found, unnamed = {}, {}, {}
+    # Each listing, judged against the last run's before it takes meetings off (pipeline/listing_guard.py).
+    keys = [listing["page_url"] for listing in meetingdocs.listings(settings)]
+    listings, first = listing_guard.Listings(previous, keys), keys[0]
     for listing in meetingdocs.listings(settings):
         # One event can be on two pages as the listing moves between requests, or in two listings (a joint
         # meeting of two departments): kept as the first listing that names it does. One an earlier listing
         # left out (exclude_pattern) or couldn't name is this one's to name.
         read_now = {e["id"]: e for e in read_listing(client, listing, since) if since <= e["date"] <= until}
+        listings.read(listing["page_url"], len(read_now))
         for key, e in read_now.items():
             events.setdefault(key, e)
         candidates = [e for key, e in read_now.items() if key not in found]
@@ -164,6 +170,12 @@ def read(job: Run) -> dict:
 
     mark_fallbacks(store, settings)
 
+    # An upcoming meeting no longer listed was most likely called off or moved: judged by the listing that named it
+    # (one recorded before records named their listing, or named by a listing no longer in the config, is the first
+    # listing's).
+    listings.unlist((m for m in store.values() if m.get("source") == meetingdocs.SOURCE and m["date"] >= since),
+                    set(listed), today, stamp, lambda m: m["listing_url"] if m.get("listing_url") in keys else first)
+
     errors, counts = [], {"added": 0, "changed": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
@@ -171,8 +183,6 @@ def read(job: Run) -> dict:
             continue
         # An upcoming meeting no longer listed was most likely called off or moved.
         if meeting["id"] not in listed:
-            if meeting["date"] >= today and meeting.get("listed", True):
-                merge(meeting, {"listed": False}, stamp, track=True)
             continue
         item = listed[meeting["id"]]
         if item["status"] == "cancelled":
@@ -214,6 +224,7 @@ def read(job: Run) -> dict:
         **({"documents_seen_at": seen_at} if seen_at else {}),
         # No document across more listed past events than the town's history makes likely (documents_missing()).
         **({"documents_missing": missing} if missing else {}),
+        **listings.status(),
     }
     return status
 

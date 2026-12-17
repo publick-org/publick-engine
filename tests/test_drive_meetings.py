@@ -76,6 +76,61 @@ def test_real_folder_page():
     assert all(e["folder"] for e in entries)
 
 
+def test_a_page_that_isnt_a_folders_raises():
+    """A sign-in or consent page answered 200, or a page Google has changed, isn't an empty folder."""
+    with pytest.raises(FetchError, match="not a Drive folder's page"):
+        list_folder("<html><body>Sign in to continue to Google Drive</body></html>", "https://drive.google.com/x")
+    assert list_folder(FakeDrive.EMPTY_FOLDER.decode()) == []
+
+
+def test_a_configured_folder_that_lists_nothing_after_listing_some_fails_the_step(tmp_path, capsys):
+    """A folder the config names that lists nothing, where it listed entries on the last run (unshared, emptied, or
+    its markup changed), fails the step every run until it lists entries again, rather than leaving its boards unread
+    with no error; the other folders are read as ever."""
+    config = load_config("gloucester")
+    settings = config["drive_meetings"]
+    del settings["schedule_url"]
+    folders = {settings["agendas_folder"]: [("sca", "School Committee Agendas", True)],
+               settings["minutes_folder"]: [("scm", "School Committee Minutes", True)],
+               "sca": [("orig", "SC Agenda 10_14_26.pdf")], "scm": [("m", "SC Minutes 9_9_26.pdf")]}
+    status = fetch_drive_meetings.run(config, MadeUpDrive(folders), tmp_path, now=NOW)
+    assert status["folders_listed"] == {settings["agendas_folder"]: 1, settings["minutes_folder"]: 1}
+    assert status["folders_unread"] == {} and fetch_drive_meetings.checks(config, status) == 0
+    folders["sca"].append(("new", "SC Agenda 10_20_26.pdf"))
+    emptied = {**folders, settings["minutes_folder"]: []}
+    for _ in range(2):
+        status = fetch_drive_meetings.run(config, MadeUpDrive(emptied), tmp_path, now=NOW)
+        assert list(status["folders_unread"]) == [settings["minutes_folder"]]
+        assert status["folders_listed"][settings["minutes_folder"]] == 1
+        assert fetch_drive_meetings.checks(config, status) == 1
+        assert "lists nothing, where it listed 1 entries" in capsys.readouterr().out
+    # The agendas' folder is read all the same.
+    assert status["documents_added"] == 0 and any(
+        d["original_filename"] == "SC Agenda 10_20_26.pdf" for m in json.loads(
+            (tmp_path / "meetings" / "meetings.json").read_text()).values() for d in m.get("agendas", []))
+    # A folder whose page isn't a folder's (a sign-in page answered 200) is reported the same way.
+    class SignIn(MadeUpDrive):
+        def get(self, url):
+            if url.endswith(settings["minutes_folder"]):
+                return FakeResponse(b"<html><body>Sign in</body></html>")
+            return super().get(url)
+    status = fetch_drive_meetings.run(config, SignIn(folders), tmp_path, now=NOW)
+    assert "not a Drive folder's page" in status["folders_unread"][settings["minutes_folder"]]
+    assert fetch_drive_meetings.checks(config, status) == 1
+    # A folder inside one the config names (one a town may keep private) is warned of, and the rest is read.
+    class SubfolderSignIn(MadeUpDrive):
+        def get(self, url):
+            if url.endswith("=scm"):
+                return FakeResponse(b"<html><body>Sign in</body></html>")
+            return super().get(url)
+    status = fetch_drive_meetings.run(config, SubfolderSignIn(folders), tmp_path / "subfolder", now=NOW)
+    assert status["folders_unread"] == {} and fetch_drive_meetings.checks(config, status) == 0
+    assert "not a Drive folder's page" in status["errors"][0] and status["documents_added"] == 2
+    # A folder that has never listed anything is only empty.
+    status = fetch_drive_meetings.run(config, MadeUpDrive(emptied), tmp_path / "fresh", now=NOW)
+    assert status["folders_listed"][settings["minutes_folder"]] == 0 and status["folders_unread"] == {}
+
+
 def test_collects_documents_from_the_saved_folders(tmp_path):
     config = load_config("gloucester")
     status = fetch_drive_meetings.run(config, FakeDrive(), tmp_path, now=NOW)
@@ -348,7 +403,8 @@ def test_cancelled_meetings_notices_and_copies(tmp_path):
         def get(self, url):
             if "embeddedfolderview?id=" in url:
                 fid = url.split("id=", 1)[1].split("&", 1)[0]
-                return FakeResponse(("<html><body>" + "".join(pages.get(fid, [])) + "</body></html>").encode())
+                return FakeResponse(('<html><body><div class="flip-entries">' + "".join(pages.get(fid, []))
+                                     + "</div></body></html>").encode())
             return super().get(url)
 
     config = load_config("gloucester")

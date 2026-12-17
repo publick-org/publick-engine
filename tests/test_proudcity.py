@@ -17,7 +17,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
-from pipeline import build_site, fetch_proudcity_meetings, pdftext, proudcity, wordfile, wordpress
+from pipeline import build_site, fetch_proudcity_meetings, listing_guard, pdftext, proudcity, wordfile, wordpress
 from pipeline.config import load_config
 from pipeline.http import FetchError, Refused
 
@@ -793,6 +793,32 @@ def test_an_upcoming_meeting_whose_post_is_gone(config, tmp_path):
     assert any("include=" in u for u in gone.urls)
 
 
+def test_upcoming_posts_the_site_answers_none_of_stay_listed(config):
+    """Asked for its upcoming posts by id, a site that answers with none of them (maintenance, a changed API) hasn't
+    deleted them all: they stay listed, and the step fails, until it's answered so on SHORT_RUNS runs in a row. One
+    of them gone is taken off."""
+    posts = [{"id": n, "modified": "2026-11-01T00:00:00"} for n in range(1, 6)]
+    def store():
+        return {fetch_proudcity_meetings.meeting_id(str(p["id"])): {
+            "id": fetch_proudcity_meetings.meeting_id(str(p["id"])), "source": proudcity.SOURCE, "post_id": str(p["id"]),
+            "date": "2026-11-20", "listed": True} for p in posts}
+    none = FakeSite(posts, gone=tuple(str(p["id"]) for p in posts))
+    held, status = store(), {}
+    for day in range(listing_guard.SHORT_RUNS):
+        assert all(m["listed"] for m in held.values())
+        listings = listing_guard.Listings(status, [SITE])
+        fetch_proudcity_meetings.mark_gone(none, held, config["proudcity_meetings"], f"2026-11-1{3 + day}",
+                                           NOW.isoformat(), listings)
+        status = listings.status()
+        if status["short_listings"]:
+            assert status["short_listings"] == {SITE: {"taking_off": 5, "upcoming": 5, "runs": 1, "on": "2026-11-13"}}
+    assert not any(m["listed"] for m in held.values()) and status["short_listings_accepted"]
+    one_gone, listings = store(), listing_guard.Listings({}, [SITE])
+    fetch_proudcity_meetings.mark_gone(FakeSite(posts, gone=("3",)), one_gone, config["proudcity_meetings"],
+                                       "2026-11-13", NOW.isoformat(), listings)
+    assert [m["post_id"] for m in one_gone.values() if not m["listed"]] == ["3"]
+
+
 def test_a_queued_page_that_is_gone_is_dropped(config, tmp_path):
     config["proudcity_meetings"]["max_pages_per_run"] = 1
     fetch_proudcity_meetings.run(config, FakeSite(every_post()), tmp_path, now=NOW)
@@ -1043,3 +1069,4 @@ def test_site_says_where_the_meetings_come_from(config, tmp_path, monkeypatch):
     assert "website" in page_html and "H1kAe-TpdR4" in page_html
     # The agenda typed into the page links its saved copy, a PDF.
     assert "/agendas/proudcity-49960-" in page_html
+

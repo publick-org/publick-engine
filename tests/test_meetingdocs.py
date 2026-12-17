@@ -439,6 +439,16 @@ def test_an_upcoming_meeting_that_leaves_the_listing(config, tmp_path):
     assert meeting["listed"] is False
 
 
+def test_a_listing_that_answers_empty_takes_no_meeting_off(config, tmp_path):
+    """An empty listing (maintenance, a changed query) isn't every meeting called off: they stay listed, and the step
+    fails until the listing names meetings again."""
+    fetch_meetingdocs_meetings.run(config, FakeCity(), tmp_path, now=NOW)
+    status = fetch_meetingdocs_meetings.run(config, FakeCity(["<html><body></body></html>"]), tmp_path, now=NOW)
+    meeting = load(tmp_path)["meetingdocs-2026-12-01-school-committee-school-building-facilities-and-maintenance-subcommittee"]
+    assert meeting["listed"] is True
+    assert status["short_listings"][config["meetingdocs_meetings"]["page_url"]]["listed"] == 0
+
+
 def test_minutes_are_awaited_on_the_city_calendar(config, tmp_path):
     fetch_meetingdocs_meetings.run(config, FakeCity(), tmp_path, now=NOW)
     meeting = load(tmp_path)["meetingdocs-2026-10-19-school-committee-regular-meeting"]

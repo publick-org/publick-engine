@@ -5,6 +5,7 @@ as BoardBook's are (fakes.boardbook_package)."""
 
 import copy
 import json
+import re
 from datetime import datetime
 
 import pytest
@@ -211,6 +212,15 @@ def test_an_upcoming_meeting_that_leaves_the_page(district, tmp_path):
     page = (FIXTURES / "boardbook_bristol.html").read_text().replace("meeting=772970", "meeting=1")
     _, store, _ = run(district, tmp_path, FakeBoardBook(page=page))
     assert store["boardbook-772970"]["listed"] is False
+
+
+def test_a_page_whose_table_answers_empty_takes_no_meeting_off(district, tmp_path):
+    run(district, tmp_path)
+    page = re.sub(r'(<table\b[^>]*id="PublicMeetingsTable"[^>]*>).*?(</table>)', r"\1\2",
+                  (FIXTURES / "boardbook_bristol.html").read_text(), flags=re.S)
+    status, store, _ = run(district, tmp_path, FakeBoardBook(page=page))
+    assert store["boardbook-772970"]["listed"] is True
+    assert status["short_listings"][FakeBoardBook.PAGE]["listed"] == 0
 
 
 def test_a_package_that_isnt_a_pdf(district, tmp_path):
