@@ -71,17 +71,71 @@ def holdings(total=10):
                     "last": "2026-12-01"}]}
 
 
+PLACES = {"2526150": [{"place": "2526150", "name": "Gloucester city", "geoid": "2526150", "fills": True}]}
+
+
 def test_geoid_by_census_code_else_by_a_unique_name():
     def config(geo=None, name="Gloucester"):
         return {"town": {"name": name, "state_abbr": "MA"}, "housing": {"census_geo": geo} if geo else {}}
-    assert job.geoid_of(config("06000US2500926150"), ROWS) == "2526150"     # a county subdivision's code
-    assert job.geoid_of(config("16000US2526150"), ROWS) == "2526150"        # a place's, the same code
-    assert job.geoid_of(config("16000US2599999"), ROWS) == "2526150"        # another code: by its name
+    problems = []
+    assert job.geoid_of(config("06000US2500926150"), ROWS, problems) == "2526150"   # a county subdivision's code
+    assert job.geoid_of(config("16000US2526150"), ROWS, problems, PLACES) == "2526150"  # a place that fills it
+    assert problems == []
+    assert job.geoid_of(config(), ROWS, problems) == "2526150"                     # no code: by its name, warned
+    assert problems == ["Gloucester: no census_geo; placed by its name at 2526150"]
     assert job.geoid_of(config(name="Salem"), ROWS) is None
     two = ROWS + [{"state": "MA", "name": "Gloucester", "kind": "town", "geoid": "2526151"}]
-    assert job.geoid_of(config("16000US2599999"), two) is None              # two of the name: not placed
+    assert job.geoid_of(config(), two) is None                                     # two of the name: not placed
     assert job.geoid_of(config(name="Barnstable"), [{"state": "MA", "name": "Barnstable Town", "geoid": "2503690"}]) \
         == "2503690"
+
+
+@pytest.mark.parametrize("geo, why", [
+    ("16000US2599999", "a place not in the place-to-subdivision table"),       # not in the table: never by name
+    ("06000US2500999999", "is no municipality of MA's"),
+    ("06000US0900108490", "is no municipality of MA's"),                         # another state's
+    ("1400000US25009", "neither a county subdivision's code"),
+    ("16000US25261", "neither a county subdivision's code"),
+])
+def test_a_code_that_places_no_municipality_is_refused_not_guessed(geo, why):
+    problems = []
+    config = {"town": {"name": "Gloucester", "state_abbr": "MA"}, "housing": {"census_geo": geo}}
+    assert job.geoid_of(config, ROWS, problems, PLACES) is None
+    assert len(problems) == 1 and why in problems[0] and problems[0].startswith(f"Gloucester: its census_geo {geo} ")
+
+
+CT_ROWS = [{"state": "CT", "name": "Bristol", "kind": "town", "geoid": "0908490"},
+           {"state": "CT", "name": "Groton", "kind": "town", "geoid": "0934250"}]
+
+
+def ct(name, geo):
+    return {"town": {"name": name, "state_abbr": "CT"}, "housing": {"census_geo": geo}}
+
+
+def test_a_ct_city_is_placed_at_the_town_it_fills():
+    # The committed table: Bristol city's place code (0908420) isn't its town's (0908490).
+    problems = []
+    assert job.geoid_of(ct("Bristol", "16000US0908420"), CT_ROWS, problems) == "0908490"
+    assert problems == []
+
+
+def test_a_place_that_is_part_of_a_subdivision_isnt_credited_to_it():
+    # Groton city is a place inside Groton town: placing it by name would count the city's documents as the town's.
+    problems = []
+    assert job.geoid_of(ct("Groton", "16000US0934180"), CT_ROWS, problems) is None
+    assert problems == ["Groton: its census_geo 16000US0934180 is Groton city, only part of the county subdivision "
+                        "0934250: not placed there, so its documents aren't counted as the subdivision's"]
+
+
+def test_a_place_in_several_subdivisions_is_named_not_guessed():
+    places = {"4200001": [{"place": "4200001", "name": "Twin city", "geoid": g, "fills": False}
+                          for g in ("4200300", "4200200")]}
+    rows = [{"state": "PA", "name": n, "kind": "township", "geoid": g} for n, g in (("A", "4200200"), ("B", "4200300"))]
+    problems = []
+    config = {"town": {"name": "Twin", "state_abbr": "PA"}, "housing": {"census_geo": "16000US4200001"}}
+    assert job.geoid_of(config, rows, problems, places) is None
+    assert problems == ["Twin: its census_geo 16000US4200001 is Twin city, a place in 2 county subdivisions "
+                        "(4200200, 4200300): give the 06000US code of its own"]
 
 
 def test_sites_from_the_configs(network):
@@ -96,7 +150,9 @@ def test_sites_from_the_configs(network):
 def test_a_town_that_cant_be_placed_is_named(network):
     problems = []
     assert job.sites(network, "MA", ROWS[1:], problems) == {}
-    assert problems == ["gloucester-ma: no municipality of MA matches its census_geo or name"]
+    assert problems == ["Gloucester: its census_geo 16000US2526150 is Gloucester city, whose county subdivision "
+                        "2526150 is no municipality of MA's",
+                        "gloucester-ma: no municipality of MA matches its census_geo or name"]
 
 
 def test_holdings_read_from_each_archive():
@@ -561,8 +617,13 @@ def test_left_out_counts_only_the_configs_not_placed(network):
     config = network / "towns" / "gloucester-ma" / "config" / "gloucester.toml"
     config.write_text(config.read_text().replace('census_geo = "16000US2526150"', 'census_geo = "16000US2599999"'))
     found = job.sites(network, "MA", ROWS, problems, left_out)
-    assert list(found) == ["2526150"] and left_out == []          # placed by its name: a warning, not left out
-    assert any("isn't a municipality's" in p for p in problems)
+    assert found == {} and left_out == ["gloucester-ma"]           # a code that places nothing: left out, not guessed
+    assert any("not in the place-to-subdivision table" in p for p in problems)
+    config.write_text(config.read_text().replace('census_geo = "16000US2599999"', ""))
+    problems, left_out = [], []
+    found = job.sites(network, "MA", ROWS, problems, left_out)
+    assert list(found) == ["2526150"] and left_out == []          # no code: placed by its name, with a warning
+    assert any("placed by its name" in p for p in problems)
     problems, left_out = [], []
     assert job.sites(network, "MA", ROWS[1:], problems, left_out) == {} and left_out == ["gloucester-ma"]
 
