@@ -760,3 +760,51 @@ def test_an_older_meetings_year_is_read_only_while_the_newer_held_a_meeting(tmp_
             return super().get(url)
     status = fetch_drive_meetings.run(config, Unshared(drive.folders), tmp_path / "unshared", now=NOW_OCTOBER)
     assert status["errors"] == [] and status["documents_added"] == 0
+
+
+def test_documents_go_with_the_meeting_that_took_place(tmp_path):
+    """Of a board's meetings on a file's day, the one still on its listing and not called off takes its agenda and
+    minutes, wherever it is in the store."""
+    config = load_config("gloucester")
+    settings = config["drive_meetings"]
+    del settings["schedule_url"]
+
+    def meeting(meeting_id, **fields):
+        return {"id": meeting_id, "date": "2026-09-23", "body": "School Committee", "title": "School Committee",
+                "variant": "", "slug": f"2026-09-23-{meeting_id}", "first_seen": "2026-09-01T08:00:00-04:00",
+                "status": "scheduled", "listed": True, **fields}
+
+    save_json(tmp_path / "meetings" / "meetings.json", {
+        "cancelled": meeting("cancelled", status="cancelled"), "removed": meeting("removed", listed=False),
+        "doubtful": meeting("doubtful", correction={"doubtful": True}), "held": meeting("held")})
+    drive = MadeUpDrive({
+        settings["agendas_folder"]: [("sca", "School Committee Agendas", True)],
+        settings["minutes_folder"]: [("scm", "School Committee Minutes", True)],
+        "sca": [("agenda", "SC Agenda 9_23_26.pdf")],
+        "scm": [("minutes", "SC Minutes 9_23_26.pdf")],
+    })
+    status = fetch_drive_meetings.run(config, drive, tmp_path, now=NOW)
+    store = json.loads((tmp_path / "meetings" / "meetings.json").read_text())
+    assert [d["id"] for d in store["held"]["minutes"]] == ["minutes"]
+    assert [d["id"] for d in store["held"]["agendas"]] == ["agenda"]
+    assert not any(store[m].get(f) for m in ("cancelled", "removed", "doubtful") for f in ("agendas", "minutes"))
+    assert status["ambiguous_documents"] == []
+
+
+def test_a_file_two_held_meetings_could_go_with_is_reported():
+    store = {m: {"id": m, "date": "2026-09-23", "body": "School Committee", "variant": "", "status": "scheduled"}
+             for m in ("first", "second")}
+    ambiguous = []
+    found = fetch_drive_meetings.document_meeting(store, "School Committee", "2026-09-23", "", "SC Minutes 9_23_26.pdf",
+                                                  ambiguous)
+    assert found["id"] == "first"
+    assert len(ambiguous) == 1 and "first" in ambiguous[0] and "second" in ambiguous[0]
+    # One meeting that day is simply its.
+    del store["second"]
+    assert fetch_drive_meetings.document_meeting(store, "School Committee", "2026-09-23", "", "x", ambiguous)["id"] == "first"
+    assert len(ambiguous) == 1
+    # A listing says "rescheduled" of the meeting on its new day too: that one isn't passed over for a cancelled one.
+    moved = {"cancelled": {**store["first"], "id": "cancelled", "status": "cancelled"},
+             "moved": {**store["first"], "id": "moved", "status": "rescheduled"}}
+    assert fetch_drive_meetings.document_meeting(moved, "School Committee", "2026-09-23", "", "x", ambiguous)["id"] == "moved"
+    assert len(ambiguous) == 1

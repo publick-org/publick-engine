@@ -97,7 +97,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import dates, identity, meeting_reader
+from pipeline import dates, identity, meeting_reader, meeting_status
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import (add_document, record_change, save_document, slugify, unique_slug)
 from pipeline.http import FetchError
@@ -485,9 +485,27 @@ def own_variant(variant: str, body: str, town: str) -> str:
     return "" if variant and identity.board_key(variant, town) == identity.board_key(body, town) else variant
 
 
+def same_day(store: dict, body: str, day: str, variant: str) -> list[dict]:
+    """The recorded meetings of this board and variant on this day."""
+    return [m for m in store.values()
+            if m["date"] == day and slugify(m["body"]) == slugify(body) and m.get("variant", "") == variant]
+
+
 def find_meeting(store: dict, body: str, day: str, variant: str) -> dict | None:
-    return next((m for m in store.values()
-                 if m["date"] == day and slugify(m["body"]) == slugify(body) and m.get("variant", "") == variant), None)
+    return next(iter(same_day(store, body, day, variant)), None)
+
+
+def document_meeting(store: dict, body: str, day: str, variant: str, name: str, ambiguous: list) -> dict | None:
+    """The recorded meeting an agenda or minutes file goes with (find_meeting's): of several, one that may have taken
+    place (meeting_status.still_on) rather than one called off, taken off its listing or doubtful, so a meeting's
+    agenda and minutes go to the same one. Several still left are noted in `ambiguous`, and the first is taken."""
+    candidates = same_day(store, body, day, variant)
+    if len(candidates) > 1:
+        candidates = [m for m in candidates if meeting_status.still_on(m)] or candidates
+        if len(candidates) > 1:
+            ambiguous.append(f"{name!r} ({body}, {day}): {len(candidates)} meetings that day could be its; attached "
+                             f"to {candidates[0]['id']}, not {', '.join(m['id'] for m in candidates[1:])}")
+    return candidates[0] if candidates else None
 
 
 def meetings_folder_page(settings: dict) -> str | None:
@@ -560,7 +578,7 @@ def read(job: Run) -> dict:
     scheduled = (update_schedule(store, client.get(settings["schedule_url"]).text, settings, now.date(), stamp)
                  if settings.get("schedule_url") else 0)
 
-    added, created, left_out, unreadable, by_schedule, errors = 0, 0, [], [], [], []
+    added, created, left_out, unreadable, by_schedule, errors, ambiguous = 0, 0, [], [], [], [], []
     documents = []
     if settings.get("meetings_folder"):
         body = settings["body"]
@@ -608,7 +626,7 @@ def read(job: Run) -> dict:
             errors.append(str(e))
             continue
         info = {**info, "variant": own_variant(info["variant"], body, config["town"]["name"])}
-        meeting = find_meeting(store, body, info["date"], info["variant"])
+        meeting = document_meeting(store, body, info["date"], info["variant"], file["name"], ambiguous)
         if meeting is None:
             meeting = new_meeting(store, f"drive-{file['id']}", body, info, settings, stamp)
             created += 1
@@ -633,13 +651,17 @@ def read(job: Run) -> dict:
         "new_unreadable_names": sorted(set(unreadable) - set(reported)),
         # Files added this run that were named by their month alone, dated by their board's regular schedule (meets).
         "dated_by_schedule": sorted(by_schedule),
+        # Files that more than one meeting of their board that day could go with: check these by hand.
+        "ambiguous_documents": ambiguous,
         "errors": errors,
     }
     return status
 
 
 READER = Reader("drive_meetings", "google-drive", "Google Drive folders", delay=1.0, timeout=60,
-                paced_by_table=False, unplaced=("new_unreadable_names", "No meeting date in the file name {name!r}"))
+                paced_by_table=False, unplaced=("new_unreadable_names", "No meeting date in the file name {name!r}"),
+                warnings=lambda status: [f"A file that more than one meeting could go with: {note}"
+                                         for note in status["ambiguous_documents"]])
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

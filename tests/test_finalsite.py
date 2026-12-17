@@ -2,7 +2,7 @@
 Public Schools' Board of Education, saved and trimmed: tests/fixtures/finalsite_*)."""
 
 import copy
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from conftest import TZ
@@ -233,6 +233,28 @@ def test_a_doc_edited_in_place_is_a_new_version(district, tmp_path):
     # Long after the meeting, the minutes aren't exported again.
     _, _, client = run(district, tmp_path, now=NOW.replace(month=12))
     assert not any("export" in u for u in client.urls)
+
+
+class SignIn(FakeFinalsite):
+    """The Wallingford board, its committee's minutes Doc no longer shared: it answers with a sign-in page."""
+    def get(self, url):
+        if MINUTES_DOC in url:
+            self.urls.append(url)
+            return FakeResponse(b"<html>Sign in</html>")
+        return super().get(url)
+
+
+def test_a_doc_that_keeps_failing_is_given_up_for_a_week(district, tmp_path):
+    export = f"https://docs.google.com/document/d/{MINUTES_DOC}/export?format=pdf"
+    for day in range(3):
+        status, store, client = run(district, tmp_path, SignIn(), now=NOW + timedelta(days=day))
+        assert export in client.urls and "minutes" not in store["finalsite-1698"]
+        assert list(status["failed_files"].values())[0]["tries"] == day + 1
+    status, _, client = run(district, tmp_path, SignIn(), now=NOW + timedelta(days=3))
+    assert export not in client.urls and status["errors"] == []
+    # A week after its last try, it's asked for again.
+    status, store, client = run(district, tmp_path, now=NOW + timedelta(days=9))
+    assert export in client.urls and store["finalsite-1698"]["minutes"] and status["failed_files"] == {}
 
 
 def test_an_upcoming_agenda_is_checked_until_the_meeting(district, tmp_path):
