@@ -466,3 +466,67 @@ def test_a_step_given_a_grace_is_asked_to_stop_and_saves_before_its_killed(tmp_p
     stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
     code, timed_out = update.run_alone([sys.executable, "-c", stubborn], dict(os.environ), 1, grace=1)
     assert timed_out and code is None
+
+
+
+def test_a_step_given_a_grace_saves_when_the_run_itself_is_stopped(tmp_path):
+    """The run stopped while a step runs (document_archive raises SystemExit at SIGTERM): the step is asked to stop
+    and given its grace to save, then the stop goes on."""
+    import os
+    import signal
+    import time
+    saved, ready = tmp_path / "saved", tmp_path / "ready"
+    script = ("import signal, sys, time\n"
+              "def stop(*a):\n"
+              f"    open({str(saved)!r}, 'w').write('kept')\n"
+              "    sys.exit(3)\n"
+              "signal.signal(signal.SIGTERM, stop)\n"
+              f"open({str(ready)!r}, 'w').write('')\n"
+              "time.sleep(60)\n")
+
+    def stopped(signum, frame):
+        # The run's stop, once the step is far enough along to have its own handler.
+        if ready.exists():
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            raise SystemExit(143)
+    previous = signal.signal(signal.SIGALRM, stopped)
+    started = time.monotonic()
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.2, 0.2)
+        with pytest.raises(SystemExit):
+            update.run_alone([sys.executable, "-c", script], dict(os.environ), None, grace=10)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert saved.read_text() == "kept" and time.monotonic() - started < 10
+
+
+def test_a_run_stopped_while_a_step_saves_lets_it_finish_then_stops(tmp_path):
+    """The run's stop arriving in a step's grace (it's saving after its time) doesn't leave the step running."""
+    import os
+    import signal
+    import time
+    saved, saving = tmp_path / "saved", tmp_path / "saving"
+    script = ("import signal, sys, time\n"
+              "def stop(*a):\n"
+              f"    open({str(saving)!r}, 'w').write('')\n"
+              "    time.sleep(1)\n"
+              f"    open({str(saved)!r}, 'w').write('kept')\n"
+              "    sys.exit(3)\n"
+              "signal.signal(signal.SIGTERM, stop)\n"
+              "time.sleep(60)\n")
+
+    def stopped(signum, frame):
+        if saving.exists():
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            raise SystemExit(143)
+    previous = signal.signal(signal.SIGALRM, stopped)
+    started = time.monotonic()
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.1, 0.1)
+        with pytest.raises(SystemExit):
+            update.run_alone([sys.executable, "-c", script], dict(os.environ), 0.5, grace=30)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert saved.read_text() == "kept" and time.monotonic() - started < 15

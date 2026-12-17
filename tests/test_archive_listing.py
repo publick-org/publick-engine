@@ -230,7 +230,7 @@ def test_a_step_stopped_partway_keeps_what_it_read_and_the_next_night_goes_on_fr
     step = first["steps"][website]
     # What it had read is kept: its links, and the store the next night starts from.
     assert step["timed_out"] and step["listed"] == 1 and step["timeouts"] == 0 and not first["complete"]
-    assert [w["url"] for w in first["links"]] == ["https://city.example/a2"] and "2" in kept[0]
+    assert [w["url"] for w in first["links"]] == ["https://city.example/a2"] and "2" in kept[-1]
     assert listing.step_due(step, NOW + timedelta(days=1))
 
     def reader(store_seen):
@@ -244,12 +244,12 @@ def test_a_step_stopped_partway_keeps_what_it_read_and_the_next_night_goes_on_fr
         return run_step
     seen = {}
     second = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01",
-                                    NOW + timedelta(days=1), first, run_step=reader(seen), kept=kept[0],
+                                    NOW + timedelta(days=1), first, run_step=reader(seen), kept=kept[-1],
                                     keep=kept.append)
     assert list(seen) == [website] and "2" in seen[website]   # it starts from what it read the night before
     assert second["complete"] and not listing.due(second, "2025-01-01", NOW + timedelta(days=90), config)
     assert [w["url"] for w in second["links"]] == ["https://city.example/a2", "https://city.example/a3"]
-    assert {"2", "3"} <= set(kept[1])
+    assert {"2", "3"} <= set(kept[-1])
 
 
 def test_a_since_moved_earlier_starts_from_what_the_last_pass_read(tmp_path):
@@ -492,6 +492,122 @@ def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_a
                                                                    "at": NOW.isoformat()}}}
     assert not listing.due(failed, "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS - 1), config)
     assert listing.due(failed, "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS), config)
+
+
+def test_a_complete_listing_is_due_again_after_relist_days_and_not_before():
+    """A town with no daily run of its own (an archive-only town) has its listings read again, so its new documents
+    are found; one with a daily run doesn't."""
+    config = {"slug": "gloucester", **CITY}
+    ok = {"ok": True, "at": NOW.isoformat(), "version": 2}
+    done = {"listed_from": "2025-01-01", "steps": {"Fetch meetings": ok, "Fetch minutes": ok}, "complete": True}
+    days = listing.RELIST_DAYS
+    assert not listing.due(done, "2025-01-01", NOW + timedelta(days=days - 1), config, days)
+    assert listing.due(done, "2025-01-01", NOW + timedelta(days=days), config, days)
+    assert not listing.due(done, "2025-01-01", NOW + timedelta(days=days), config)
+    assert listing.due(done, "2025-01-01", NOW + timedelta(days=3), config, 3)
+    # Each step on its own: one read more recently waits its own days.
+    later = {**done, "steps": {**done["steps"], "Fetch meetings": {"ok": True, "at": (NOW + timedelta(days=2)).isoformat()}}}
+    assert listing.due_steps(later["steps"], ["Fetch meetings", "Fetch minutes"], NOW + timedelta(days=days), config,
+                             days) == {"Fetch minutes", "Fetch meetings"}   # the minutes step brings its meetings'
+    assert listing.step_due(ok, NOW + timedelta(days=days), 2, days)
+    assert not listing.step_due(later["steps"]["Fetch meetings"], NOW + timedelta(days=days), 1, days)
+
+
+def test_a_relist_goes_on_from_the_kept_store_and_finds_whats_new(tmp_path):
+    town = make_town(tmp_path)
+    config = {"slug": "gloucester", **CITY}
+    old = {"1": meeting("1", "2025-02-03", agenda_url="https://city.example/a1")}
+    new = {"2": meeting("2", "2026-12-08", agenda_url="https://city.example/a2")}
+    kept = []
+    first = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   run_step=fake_steps({"Fetch meetings": old}), keep=kept.append)
+    assert first["complete"]
+    seen = {}
+
+    def reader(source, *args, **kwargs):
+        with open(f"{args[2]['PUBLICK_TOWN_DIR']}/data/meetings/meetings.json") as f:
+            seen[source.name] = json.load(f)
+        return fake_steps({"Fetch meetings": new})(source, *args, **kwargs)
+    later = NOW + timedelta(days=listing.RELIST_DAYS)
+    assert not listing.due(first, "2025-01-01", later, config)
+    second = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", later,
+                                    first, run_step=reader, kept=kept[-1], keep=kept.append,
+                                    relist_days=listing.RELIST_DAYS)
+    # Read again from the store the last pass left, so its reader reads only what it hadn't.
+    assert "1" in seen["Fetch meetings"]
+    assert [w["url"] for w in second["links"]] == ["https://city.example/a2", "https://city.example/a1"]
+    assert second["complete"] and second["steps"]["Fetch meetings"]["at"] == later.isoformat(timespec="seconds")
+    assert {"1", "2"} <= set(kept[-1])
+
+
+def test_the_listing_and_its_store_are_kept_after_each_step(tmp_path):
+    town = make_town(tmp_path)
+    config = {"slug": "gloucester", **CITY}
+    lists = {"Fetch meetings": {"1": meeting("1", "2025-02-03", agenda_url="https://city.example/a1")},
+             "Fetch minutes": {"7": meeting("7", "2025-03-04", minutes=[doc("https://city.example/m7")])}}
+    kept, written = [], []
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   run_step=fake_steps(lists), keep=kept.append, write=written.append)
+    assert len(kept) == len(written) == 2
+    assert list(written[0]["steps"]) == ["Fetch meetings"] and not written[0]["complete"]
+    assert [w["url"] for w in written[0]["links"]] == ["https://city.example/a1"] and "1" in kept[0]
+    assert written[-1] == found
+
+
+def test_a_listing_that_cant_be_written_partway_goes_on(tmp_path):
+    town = make_town(tmp_path)
+
+    def write(found):
+        raise http.FetchError("503")
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=fake_steps({}), write=write)
+    assert found["complete"]
+
+
+def test_a_run_stopped_during_a_step_keeps_what_it_read_and_the_steps_before(tmp_path):
+    town = make_town(tmp_path)
+    config = {"slug": "gloucester", **CITY, "proudcity_meetings": {"site_url": "https://city.example"}}
+    website = "Fetch the city website's meetings"
+    done = fake_steps({"Fetch meetings": {"1": meeting("1", "2025-02-03", agenda_url="https://city.example/a1")}})
+
+    def run_step(source, *args, **kwargs):
+        if source.name != website:
+            return done(source, *args, **kwargs)
+        # What the step saved in its grace (update.run_alone), then the run's stop going on.
+        path = f"{args[2]['PUBLICK_TOWN_DIR']}/data/meetings/meetings.json"
+        with open(path) as f:
+            store = json.load(f)
+        store["2"] = meeting("2", "2025-05-05", agenda_url="https://city.example/a2")
+        with open(path, "w") as f:
+            json.dump(store, f)
+        raise SystemExit(143)
+    kept, written = [], []
+    with pytest.raises(SystemExit):
+        listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                               run_step=run_step, keep=kept.append, write=written.append)
+    last = written[-1]
+    assert last["steps"]["Fetch meetings"]["ok"] and last["steps"][website]["stopped"] and not last["complete"]
+    assert [w["url"] for w in last["links"]] == ["https://city.example/a2", "https://city.example/a1"]
+    assert {"1", "2"} <= set(kept[-1])
+    # The stopped step goes on the next night; the one done isn't read again.
+    assert listing.due_steps(last["steps"], ["Fetch meetings", "Fetch minutes", website], NOW + timedelta(days=1),
+                             config) == {website}
+
+
+def test_a_run_stopped_before_any_step_ran_keeps_nothing(tmp_path, monkeypatch):
+    town = make_town(tmp_path)
+
+    def run_step(source, *args, **kwargs):
+        raise AssertionError("not run")
+
+    def turns(gate, names):
+        raise SystemExit(143)
+    monkeypatch.setattr(listing, "turns", turns)
+    kept, written = [], []
+    with pytest.raises(SystemExit):
+        listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                               "2025-01-01", NOW, run_step=run_step, keep=kept.append, write=written.append)
+    assert kept == written == []
 
 
 def test_a_listing_is_refreshed_when_a_reader_leaves_the_config():

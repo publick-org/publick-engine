@@ -18,8 +18,9 @@ that source switched off. Such a town has no folder in the network: what the arc
   config_text() writes the config the archive runs from: the [site] and [town] the readers need, the meeting
   readers' tables as the helper writes them, with each board named as its source names it (the helper's own
   mapping of each name to itself) and nothing left for a person, [storage] at the town's prefix, and
-  [document_archive] at the archive's since (left to the network's layer where it's the same). The town's website
-  is its own (website, from the coverage state), else the site its own sources are listed on (a town source's
+  [document_archive] at the archive's since (left to the network's layer where it's the same), its listings read
+  again every archive_listing.RELIST_DAYS days (relist_days: the listing pass is what finds its new documents). The
+  town's website is its own (website, from the coverage state), else the site its own sources are listed on (a town source's
   listing page on the town's own host, or an Agenda Center's). Only the readers its listed sources name are kept,
   where they name any. A portal the helper only guessed from the town's name (a CivicClerk, Legistar or PrimeGov
   name its homepage doesn't link) is dropped for a namesake, whose guess is as much the other's. A site the helper
@@ -284,6 +285,7 @@ def config_text(town: dict, found) -> str:
     """The town's config, for the archive: found is detect()'s. The helper's lines for a person ("To fill in") are
     left out, and each board is named as its source names it."""
     from pipeline import new_town as nt
+    from pipeline.archive_listing import RELIST_DAYS
     from pipeline.states import USER_AGENT
 
     c = nt.Config(found.inherited)
@@ -298,7 +300,8 @@ def config_text(town: dict, found) -> str:
     governing = nt.governing_body(found) or nt.default_governing_body(found)
     nt.config_meetings(c, found, governing, since, short=False)
     c.table("storage", prefix=town["prefix"])
-    c.table("document_archive", since=town["since"])
+    # Its listings read again weekly: with no daily run, the listing pass is what finds its new documents.
+    c.table("document_archive", since=town["since"], relist_days=RELIST_DAYS)
     return "\n".join(_without_fill_ins(c.lines)) + "\n"
 
 
