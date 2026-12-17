@@ -472,7 +472,8 @@ def test_helper_leaves_out_what_the_layers_give(tmp_path, network, monkeypatch):
         'public_url = "https://files.publick.org"\n[summaries]\nmodel = "claude-sonnet-5"\ninput_price = 2.0\n'
         'output_price = 10.0\nmax_cost_per_run = 5.0\nmax_per_run = 40\n[freshness]\nsummary_grace_days = 2\n'
         '[terms]\nADA = "Americans with Disabilities Act."\n'
-        '[digest]\nsignup = true\nprovider = "Buttondown"\nprivacy_url = "https://buttondown.com/legal/privacy"\n')
+        '[digest]\nsignup = true\nprovider = "Buttondown"\nprivacy_url = "https://buttondown.com/legal/privacy"\n'
+        '[town_data]\nmode = "store"\n[runs]\ndaily = "aws"\nrecordings = "aws"\narchive = "aws"\n')
     (network / "defaults" / "states" / "ma.toml").write_text(
         '[town]\nstate = "Massachusetts"\n[housing]\nbps_region = "Northeast Region"\nbps_prefix = "ne"\n'
         'bps_state = "25"\nstate_geo = "04000US25"\n'
@@ -499,6 +500,10 @@ def test_helper_leaves_out_what_the_layers_give(tmp_path, network, monkeypatch):
     assert config["summaries"]["model"] == "claude-sonnet-5" and config["town"]["state"] == "Massachusetts"
     assert config["housing"]["shi_url"].startswith("https://www.mass.gov") and config["site"]["timezone"]
     assert digest.signup(config) is not None
+    # Where it runs and keeps its data: the network's, for every town, never typed into its config. Its recordings
+    # and archive runners come only with the [recordings] and [document_archive] a person adds.
+    assert "runs" not in own and "town_data" not in own
+    assert config["runs"] == {"daily": "aws"} and config["town_data"] == {"mode": "store"}
     site = tmp_path / "site"
     monkeypatch.setattr(build_site, "load_config", lambda slug: config)
     build_site.build("beverly", site, data_dir=out / "data", now=BUILT_AT, share_cards=False)

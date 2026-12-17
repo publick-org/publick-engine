@@ -4,8 +4,8 @@ A town without TOWN_DATA_BUCKET set, or whose config says nothing of it, keeps i
 folder, as it always has: every command here does nothing for it. That is how one town runs on its own,
 with no bucket and no keys.
 
-A town whose config has `[town_data] mode = "both"` or `"store"` (set in a town's own config, so towns move
-one at a time) keeps a copy in the bucket named by TOWN_DATA_BUCKET, under its prefix (the [storage] prefix,
+A town whose config has `[town_data] mode = "both"` or `"store"` (in its own file, or for every town in its
+network's defaults/network.toml: pipeline/config.py) keeps a copy in the bucket named by TOWN_DATA_BUCKET, under its prefix (the [storage] prefix,
 as the private store's: cost_log.town_prefix()). The bucket must be private: nothing serves it.
 
     <prefix>/data/<path>               each file under data/, as it is in the folder

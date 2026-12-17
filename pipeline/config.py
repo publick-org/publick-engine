@@ -11,7 +11,8 @@ PUBLICK_NETWORK_DIR naming the network) also takes the settings its towns share,
 from two optional files in the network's defaults/ folder:
 
   defaults/network.toml       what every town in the network shares: [summaries] model, effort and
-                              prices, the documents bucket, the footer's network name
+                              prices, the documents bucket, the footer's network name, where towns'
+                              data is kept and their runs are done ([town_data], [runs])
   defaults/states/<st>.toml   what every town in one state shares, picked by the town's [town] state_abbr:
                               the state's name, its Census and BLS codes, the wording of its laws
 
@@ -20,10 +21,17 @@ Tables merge key by key; any other value, an array included, is replaced whole.
 A layer fills in a table only when the town's own file has that table, since a
 table turns its source on ([seeclickfix] is 311, [digest] the email signup): the
 network's [seeclickfix] settings never give 311 to a town without it. [terms]
-and [strings] are the exceptions, merged into every town, since they are
-wording looked up by key. A town can't remove a key a layer sets; it sets its
-own value. Without either file (a town in its own repository) a config is read
-as it always was.
+and [strings] are exceptions, merged into every town, since they are wording
+looked up by key; so are [town_data] and [runs], where every town's data is
+kept and its runs are done, which the network sets once for all its towns. Of
+[runs], a town takes the runner of a kind of run only if it has that work
+(RUNS_NEED): recordings with its own [recordings], the archive with its own
+[document_archive]; the daily run every town. A town can't remove a key a
+layer sets; it sets its own value (`[runs] daily = "github"` for a town run
+elsewhere). A town whose own [town_data] mode isn't "store" takes no "aws"
+runner from a layer: only a town kept in the store alone runs on AWS. Without
+either file (a town in its own repository) a config is
+read as it always was.
 
 [terms] holds the glossary by English term. A term's value is either its English
 definition alone, or a table with a column for each language (en, es, ...),
@@ -83,8 +91,16 @@ TABLES = {"site", "town", "sections", "analytics", "digest", "alerts", "meetings
           "recordings", "seeclickfix", "socrata_311", "ckan_311",
           "storage", "town_data", "runs", "document_archive", "summaries", "matters", "participation", "glossary", "terms", "schools", "finance", "housing", "labor",
           "permits", "freshness", "officials", "votes", "drupal_votes", "absences", "strings"}
-# Merged into every town, not only one whose own file has the table: wording looked up by key.
-EVERY_TOWN = ("terms", "strings")
+# Merged into every town, not only one whose own file has the table: wording looked up by key, and where a town's
+# data is kept and its runs are done.
+EVERY_TOWN = ("terms", "strings", "town_data", "runs")
+# The kinds of run in [runs] that a town has only with a table of its own: a layer's runner for one is given only to
+# a town whose own file has the table (the recordings job finds and transcribes [recordings]' sources; the archive
+# keeps [document_archive]'s documents). Any other kind (the daily run) every town has.
+RUNS_NEED = {"recordings": "recordings", "archive": "document_archive"}
+# Where a kind of run is done ([runs]), and where a town's data is kept ([town_data] mode; pipeline/town_data.py).
+RUNNERS = ("github", "aws")
+TOWN_DATA_MODES = ("git", "both", "store")
 # A number: an integer or a decimal, as TOML writes either.
 NUMBER = "number"
 ANY = "*"
@@ -134,6 +150,9 @@ LAYER_KEYS = {
                    "gemini_prices": {ANY: {"input_price": NUMBER, "output_price": NUMBER}}},
     "terms": {ANY: TERM},
     "strings": {ANY: {ANY: str}},
+    # Where every town's data is kept and its runs are done. A town's jobs' memory ([runs] memory) is its own.
+    "town_data": {"mode": TOWN_DATA_MODES},
+    "runs": {"daily": RUNNERS, "recordings": RUNNERS, "archive": RUNNERS},
 }
 
 
@@ -342,6 +361,22 @@ def define_glossary(config: dict, where: str, origins: dict) -> None:
             origins[("glossary", i, "definition")] = origins.get(("terms", term), where)
 
 
+def taken(layer: dict, own: dict) -> dict:
+    """What of a layer a town takes, given its own file: the tables its file has, and EVERY_TOWN's; of [runs], each
+    kind of run the town has (RUNS_NEED), and no "aws" runner for a town whose own file keeps its data anywhere but
+    the store alone ([town_data] mode other than "store"), since a job on AWS runs only such a town: a town moved back
+    to git runs where its data is."""
+    out = {k: v for k, v in layer.items() if k in own or k in EVERY_TOWN}
+    if isinstance(out.get("runs"), dict):
+        own_mode = (own.get("town_data") or {}).get("mode") if isinstance(own.get("town_data"), dict) else None
+        out["runs"] = {kind: v for kind, v in out["runs"].items()
+                       if (kind not in RUNS_NEED or RUNS_NEED[kind] in own)
+                       and not (v == "aws" and own_mode not in (None, "store"))}
+        if not out["runs"]:
+            del out["runs"]
+    return out
+
+
 def read_config(path: Path, network: Path | None = None, origins: dict | None = None) -> dict:
     """A town's config file merged over its layers (network: the network repository, else found from the
     file's folder), checked against the schema, with each glossary definition filled in. origins, if given,
@@ -359,7 +394,7 @@ def read_config(path: Path, network: Path | None = None, origins: dict | None = 
         check_layer(layer, shown(layer_path))
         if layer_path.name != "network.toml":
             network_only(layer, shown(layer_path))
-        fill(config, {k: v for k, v in layer.items() if k in own or k in EVERY_TOWN}, shown(layer_path), origins)
+        fill(config, taken(layer, own), shown(layer_path), origins)
     if network:
         network_only(own, where)
     check_types(config, origins)
