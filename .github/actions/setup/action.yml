@@ -80,6 +80,20 @@ runs:
         for f in $FILES; do args+=(-r "$f"); done
         pip install --require-hashes "${args[@]}"
 
+    # Chromium is kept in GitHub's cache, keyed on the Playwright version that installs it, unless the job runs
+    # untrusted code (cache false). On a hit the install below finds it there and downloads nothing.
+    - name: Find Playwright's version
+      id: playwright
+      if: inputs.browser == 'true' && inputs.cache == 'true'
+      shell: bash
+      run: echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+
+    - if: steps.playwright.outputs.version != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
     - name: Install the browser
       if: inputs.browser == 'true'
       shell: bash

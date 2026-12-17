@@ -1,7 +1,12 @@
 # Runs the engine's sets against the real model on a pull request that
-# changes how summaries are made, checked, or translated, when the pull
-# request carries the `evaluate` label: when the label is added, and on each
-# push to it after that. A pull request without the label never runs it.
+# changes how summaries are made, checked, or translated, when the `evaluate`
+# label is added to it, or on a branch by hand (Actions -> Evaluate -> Run
+# workflow). A push to a labeled pull request doesn't run the sets again: the
+# Evaluation label check (evaluate-label.yml) then fails until they've run on
+# the new commit: take the label off and add it again, or run this workflow on
+# the branch and then re-run that check. A run by hand chooses the sets from
+# the branch's changes against main. A pull request without the label never
+# runs it.
 #
 # What it runs depends on what the pull request changes:
 #   - the summary prompts (pipeline/summarize.py) or the fact check
@@ -38,14 +43,16 @@
 # evaluation-<set>. The log and the report leave out what the run cost
 # (PUBLICK_HIDE_COSTS). The job gets the repository secret ANTHROPIC_API_KEY
 # and nothing else; a pull request from a fork gets no secrets, so it's
-# skipped. A run started by a push from Dependabot says how to run the sets
-# again. Adding the label is limited to people who can triage the
-# repository. The network's own Evaluate workflow runs the same sets by hand.
+# skipped. A run started by Dependabot says how to run the sets again.
+# Adding the label is limited to people who can triage the repository, and
+# running the workflow by hand to people who can write to it. The network's
+# own Evaluate workflow runs the same sets by hand.
 name: Evaluate
 
 on:
+  workflow_dispatch:
   pull_request:
-    types: [labeled, synchronize]
+    types: [labeled]
     paths:
       - pipeline/summarize.py
       - pipeline/factcheck.py
@@ -80,18 +87,18 @@ env:
 
 jobs:
   evaluate:
-    # Labeled now (with this label), or pushed to while labeled; never from a fork.
+    # Run by hand, or labeled now with this label; never from a fork.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.labels.*.name, 'evaluate') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'evaluate')
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.label.name == 'evaluate')
     runs-on: ubuntu-latest
     # Every set, one after another, when the requirements or this workflow change.
     timeout-minutes: 120
-    # A new push to the pull request replaces a run still going. On the job, not the workflow: another label
-    # added to the pull request starts this workflow too, with this job skipped, and shouldn't stop a run.
+    # A newer run on the same branch, by label or by hand, replaces a run still going. On the job, not the workflow:
+    # another label added to the pull request starts this workflow too, with this job skipped, and shouldn't stop a run.
     concurrency:
-      group: evaluate-${{ github.event.pull_request.number }}
+      group: evaluate-${{ github.head_ref || github.ref_name }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,11 +108,12 @@ jobs:
 
       - uses: ./.github/actions/setup
 
+      # A pull request's own base and head; run by hand, the branch against main.
       - name: Choose the sets
         id: sets
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           sets=""
@@ -135,7 +143,7 @@ jobs:
         # Each report goes to the run's summary whether or not it passes; the job fails if either set does.
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
-            echo "::error::A push by Dependabot runs without the repository's secrets: take the 'evaluate' label off and add it again to run the sets (a re-run of this one fails the same way)."
+            echo "::error::A run started by Dependabot has none of the repository's secrets: take the 'evaluate' label off and add it again to run the sets (a re-run of this one fails the same way)."
             exit 1
           fi
           if [ -z "$ANTHROPIC_API_KEY" ]; then
