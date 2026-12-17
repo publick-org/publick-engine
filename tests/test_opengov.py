@@ -553,13 +553,57 @@ def test_a_gap_in_runs_is_read_across(city, tmp_path):
     assert "opengov-1096662" in store and "opengov-1096219" in store
 
 
+def read_yesterday(tmp_path, day: str) -> None:
+    """The town's status as if its prefix's last run, and reconciling, were on `day`."""
+    path = tmp_path / "meetings" / "opengov_status.json"
+    saved = json.loads(path.read_text())
+    saved["history"]["Central Falls"] |= {"read": day, "reconciled": day}
+    path.write_text(json.dumps(saved))
+
+
+JANUARY = datetime(2027, 1, 15, 7, 0, tzinfo=TZ)
+
+
 def test_a_body_added_has_its_meetings_read(city, tmp_path):
+    from urllib.parse import parse_qs, urlsplit
     run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # A month on: December 2's meeting is past the prefix's window.
+    read_yesterday(tmp_path, "2027-01-14")
     city["opengov_meetings"]["bodies"]["Central Falls Housing Authority"] = "Housing Authority"
-    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
-    # Its history is read whole again, and its meeting remembered as another body's is now the town's.
-    assert len(feeds(client)) == 9
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=JANUARY)
+    # Its own history is read whole, by its name, not its prefix's; its meeting remembered as another body's is
+    # now the town's.
+    asked = [parse_qs(urlsplit(url).query, keep_blank_values=True) for url in feeds(client)]
+    assert [(q["feedType"][0], q["PublicBodies"][0], q["FromDate"][0]) for q in asked][:2] == [
+        ("3", "Central Falls Housing Authority", ""), ("4", "Central Falls Housing Authority", "")]
+    # The prefix's own window (across New Year, two requests a feed), not its whole history.
+    assert all(q["PublicBodies"][0] == "Central Falls" and (q["FromDate"][0] or q["feedType"][0] == "1")
+               for q in asked[2:]) and len(asked) == 2 + 5
     assert store["opengov-1096326"]["body"] == "Housing Authority" and "1096326" not in status["other_bodies"]
+    assert status["history"]["Central Falls"]["reconciled"] == "2027-01-14"
+    # Read once: the next run reads the prefix's window alone.
+    _, _, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=JANUARY)
+    assert all("Housing" not in url for url in feeds(client))
+
+
+def test_a_body_added_respelled_isnt_read_again(city, tmp_path):
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    city["opengov_meetings"]["bodies"] = {"central falls city  council": "City Council",
+                                          "Central Falls School Board": "School Board"}
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert len(feeds(client)) == 4 and store["opengov-1096662"]["body"] == "City Council"
+
+
+def test_a_body_the_portal_spells_otherwise_reads_its_prefix_whole(city, tmp_path):
+    # The portal's feed matches its own spelling, two spaces and all; its page's name, read, has one.
+    bodies = {**BODIES, 1096326: "Central Falls Housing  Authority"}
+    run(city, tmp_path, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    read_yesterday(tmp_path, "2027-01-14")
+    city["opengov_meetings"]["bodies"]["Central Falls Housing Authority"] = "Housing Authority"
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=bodies), now=JANUARY)
+    # Its feeds by name list none of its meetings remembered: the prefix's history is read whole.
+    assert len(feeds(client)) == 2 + 9
+    assert store["opengov-1096326"]["body"] == "Housing Authority"
 
 
 def test_a_page_that_cant_be_read_is_tried_again_weekly(city, tmp_path):
@@ -585,10 +629,36 @@ def test_names_are_compared_as_the_portal_writes_them(city, tmp_path):
     assert store["opengov-1096662"]["body"] == "Parks and Recreation"
     assert store["opengov-1096662"]["portal_body"] == "Central Falls Parks &  Recreation Board"
     assert opengov.normalize("Parks &amp;amp; Rec  Board".replace("&amp;amp;", "&amp;")) == "Parks & Rec Board"
-    # A body not in the config is named once, to be added.
-    assert status["new_other_body_names"] == sorted(OTHERS.values())
+    # A body not in the config is named, for the network's report.
+    assert status["other_body_names"] == sorted(OTHERS.values()) and "new_other_body_names" not in status
+
+
+@pytest.mark.parametrize("name, same", [
+    ("Central Falls Budget & Finance Subcommittee", "Central Falls Budget and Finance Subcommittee"),
+    ("Central Falls Budget &amp; Finance  Subcommittee", "central falls budget AND finance subcommittee"),
+    ("Central Falls School District- Board of Trustees", "Central Falls School District - Board of Trustees"),
+    ("Central Falls School District -Board of Trustees", "Central Falls School District - Board of Trustees"),
+])
+def test_one_body_spelled_two_ways(name, same):
+    assert opengov.key(name) == opengov.key(same)
+    bodies = opengov.Bodies({"prefix": "Central Falls", "bodies": {same: "Board"}})
+    assert bodies[name] == "Board" and bodies.portal_name(name) == same
+
+
+def test_a_hyphenated_word_is_another_name():
+    assert opengov.key("Central Falls Sub-Committee") != opengov.key("Central Falls Sub - Committee")
+    assert opengov.spelled("Central Falls Sub-Committee") == "Central Falls Sub-Committee"
+
+
+def test_a_body_spelled_two_ways_is_named_once(city, tmp_path):
+    bodies = {**BODIES, 1096550: "Central Falls Planning & Zoning Board",
+              1096326: "Central Falls Planning and Zoning  Board"}
     status, _, _ = run(city, tmp_path, FakeOpenGovTown(bodies=bodies), now=DECEMBER)
-    assert status["new_other_body_names"] == [] and status["other_body_names"] == sorted(OTHERS.values())
+    assert status["other_body_names"] == ["Central Falls Planning & Zoning Board"]
+    city["opengov_meetings"] = every_body()
+    status, store, _ = run(city, tmp_path / "every", FakeOpenGovTown(bodies=bodies), now=DECEMBER)
+    # Read every body, both are one board.
+    assert store["opengov-1096550"]["body"] == store["opengov-1096326"]["body"] == "Planning and Zoning Board"
 
 
 def test_a_monthly_window_reaches_back_for_meetings_filed_late(city, tmp_path):
@@ -679,7 +749,7 @@ def test_every_body_under_the_prefix_is_read_without_a_mapping(city, tmp_path):
     assert boards == {"Central Falls City Council": "City Council", "Central Falls School Board": "School Board",
                       "Central Falls Zoning Board of Review": "Zoning Board of Review",
                       "Central Falls Housing Authority": "Housing Authority"}
-    assert status["other_bodies"] == {} and not status["new_other_body_names"] and status["errors"] == []
+    assert status["other_bodies"] == {} and not status["other_body_names"] and status["errors"] == []
     assert status["history"]["Central Falls"]["bodies"] == ["*every body*"]
 
 
@@ -732,3 +802,64 @@ def test_every_body_config():
 
 def test_a_towns_own_joint_committee_is_shown_without_its_name():
     assert opengov.board_name("Bristol Joint Finance Committee", ["Bristol"]) == "Joint Finance Committee"
+
+
+# ---- Bodies left out on purpose ([opengov_meetings.ignore]) ------------------------------------
+
+ZONING = "Central Falls Zoning Board of Review"
+
+
+def test_an_ignored_body_isnt_read(city, tmp_path):
+    city["opengov_meetings"] = {**every_body(), "ignore": {ZONING: "Hears appeals in closed session"}}
+    status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert "opengov-1096550" not in store and "opengov-1096326" in store
+    # Remembered, not read again, and not named for the network's report.
+    assert status["other_bodies"] == {"1096550": {"body": ZONING, "date": "2026-12-07"}}
+    assert status["other_body_names"] == [] and status["history"]["Central Falls"]["ignore"] == [ZONING]
+
+
+def test_an_ignored_body_isnt_named_where_bodies_are_mapped(city, tmp_path):
+    city["opengov_meetings"]["ignore"] = {"Central Falls Zoning Board  of Review": "Hears appeals"}
+    status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    assert status["other_body_names"] == ["Central Falls Housing Authority"]
+
+
+def test_a_body_no_longer_ignored_has_its_history_read(city, tmp_path):
+    city["opengov_meetings"] = {**every_body(), "ignore": {ZONING: "Hears appeals in closed session"}}
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    read_yesterday(tmp_path, "2027-01-14")
+    del city["opengov_meetings"]["ignore"]
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=JANUARY)
+    assert [url.rsplit("=", 1)[1] for url in feeds(client)][:2] == ["Central%20Falls%20Zoning%20Board%20of%20Review"] * 2
+    assert len(feeds(client)) == 2 + 5
+    assert store["opengov-1096550"]["body"] == "Zoning Board of Review" and status["other_bodies"] == {}
+    assert "ignore" not in status["history"]["Central Falls"]
+
+
+def test_a_recorded_meeting_of_a_body_ignored_since_is_kept_and_read_no_more(city, tmp_path):
+    city["opengov_meetings"] = every_body()
+    run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    city["opengov_meetings"]["ignore"] = {"Central Falls City Council": "Read from the city's own site"}
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    # The upcoming meeting is kept as it was, still listed, and its page isn't read.
+    assert store["opengov-1097138"]["listed"] is True and 1097138 not in pages(client)
+    assert {"opengov-1096662", "opengov-1097138"} <= set(store)
+    # What its feeds say still counts: called off, it's cancelled.
+    status, store, client = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, cancelled=[1096662]), now=DECEMBER)
+    assert store["opengov-1096662"]["status"] == "cancelled" and not pages(client)
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({**central_falls(), "ignore": ["Central Falls Zoning Board of Review"]}, "ignore must map"),
+    ({**central_falls(), "ignore": {ZONING: ""}}, "ignore must map"),
+    ({**{k: v for k, v in central_falls().items() if k != "prefix"}, "ignore": {ZONING: "x"}}, "needs prefix"),
+    ({**central_falls(), "ignore": {"central falls city council": "x"}}, "in both bodies and ignore"),
+    ({**central_falls(), "ignore": {"Pawtucket City Council": "x"}}, "begin with no prefix"),
+])
+def test_ignore_config_check(settings, message):
+    with pytest.raises(SystemExit, match=message):
+        opengov.check({"slug": "central-falls", "opengov_meetings": settings})
+
+
+def test_ignore_config():
+    opengov.check({"slug": "central-falls", "opengov_meetings": {**every_body(), "ignore": {ZONING: "x"}}})

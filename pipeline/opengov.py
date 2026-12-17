@@ -65,9 +65,24 @@ QUARTERS = ((1, 1, 3, 31), (4, 1, 6, 30), (7, 1, 9, 30), (10, 1, 12, 31))
 
 
 def normalize(name: str) -> str:
-    """A public body's name as compared: entities read, runs of spaces one ("Pawtucket Personnel  Board", as the
-    portal writes it in a feed, is its page's "Pawtucket Personnel Board")."""
+    """A public body's name as the portal gives it, read: entities read, runs of spaces one ("Pawtucket Personnel
+    Board", as the portal writes it in a feed with two spaces, is its page's "Pawtucket Personnel Board")."""
     return " ".join(html.unescape(name).split())
+
+
+def spelled(name: str) -> str:
+    """A body's name as shown: normalize()'s, with "&" written "and" and a dash between words spaced one way
+    ("School District- Board of Trustees" is "School District - Board of Trustees"; "Sub-Committee" keeps its)."""
+    name = re.sub(r"\s*&\s*", " and ", normalize(name))
+    return re.sub(r"\s+-\s*|\s*-\s+", " - ", name).strip()
+
+
+def key(name: str) -> str:
+    """A body's name as two spellings of it are compared: spelled()'s, case aside. "Budget & Finance
+    Subcommittee", "Budget &amp; Finance  Subcommittee" and "Budget and finance Subcommittee" are one body, so a
+    config's name needn't copy the portal's spacing, entities or case, and a body the portal writes two ways
+    isn't taken for two."""
+    return spelled(name).casefold()
 
 
 def feed_url(feed: str, body: str, window: tuple[date, date] | None = None) -> str:
@@ -110,19 +125,19 @@ SHARED = re.compile(r"\b(?:regional|county)\b", re.I)
 
 def under(name: str, prefix: str) -> bool:
     """Whether a body's name begins with the prefix as a word ("Newport City Council" is under "Newport";
-    "Newportville Library" isn't), compared as normalize() writes names, case aside."""
-    name, prefix = normalize(name).lower(), normalize(prefix).lower()
+    "Newportville Library" isn't), compared as key() writes names."""
+    name, prefix = key(name), key(prefix)
     return name.startswith(prefix) and (len(name) == len(prefix) or not name[len(prefix)].isalnum())
 
 
 def board_name(name: str, prefixes: list[str]) -> str:
-    """The board a body is shown as when a town reads every body under its prefix (every_body): the portal's name
-    less the town's prefix it begins with, "Bristol Town Council" -> "Town Council". A body shared with other
-    places (SHARED), or whose name is the prefix alone, keeps its whole name."""
-    name = normalize(name)
+    """The board a body is shown as when a town reads every body under its prefix (every_body): the portal's name,
+    as spelled() writes it, less the town's prefix it begins with, "Bristol Town Council" -> "Town Council". A body
+    shared with other places (SHARED), or whose name is the prefix alone, keeps its whole name."""
+    name = spelled(name)
     for prefix in sorted(prefixes, key=len, reverse=True):
         if under(name, prefix):
-            rest = name[len(normalize(prefix)):].lstrip(" -\u2013:,")
+            rest = name[len(spelled(prefix)):].lstrip(" -\u2013:,")
             if rest[:1].isupper() and not SHARED.search(rest):
                 return rest
             return name
@@ -130,28 +145,36 @@ def board_name(name: str, prefixes: list[str]) -> str:
 
 
 class Bodies:
-    """A town's public bodies, by the portal's names (compared as normalize() writes them): those [opengov_meetings]
+    """A town's public bodies, by the portal's names (compared as key() writes them): those [opengov_meetings]
     bodies maps to a board, and with every_body = true, every other body under one of its prefixes, shown as
-    board_name() gives it. `name in bodies` says whether a body is the town's; bodies[name] gives its board."""
+    board_name() gives it, less those [opengov_meetings.ignore] leaves out. `name in bodies` says whether a body
+    is the town's; bodies[name] gives its board."""
 
     def __init__(self, settings: dict):
         mapped = settings.get("bodies") or {}
-        self.mapped = {normalize(k): v for k, v in mapped.items()}
-        self.portal = {normalize(k): k for k in mapped}
+        self.mapped = {key(k): v for k, v in mapped.items()}
+        self.portal = {key(k): k for k in mapped}
+        self.ignored = {key(k) for k in settings.get("ignore") or {}}
         self.every = settings.get("every_body") is True
         self.prefixes = prefixes(settings)
 
     def board(self, name: str) -> str | None:
-        name = normalize(name or "")
-        if name in self.mapped:
-            return self.mapped[name]
-        if self.every and name and any(under(name, p) for p in self.prefixes):
+        found = key(name or "")
+        if found in self.ignored:
+            return None
+        if found in self.mapped:
+            return self.mapped[found]
+        if self.every and found and any(under(name, p) for p in self.prefixes):
             return board_name(name, self.prefixes)
         return None
 
+    def ignores(self, name: str) -> bool:
+        """Whether [opengov_meetings.ignore] leaves the body out on purpose."""
+        return key(name or "") in self.ignored
+
     def portal_name(self, name: str) -> str:
         """The body's name as the town's config gives it, if it maps it, else as the portal does."""
-        return self.portal.get(normalize(name), normalize(name))
+        return self.portal.get(key(name), normalize(name))
 
     def __contains__(self, name: str) -> bool:
         return self.board(name) is not None
@@ -259,7 +282,7 @@ def check(config: dict) -> None:
     if every and "prefix" not in settings:
         raise SystemExit(f"{where}: every_body reads every public body under the town's prefix, so needs prefix.")
     needed = ("page_url", "source_name", "since") + (() if every else ("bodies",))
-    missing = [key for key in needed if not settings.get(key)]
+    missing = [field for field in needed if not settings.get(field)]
     if missing:
         raise SystemExit(f"{where} needs {', '.join(missing)}: the page the site links for these boards, who posts "
                          "them, the first meeting date to collect, and the public bodies to read (or every_body = "
@@ -270,21 +293,30 @@ def check(config: dict) -> None:
         raise SystemExit(f'{where}: since must be a date, like "2026-01-01".')
     bodies = settings.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) and v for v in bodies.values()):
-        raise SystemExit(f'{where}: bodies must map public bodies, named exactly as the portal has them, to board '
+        raise SystemExit(f'{where}: bodies must map public bodies, named as the portal has them, to board '
                          'names, like "South Kingstown School Committee" = "School Committee".')
+    ignore = settings.get("ignore", {})
+    if not isinstance(ignore, dict) or not all(isinstance(v, str) and v.strip() for v in ignore.values()):
+        raise SystemExit(f'{where}: ignore must map public bodies, named as the portal has them, to why they\'re '
+                         'left out, like "Central Falls Juvenile Hearing Board" = "Meets in closed session".')
+    if ignore and "prefix" not in settings:
+        raise SystemExit(f"{where}: ignore leaves out bodies found under the town's prefix, so needs prefix.")
+    both = sorted(b for b in ignore if key(b) in {key(m) for m in bodies})
+    if both:
+        raise SystemExit(f"{where}: {', '.join(repr(b) for b in both)} in both bodies and ignore: keep one.")
     if "prefix" in settings:
         given = settings["prefix"]
         listed = [given] if isinstance(given, str) else given
         if not (isinstance(listed, list) and listed and all(isinstance(p, str) and p.strip() for p in listed)):
             raise SystemExit(f"{where}: prefix must be how its public bodies' names begin, like \"Central Falls\", "
                              "or a list of them.")
-        outside = [b for b in bodies if not any(b.startswith(p) for p in listed)]
+        outside = [b for b in (*bodies, *ignore) if not any(under(b, p) for p in listed)]
         if outside:
             raise SystemExit(f"{where}: {', '.join(repr(b) for b in outside)} begin with no prefix, so would never "
                              "be read: add a prefix they begin with.")
-    for key in ("recheck_days", "recheck_every_days", "max_documents_per_run", "max_pages_per_run",
+    for field in ("recheck_days", "recheck_every_days", "max_documents_per_run", "max_pages_per_run",
                 "max_rechecks_per_run"):
-        if key in settings and not (isinstance(settings[key], int) and settings[key] > 0):
-            raise SystemExit(f"{where}: {key} must be a whole number of at least 1.")
+        if field in settings and not (isinstance(settings[field], int) and settings[field] > 0):
+            raise SystemExit(f"{where}: {field} must be a whole number of at least 1.")
     if "dockets" in settings:
         clerkbase.check(settings["dockets"], where)

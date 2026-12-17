@@ -254,3 +254,37 @@ def test_the_report_labels_units_counts_a_backlog_apart_and_reads_older_records(
     assert "| Waiting for their documents, in this window | 94 documents, 12 meetings | 2 |" in text
     assert "| 94 documents (page) |" in text and "| 12 meetings (opengov) |" in text
     assert "Still reading meetings older than the window, as a new town's first runs do: pawtucket-ri, 198 meetings (opengov)." in text
+
+
+def test_the_network_report_lists_the_bodies_towns_leave_out(tmp_path, data_dir):
+    gaps = document_gaps.gaps(data_dir, "Beverly", TODAY)
+    net = tmp_path / "net"
+    many = [f"Pawtucket Board {i}" for i in range(7)]
+    for name, left in (("pawtucket-ri", many), ("central-falls-ri", ["Central Falls Housing Authority"]),
+                       ("beverly-ma", None)):
+        run_record(net, name, gaps)
+        data = net / "towns" / name / "data"
+        (data / "meetings").mkdir()
+        if left is not None:
+            (data / "meetings" / "opengov_status.json").write_text(json.dumps({"other_body_names": left}))
+        record = json.loads((data / "run.json").read_text())
+        record["bodies_left_out"] = network.bodies_left_out(data)
+        (data / "run.json").write_text(json.dumps(record))
+    assert network.bodies_left_out(net / "towns" / "beverly-ma" / "data") is None
+    text = network.documents_text(net, at=datetime(2026, 11, 2, 13, tzinfo=timezone.utc))
+    # One list for the network, the towns with the most first, a few names of each.
+    assert "finds and leaves out, as its config neither reads nor ignores them: **8**, in 2 towns." in text
+    assert ("| pawtucket-ri | `[opengov_meetings]` | Pawtucket Board 0; Pawtucket Board 1; Pawtucket Board 2; "
+            "Pawtucket Board 3; Pawtucket Board 4; and 2 more |") in text
+    assert "| central-falls-ri | `[opengov_meetings]` | Central Falls Housing Authority |" in text
+    assert text.index("| pawtucket-ri | `[opengov") < text.index("| central-falls-ri | `[opengov")
+    assert "beverly-ma | `[" not in text
+
+
+def test_a_town_leaving_out_no_body_isnt_listed(tmp_path):
+    data = tmp_path / "data"
+    (data / "meetings").mkdir(parents=True)
+    (data / "meetings" / "opengov_status.json").write_text(json.dumps({"other_body_names": []}))
+    assert network.bodies_left_out(data) is None
+    (data / "meetings" / "opengov_status.json").write_text("{")
+    assert network.bodies_left_out(data) is None

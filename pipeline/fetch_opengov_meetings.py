@@ -11,6 +11,12 @@ shared with other places, a regional school district's, keeps its whole name:
 opengov.board_name()), and bodies, if given, names only those shown otherwise.
 That's the table the new-town helper writes for a Rhode Island town
 (pipeline/new_town.py find_opengov), so nothing is left for a person to map.
+[opengov_meetings.ignore] maps a body under the prefix that the town leaves
+out on purpose to why. Names are compared as opengov.key() writes them
+(spacing, entities, "&" or "and", case aside). A body under the prefix that's
+neither read nor ignored is named in the status (other_body_names), and the
+network's report lists them for every town at once (pipeline/network.py
+bodies_left_out).
 
 Each run reads each body's upcoming, completed and cancelled feeds once; a
 town with `prefix` reads them once a prefix instead, the completed and
@@ -49,7 +55,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from pipeline import clerkbase, meeting_reader, opengov
-from pipeline.meeting_reader import Reader, Run, new_names
+from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
 from pipeline.filelist import title_for
@@ -176,23 +182,72 @@ RETRY_DAYS = 7
 RECHECK_EVERY_DAYS = 3
 
 
-def town_feeds(client, settings: dict, since: str, today, history: dict, not_meetings: dict) -> dict:
+def added_bodies(settings: dict, last: dict) -> list[str]:
+    """The bodies a town has started reading since its prefix's last read (last: its history), by the names its
+    config gives them: one added to `bodies`, or, for a town reading every body, one taken out of `ignore`.
+    Compared as opengov.key() writes names, so a name respelled isn't a body added."""
+    if settings.get("every_body") is True:
+        ignored = {opengov.key(b) for b in settings.get("ignore") or {}}
+        return sorted(b for b in last.get("ignore", []) if opengov.key(b) not in ignored)
+    read = {opengov.key(b) for b in last["bodies"]}
+    return sorted(b for b in settings.get("bodies") or {} if opengov.key(b) not in read)
+
+
+def body_history(client, names: list[str], prefix: str, since: str, other: dict, not_meetings: dict,
+                 found: dict) -> bool:
+    """Read the whole completed and cancelled feeds of each of the bodies just added under a prefix, by its name,
+    into found: one body's history, not every body's under the prefix. Their names are asked as the config gives
+    them and as the portal wrote them on meetings remembered as theirs (other); the portal's filter matches a
+    name's beginning, so a body's own committees' meetings come too, and are placed as any meeting is. Returns
+    False, read nothing more, where a meeting remembered as an added body's isn't in its feeds (a name the portal
+    spells another way than any asked): its prefix's history is read whole instead."""
+    for name in names:
+        if not opengov.under(name, prefix):
+            continue
+        wanted = opengov.key(name)
+        remembered = {i for i, v in other.items() if opengov.key(v["body"]) == wanted}
+        asked, seen = set(), set()
+        for spelling in [name, *sorted({v["body"] for i, v in other.items() if i in remembered})]:
+            if spelling in asked:
+                continue
+            asked.add(spelling)
+            for feed in ("completed", "cancelled"):
+                for item in read_feed(client, opengov.feed_url(feed, spelling)):
+                    seen.add(item["id"])
+                    if item["date"] < since or item["id"] in not_meetings:
+                        continue
+                    known = found.get(item["id"], {})
+                    found[item["id"]] = {**item, **known, "name": known.get("name") or item.get("name"),
+                                         "status": "cancelled" if feed == "cancelled" else known.get("status", "scheduled")}
+        if remembered - seen:
+            return False
+    return True
+
+
+def town_feeds(client, settings: dict, since: str, today, history: dict, not_meetings: dict,
+               other: dict | None = None) -> dict:
     """The meetings from `since` on of every body whose name begins with one of the town's prefixes, from three
     feeds a prefix: upcoming; completed, for opengov.WINDOW_DAYS before the last run (a run that fails saves no
     status, so a gap in runs is read across), or every RECONCILE_EVERY_DAYS for opengov.RECONCILE_DAYS (a
     meeting filed weeks after its day); cancelled, from then to opengov.CANCELLED_AHEAD_DAYS ahead. A prefix not
-    read before (history: each prefix's `since`, `bodies`, the day it was last read and last reconciled) has its
-    whole completed and cancelled feeds read once, a quarter at a time (opengov.quarters), as does one whose
-    `since` moved earlier, or whose town added a body, or not read for LONGEST_GAP_DAYS. A window's meetings of
-    other years are dropped. Each meeting has its status, and its body's name if a feed gave it."""
+    read before (history: each prefix's `since`, `bodies`, `ignore`, the day it was last read and last
+    reconciled) has its whole completed and cancelled feeds read once, a quarter at a time (opengov.quarters), as
+    does one whose `since` moved earlier, or whose town set every_body, or not read for LONGEST_GAP_DAYS. A body
+    the town has just started reading (added_bodies) has its own whole history read, by its name (body_history),
+    not its prefix's. A window's meetings of other years are dropped. Each meeting has its status, and its body's
+    name if a feed gave it. other: the meetings remembered as other bodies' (place()), by id."""
     found = {}
+    other = other or {}
     # A town that reads every body under its prefixes is marked so: setting every_body reads the history again.
     bodies = sorted(settings.get("bodies") or {}) + (["*every body*"] if settings.get("every_body") is True else [])
+    ignore = sorted(settings.get("ignore") or {})
     for prefix in opengov.prefixes(settings):
         last = history.get(prefix)
         read = date.fromisoformat(last["read"]) if isinstance(last, dict) else None
-        whole = (read is None or since < last["since"] or set(bodies) - set(last["bodies"])
+        whole = (read is None or since < last["since"] or ("*every body*" in bodies and "*every body*" not in last["bodies"])
                  or (today - read).days > LONGEST_GAP_DAYS)
+        if not whole:
+            whole = not body_history(client, added_bodies(settings, last), prefix, since, other, not_meetings, found)
         reconciled = today if whole else date.fromisoformat(last.get("reconciled") or last["read"])
         reconcile = not whole and (today - reconciled).days >= opengov.RECONCILE_EVERY_DAYS
         back = opengov.RECONCILE_DAYS if reconcile else opengov.WINDOW_DAYS
@@ -211,11 +266,20 @@ def town_feeds(client, settings: dict, since: str, today, history: dict, not_mee
                     known = found.get(item["id"], {})
                     found[item["id"]] = {**item, **known, "name": known.get("name") or item.get("name"),
                                          "status": "cancelled" if feed == "cancelled" else known.get("status", "scheduled")}
-        history[prefix] = {"since": since, "bodies": bodies, "read": today.isoformat(),
-                           "reconciled": (today if reconcile else reconciled).isoformat()}
+        history[prefix] = {"since": since, "bodies": bodies, **({"ignore": ignore} if ignore else {}),
+                           "read": today.isoformat(), "reconciled": (today if reconcile else reconciled).isoformat()}
     for prefix in set(history) - set(opengov.prefixes(settings)):
         del history[prefix]
     return found
+
+
+def others_remembered(previous: dict, since: str) -> dict:
+    """The meetings the last run remembered as other bodies' (other_bodies), by id, from `since` on."""
+    # (A status from before other_bodies kept dates gave the body alone.)
+    other = {int(k): v if isinstance(v, dict) else {"body": v, "date": since}
+             for k, v in previous.get("other_bodies", {}).items()}
+    # A meeting the branch's first format gave up on ("(page not read)") is tried again.
+    return {k: v for k, v in other.items() if v["date"] >= since and v["body"] != "(page not read)"}
 
 
 def place(client, store: dict, items: dict, settings: dict, previous: dict, limit: int, errors: list,
@@ -232,11 +296,7 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
     couldn't be read this run; tries, those still to try again; waited, those counted as waiting."""
     since = str(settings["since"])
     bodies = opengov.Bodies(settings)
-    # (A status from before other_bodies kept dates gave the body alone.)
-    other = {int(k): v if isinstance(v, dict) else {"body": v, "date": since}
-             for k, v in previous.get("other_bodies", {}).items()}
-    # A meeting the branch's first format gave up on ("(page not read)") is tried again.
-    other = {k: v for k, v in other.items() if v["date"] >= since and v["body"] != "(page not read)"}
+    other = others_remembered(previous, since)
     unread = {int(k): v for k, v in previous.get("unread", {}).items() if v["date"] >= since}
     tries = {int(k): v for k, v in previous.get("tries", {}).items() if isinstance(v, dict)}
     found, pages, moved, failing, waited, held = {}, {}, [], set(), set(), set()
@@ -298,7 +358,7 @@ def place(client, store: dict, items: dict, settings: dict, previous: dict, limi
             meeting["portal_body"] = bodies.portal_name(body)
             if bodies[body] != meeting["body"]:
                 moved.append({"id": meeting["id"], "from": meeting["body"], "to": bodies[body]})
-        elif any(body.lower().startswith(opengov.normalize(p).lower()) for p in opengov.prefixes(settings)):
+        elif any(opengov.under(body, p) for p in opengov.prefixes(settings)):
             moved.append({"id": meeting["id"], "from": meeting["body"], "to": None, "portal_body": body})
             other[meeting_id] = {"body": body, "date": day}
             del store[meeting["id"]]
@@ -350,9 +410,10 @@ def read(job: Run) -> dict:
     # in turn. A meeting new to the record is read for its documents within max_documents_per_run, as any town's.
     page_limit = settings.get("max_pages_per_run", 100)
     recheck_limit = settings.get("max_rechecks_per_run", 150)
+    bodies = opengov.Bodies(settings)
     if town_wide:
         history = dict(previous.get("history", {}))
-        items = town_feeds(client, settings, since, now.date(), history, not_meetings)
+        items = town_feeds(client, settings, since, now.date(), history, not_meetings, others_remembered(previous, since))
         placed = place(client, store, items, settings, previous, page_limit, errors, waiting, now.date())
         found, pages, failing, moved = placed["found"], placed["pages"], placed["failing"], placed["moved"]
         waited, failing = placed["waited"], failing | placed["held"]
@@ -360,7 +421,6 @@ def read(job: Run) -> dict:
             if change["to"]:
                 merge(store[change["id"]], {"body": change["to"], "title": title_for(change["to"], False)}, stamp,
                       track=True)
-        bodies = opengov.Bodies(settings)
         for meeting_id, item in items.items():
             meeting = store.get(f"{opengov.SOURCE}-{meeting_id}")
             if meeting is not None:
@@ -412,8 +472,10 @@ def read(job: Run) -> dict:
         # may still be due a look for its minutes.
         if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
             merge(meeting, {"listed": False}, stamp, track=True)
+    # A meeting recorded before its body was put in [opengov_meetings.ignore] keeps what its feeds say (its time,
+    # place, a cancellation, no longer listed), and its page isn't read again.
     reading = [m for m in ours if (m["id"] in listed or (town_wide and m["date"] < today and m.get("listed") is not False))
-               and due_page(m)]
+               and not (town_wide and bodies.ignores(m.get("portal_body") or "")) and due_page(m)]
     rechecks, looked_now = None, {}
     if town_wide:
         # When each was last looked at, read or not (a page whose documents keep failing keeps its page_checked).
@@ -479,10 +541,14 @@ def read(job: Run) -> dict:
     }
     if town_wide:
         other = placed["other"]
-        # Each body's name, once: a new one is warned of (READER.unplaced), as a body the town may want to add.
-        names = {v["body"] for v in other.values() if not v["body"].startswith("(")}
-        status |= {"moved": moved, "history": history,
-                   **new_names("other_body_names", names, previous),
+        # Each body left out, once however the portal spells it, less those the town leaves out on purpose
+        # ([opengov_meetings.ignore]): the network's report lists them (pipeline/network.py bodies_left_out), as
+        # bodies a town may want to add, in place of a warning in each town's run.
+        names = {}
+        for name in sorted(v["body"] for v in other.values() if not v["body"].startswith("(")):
+            if not bodies.ignores(name):
+                names.setdefault(opengov.key(name), name)
+        status |= {"moved": moved, "history": history, "other_body_names": sorted(names.values()),
                    "other_bodies": {str(k): v for k, v in sorted(other.items())},
                    "unread": {str(k): v for k, v in sorted(placed["unread"].items())},
                    "tries": {str(k): v for k, v in sorted(placed["tries"].items())},
@@ -502,10 +568,7 @@ TURN_CAPS = {"max_pages_per_run": 15, "max_page_reads_per_run": 20, "max_documen
              "max_rechecks_per_run": 5}
 READER = Reader("opengov_meetings", "opengov", "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
                 turn_caps=TURN_CAPS, carried=("not_meetings", "other_bodies", "tries"),
-                hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names", "looked"),
-                unplaced=("new_other_body_names", "A public body {name} has meetings on the Open Meetings portal under "
-                          "the town's prefix, and isn't in [opengov_meetings] bodies: its meetings are left out. "
-                          "Add it there to read them."))
+                hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names", "looked"))
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:

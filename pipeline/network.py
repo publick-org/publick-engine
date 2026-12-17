@@ -1218,6 +1218,7 @@ def town_run(root: Path, name: str, fetch: bool, deploy: bool, reports: Path | N
         result["recording_share"] = recording_share(root, name)
         result["governing_body"] = governing_body(root, name)
         result["documents"] = document_coverage(root, name)
+        result["bodies_left_out"] = bodies_left_out(town_dir / "data")
         result["agendas"] = agenda_coverage(root, name)
         result["gemini"] = gemini_counts(town_dir / "data")
         result["officials"] = officials_leads(town_dir / "data")
@@ -1378,6 +1379,25 @@ def document_coverage(root: Path, name: str) -> dict | None:
                                   launch_check.town_today(config))
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: documents coverage not counted: {e}")
+        return None
+
+
+def bodies_left_out(data: Path) -> dict | None:
+    """The public bodies the town's meeting readers find and don't read, by the reader's config table: those
+    Rhode Island's Open Meetings portal lists under the town's prefix that its [opengov_meetings] neither maps
+    nor ignores (pipeline/fetch_opengov_meetings.py other_body_names), for the network's report
+    (documents_text()), which reads only run records, so a body is named there once, not warned of in each town's
+    run. None where no reader names one, or it can't be read."""
+    try:
+        from pipeline.fetch_opengov_meetings import READER
+        path = data / "meetings" / READER.status_file
+        if not path.is_file():
+            return None
+        names = json.loads(path.read_text(encoding="utf-8")).get("other_body_names")
+        found = sorted(n for n in names if isinstance(n, str)) if isinstance(names, list) else []
+        return {READER.table: found} if found else None
+    except Exception as e:  # a list for the report; never a reason for the town's run to fail
+        print(f"::warning::{data.parent.name}: bodies left out not listed: {e}")
         return None
 
 
@@ -2573,12 +2593,15 @@ def waits(found: dict | None) -> list[tuple[int, str, str]]:
 def documents_text(root: Path, at: datetime | None = None) -> str:
     """The network's recent meetings missing their agendas and minutes, from each town's run record
     (run.json, "documents"): how many boards and meetings each kind of gap has, and the towns with the
-    most, each with a few of its own. Its length doesn't grow with the network: COVERAGE_TOWNS towns
-    are named, and the rest counted."""
+    most, each with a few of its own; and the public bodies the towns' readers find and leave out
+    ("bodies_left_out"). Its length doesn't grow with the network: COVERAGE_TOWNS towns are named, and
+    the rest counted."""
     at = at or datetime.now(timezone.utc)
-    counted, uncounted = [], []
+    counted, uncounted, left_out = [], [], []
     for name in town_dirs(root):
         record = run_record(root, name)
+        if isinstance(record.get("bodies_left_out"), dict) and record["bodies_left_out"]:
+            left_out.append((name, record["bodies_left_out"]))
         gaps, finished = record.get("documents"), record.get("finished_at")
         if gaps and finished and datetime.fromisoformat(finished) >= at - timedelta(hours=COVERAGE_HOURS):
             counted.append((name, gaps))
@@ -2660,6 +2683,19 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
             lines.append(f"| {name} | {few(g, 'cancel_notices', notice)} | {few(g, 'status_notes', note)} |")
         if len(status) > COVERAGE_TOWNS:
             lines.append(f"\nAnd {len(status) - COVERAGE_TOWNS} more towns.")
+    if left_out:
+        left_out.sort(key=lambda nb: (-sum(len(v) for v in nb[1].values()), nb[0]))
+        total = sum(len(v) for _, b in left_out for v in b.values())
+        lines += ["", f"Public bodies a town's meeting reader finds and leaves out, as its config neither reads nor "
+                  f"ignores them: **{total}**, in {len(left_out)} towns. Each is a lead: add one the town's site "
+                  "should show to the table's `bodies`, or one left out on purpose to its `ignore`, with why.", "",
+                  "| Town | Table | Bodies left out |", "|---|---|---|"]
+        for name, found in left_out[:COVERAGE_TOWNS]:
+            for table, names in sorted(found.items()):
+                shown = "; ".join(names[:5]) + (f"; and {len(names) - 5} more" if len(names) > 5 else "")
+                lines.append(f"| {name} | `[{table}]` | {shown.replace('|', '/')} |")
+        if len(left_out) > COVERAGE_TOWNS:
+            lines.append(f"\nAnd {len(left_out) - COVERAGE_TOWNS} more towns.")
     older = [(n, waits(g["backlog"])) for n, g in counted if g.get("backlog")]
     if older:
         named = "; ".join(f"{n}, " + ", ".join(f"{c} {u} ({r})" for c, u, r in w) for n, w in older[:COVERAGE_TOWNS])
