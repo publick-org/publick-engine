@@ -11,7 +11,8 @@ a Board of Mayor and Aldermen meeting at 7:00 PM is "19:00:00Z".
 Each published file (the agenda, the full agenda packet, the minutes) has a
 number, and the API serves it as a PDF. A town that collects documents saves
 the agenda (not the packet, which can run to hundreds of pages) and the
-minutes; a revised file is published under a new number.
+minutes; a revised file is published under a new number. The packet's address
+is recorded (packet_url), for the document archive to keep (pipeline/packets.py).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import re
 from datetime import date
 from urllib.parse import quote
 
+from pipeline import packets
 from pipeline.finalsite import recording
 from pipeline.meeting_names import find_board, parse_name
 from pipeline.wrapped_links import unwrap
@@ -67,14 +69,18 @@ def has_documents(event: dict) -> bool:
 
 
 def documents(event: dict, api_url: str) -> dict:
-    """The agenda and minutes an event has published, as fields for its meeting record."""
-    found = {}
+    """The agenda and minutes an event has published, as fields for its meeting record, and its agenda packet's
+    address (packet_url: the agenda with its attachments, a file of its own, kept by the document archive and not
+    saved here; pipeline/packets.py)."""
+    found, packet = {}, None
     for f in event.get("publishedFiles") or []:
         kind = {"Agenda": "agenda", "Minutes": "minutes"}.get(f.get("type"))
         if kind and f.get("fileId") and f"{kind}_id" not in found:
             found[f"{kind}_id"] = f"civicclerk-{f['fileId']}"
             found[f"{kind}_url"] = file_url(api_url, f["fileId"])
-    return found
+        elif f.get("type") == "Agenda Packet" and f.get("fileId") and not packet:
+            packet = file_url(api_url, f["fileId"])
+    return packets.with_packet(found, packet)
 
 
 def address(location: dict | None, states: dict | None = None) -> str:

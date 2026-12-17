@@ -34,6 +34,8 @@ its PDF then holds no agenda at all, and the agenda is in the attachments, which
 agenda_packet(); fetch_meetings.fetch_agenda()), by this reader: the city calendar's links to an Agenda Center agenda
 aren't. So is one whose PDF is blank (blank(): Augusta's City Council's of December 10, 2026, a page with nothing on
 it). The document archive (pipeline/document_archive.py) keeps such an agenda's packet too, whichever listing links it.
+Any other builder agenda's packet, where its row's Download menu offers one, is linked on its meeting (packet_url),
+and the document archive keeps it beside the agenda (pipeline/packets.py).
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ import html
 import re
 from datetime import date, datetime, timedelta
 
-from pipeline import identity, pdftext
+from pipeline import identity, packets, pdftext
 from pipeline.civicplus import town_meeting
 from pipeline.http import BrowserCheck, FetchError, read_limited
 from pipeline.meeting_names import PLAIN_WORDS, find_board, parse_name
@@ -54,6 +56,8 @@ CATEGORY = re.compile(r'<h2 tabindex="0" role="button"[^>]*aria-controls="catego
 AGENDA_LINK = re.compile(r'<a id="(\d{8})-(\d+)"[^>]*href="(/AgendaCenter/ViewFile/Agenda/_\d{8}-\d+)(?:\?html=true)?"[^>]*>(.*?)</a>',
                          re.S)
 MINUTES_LINK = re.compile(r'href="(/AgendaCenter/ViewFile/Minutes/_\d{8}-\d+)(?:\?html=true)?"')
+# The packet in a builder agenda's Download menu: the agenda's headings, then every file attached to its items.
+PACKET_LINK = re.compile(r'href="(/AgendaCenter/ViewFile/Agenda/_\d{8}-\d+)\?packet=true"')
 POSTED = re.compile(r"Posted\s+(.*?\d{4}\s+\d{1,2}:\d{2}\s*[AP]M)", re.S)
 # The row's media cell: the links to its meeting's recordings (a video, a Zoom cloud recording's share).
 MEDIA = re.compile(r'<td\b[^>]*\bclass="[^"]*\bmedia\b[^"]*"[^>]*>(.*?)</td>', re.S)
@@ -234,8 +238,9 @@ def posted_at(row: str) -> str | None:
 
 
 def parse_listing(page: str, base_url: str) -> list[dict]:
-    """Every row of an Agenda Center page, with the category it is listed under, and the links in its
-    media cell (its meeting's recordings: pipeline/zoom.py reads a Zoom cloud recording's)."""
+    """Every row of an Agenda Center page, with the category it is listed under, the packet its Download menu
+    offers (a builder agenda's, packet_url) and the links in its media cell (its meeting's recordings:
+    pipeline/zoom.py reads a Zoom cloud recording's)."""
     base = base_url.rstrip("/")
     heads = list(CATEGORY.finditer(page))
     rows = []
@@ -251,6 +256,7 @@ def parse_listing(page: str, base_url: str) -> list[dict]:
             except ValueError:
                 continue
             minutes = MINUTES_LINK.search(row.group(1))
+            packet = PACKET_LINK.search(row.group(1))
             media = MEDIA.search(row.group(1))
             rows.append({
                 "category": text(head.group(2)),
@@ -261,6 +267,8 @@ def parse_listing(page: str, base_url: str) -> list[dict]:
                 "title": text(title),
                 "agenda_url": base + path,
                 "minutes_url": base + minutes.group(1) if minutes else None,
+                # Only the agenda's own packet: its address is the agenda's, asked for as a packet.
+                "packet_url": packet_url(base + path) if packet and packet.group(1) == path else None,
                 "media": [html.unescape(h) for h in HREF.findall(media.group(1))] if media else [],
             })
     return rows
@@ -361,4 +369,7 @@ def to_event(row: dict, aliases: dict | None = None, committees: dict | None = N
         # A revised agenda keeps its number but gets a new posted time.
         "agenda_id": f"{row['number']}-{posted}" if posted else row["number"],
         "agenda_url": row["agenda_url"],
+        # Kept by the document archive, not saved here (pipeline/packets.py); an agenda that's only a list of its
+        # files is saved as this packet (agenda_packet()), and isn't kept again.
+        **({packets.FIELD: row["packet_url"]} if row.get("packet_url") else {}),
     }

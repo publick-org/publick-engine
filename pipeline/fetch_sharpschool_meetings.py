@@ -31,7 +31,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from pipeline import contentitems, identity, meeting_reader, sharpschool, wordfile
+from pipeline import contentitems, identity, meeting_reader, packets, sharpschool, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -168,7 +168,7 @@ def read(job: Run) -> dict:
         except FetchError as e:
             errors.append(str(e))
 
-    agenda_count, not_agendas, failed = 0, [], []
+    agenda_count, not_agendas, failed, packet_list = 0, [], [], []
     if settings.get("agendas_url"):
         # A library that can't be read is an error of the run's, which keeps the minutes it saved.
         try:
@@ -180,6 +180,9 @@ def read(job: Run) -> dict:
         agendas = [a for a in agendas if a["date"] >= since]
         agenda_count = len(agendas)
         town = config.get("town", {}).get("name", "")
+        # Packets filed with the agendas: linked on the board's meeting that day, for the document archive to keep
+        # (pipeline/packets.py), after the agendas below have made any meeting they're the first word of.
+        packet_list = [p for p in sharpschool.packet_files(library, settings) if p["date"] >= since]
         tried = 0
         # A file that couldn't be read is tried again only once it's changed in the library.
         unreadable = set(previous.get("unreadable", []))
@@ -214,6 +217,7 @@ def read(job: Run) -> dict:
                 errors.append(str(e))
             tried += counts["added"] + counts["changed"] == before
 
+    packets_found = packets.attach(store, packet_list, config.get("town", {}).get("name", "")) if packet_list else {}
     names = new_names("unrecognized", unrecognized, job.previous)
     status = {
         "updated_at": stamp,
@@ -228,6 +232,8 @@ def read(job: Run) -> dict:
         "unrecognized": names["unrecognized"],
         # Files in the agendas library that aren't an agenda by their names: a date, and "Agenda".
         "not_agendas": sorted(set(not_agendas)),
+        # Packets filed with the agendas, linked on their meetings, and those skipped (pipeline/packets.py).
+        **({"packets": packets_found} if packets_found else {}),
         # Agenda files of a kind that isn't read (an old Word .doc), by address and when changed: not downloaded again.
         "unreadable": sorted(set(failed)),
         "new_unrecognized": names["new_unrecognized"],
