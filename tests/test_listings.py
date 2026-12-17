@@ -410,19 +410,31 @@ def test_a_past_listings_page_is_read_once_for_the_agenda_it_links(malden, tmp_p
     assert not {"6200", "6201"} & set(read_pages(again))
 
 
-def test_past_pages_share_the_runs_event_pages(malden, tmp_path):
+def past_pages_run(malden, tmp_path, **limits):
     malden["meetings"]["agenda_center"] = {"base_url": BASE, "since": "2026-08-01", "committees": COMMITTEES}
-    malden["meetings"]["max_event_pages"] = 7
+    malden["meetings"].update(limits)
     (tmp_path / "meetings").mkdir()
     (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(
         {str(6100 + i): past_listing(str(6100 + i), f"2026-09-{i + 1:02d}", "Ward 4 Meeting", "Ward 4 Meeting")
          for i in range(5)}))
     client = FakeMalden(AGENDA_PAGE)
-    fetch_meetings.run(malden, client, tmp_path, now=NOW)
-    # The upcoming meetings' pages first (five), then past listings', newest first: yesterday's (6392) and
-    # September 5's, and no more.
-    pages = read_pages(client)
-    assert len(pages) == 7 and {"6392", "6104"} <= set(pages) and "6103" not in pages
+    status = fetch_meetings.run(malden, client, tmp_path, now=NOW)
+    return read_pages(client), status
+
+
+def test_past_pages_have_a_limit_of_their_own(malden, tmp_path):
+    """Upcoming meetings' pages using up max_event_pages leave past listings' pages their own limit
+    (max_past_pages), newest first: yesterday's (6392) and September 5's, and no more."""
+    pages, status = past_pages_run(malden, tmp_path, max_event_pages=0, max_past_pages=2)
+    assert sorted(pages) == ["6104", "6392"]
+    assert (status["event_pages_checked"], status["past_pages_checked"]) == (0, 2)
+
+
+def test_past_pages_dont_use_the_upcoming_pages(malden, tmp_path):
+    """The upcoming meetings' pages (five) are all read beside the past ones, whatever the past ones number."""
+    pages, status = past_pages_run(malden, tmp_path, max_event_pages=5)
+    assert len(pages) == 5 + 6 and {"6392", "6100", "6104"} <= set(pages)
+    assert (status["event_pages_checked"], status["past_pages_checked"]) == (5, 6)
 
 
 def test_a_subcommittees_agenda_takes_the_calendars_name():
