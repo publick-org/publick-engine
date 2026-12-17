@@ -2432,12 +2432,12 @@ class SummaryRun:
         if not KINDS[kind].get("text"):
             # A document summarized in parts before, or tried: whether this run has room for what's left of it is
             # known without downloading and cutting it again.
-            entry = parts_entry(self.data_dir, doc["sha256"])
-            # Only one that must be sent in parts, or whose parts are being made: one cut only for the long-prompt
-            # threshold may yet be sent whole (parts_chosen()).
-            if (entry and entry.get("parts") and entry.get("prompt_tokens") == part_prompt_tokens(self.settings)
-                    and (entry.get("pages", 0) > MAX_PAGES or entry.get("results"))):
-                done = {int(first) for first in entry.get("results", {}).get(self.parts_key(kind), {})}
+            entry = parts_entry(self.data_dir, doc["sha256"]) or {}
+            done = {int(first) for first in entry.get("results", {}).get(self.parts_key(kind), {})}
+            # One whose parts are being made, or that must be sent in parts (as every entry cut before "must" was) and
+            # was cut for this threshold: one cut only for the threshold may yet be sent whole (parts_chosen()).
+            if entry.get("parts") and (done or (entry.get("must", True)
+                                                and entry.get("prompt_tokens") == part_prompt_tokens(self.settings))):
                 if parts_estimate(kind, entry, self.settings, done) > self.room(older):
                     self.too_costly.append(f"{kind} {doc['id']}")
                     return True
@@ -2508,11 +2508,15 @@ class SummaryRun:
         parsed = pdftext.Pdf(pdf, doc.get("file") or sha)
         entry = parts_entry(self.data_dir, sha) or {}
         contents: dict[int, bytes] = {}
-        # Cut again for a threshold not the one it was cut for (or none: cut before parts were sized by it).
         budget = part_prompt_tokens(settings)
         if whole is not None and entry.get("whole") and entry.get("pages") == pages and entry.get("prompt_tokens") == budget:
             return None
-        if entry.get("pages") != pages or not entry.get("parts") or entry.get("prompt_tokens") != budget:
+        key = self.parts_key(kind)
+        # Cut again for a threshold not the one it was cut for (or none: cut before parts were sized by it), unless
+        # some of its parts are made already: those are finished as they were cut, rather than paid for again.
+        kept = entry.get("pages") == pages and bool(entry.get("results", {}).get(key))
+        if (entry.get("pages") != pages or not entry.get("parts")
+                or (entry.get("prompt_tokens") != budget and not kept)):
             try:
                 cut = part_ranges(parsed, pages, kind, budget)
             except Exception as e:
@@ -2526,12 +2530,12 @@ class SummaryRun:
                 self.errors.append(f"{kind} {doc['id']}: it can't be sent in parts ({e})")
                 return True
             entry = {"pages": pages, "parts": [[first, last, sent_sizes(content)] for first, last, content in cut],
-                     **({"prompt_tokens": budget} if budget else {})}
+                     "must": whole is None, **({"prompt_tokens": budget} if budget else {})}
             contents = {first: content for first, _, content in cut}
             save_parts_entry(self.data_dir, sha, entry)
-        key = self.parts_key(kind)
         done = {int(first): result for first, result in entry.get("results", {}).get(key, {}).items()}
-        if whole is not None and not parts_chosen(kind, entry, settings, whole, set(done)):
+        # Once some of its parts are made, the rest are too.
+        if whole is not None and not done and not parts_chosen(kind, entry, settings, whole):
             return None
         if parts_estimate(kind, entry, settings, set(done)) > self.room(older):
             self.too_costly.append(f"{kind} {doc['id']}")

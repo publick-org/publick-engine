@@ -1064,6 +1064,19 @@ def test_a_document_cut_before_parts_were_sized_by_tokens_is_cut_again(tmp_path)
     assert entry["prompt_tokens"] == 80_000 and len(entry["parts"]) == 10 and len(summary_requests(client)) == 11
 
 
+def test_a_document_with_parts_made_before_parts_were_sized_by_tokens_is_finished_as_it_was_cut(tmp_path):
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, blank_pdf(250))
+    key = f"{config['summaries']['model']}|{summarize.KINDS['minutes']['version']}|{config['summaries']['effort']}"
+    summarize.save_parts_entry(tmp_path, sha, {"pages": 250, "parts": [[1, 200, None], [201, 250, None]],
+                                               "results": {key: {"1": FakeAnthropic.MINUTES}}})
+    client = FakeAnthropic()
+    assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
+    # The second part and the combining: the first, paid for, isn't asked for again.
+    calls = summary_requests(client)
+    assert len(calls) == 2 and "its pages 201 to 250 of 250" in calls[0]["messages"][0]["content"][-1]["text"]
+
+
 def test_a_batch_leaves_a_document_over_the_threshold_to_be_sent_in_parts(tmp_path):
     config = haiku(load_config("gloucester"))
     minutes_town(tmp_path, blank_pdf(40))
