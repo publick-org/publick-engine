@@ -1,6 +1,6 @@
 # Running a network of towns
 
-Many towns run from one repository, sharing settings and served from one bucket by a Cloudflare Worker. This is how the Publick network runs, and its repository, [publick-org/publick.org](https://github.com/publick-org/publick.org), is a working example. A single town doesn't need it: see [Running a town on its own](stand-alone.md).
+Many towns run from one repository, sharing settings and served from one bucket, by Amazon CloudFront ([Serving the bucket through CloudFront](#serving-the-bucket-through-cloudfront)) or by a Cloudflare Worker. This is how the Publick network runs, on CloudFront, and its repository, [publick-org/publick.org](https://github.com/publick-org/publick.org), is a working example. A single town doesn't need it: see [Running a town on its own](stand-alone.md).
 
 ## Settings shared by a network's towns
 
