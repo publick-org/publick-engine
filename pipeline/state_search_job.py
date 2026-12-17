@@ -43,6 +43,9 @@ from pipeline.state_search_lambda import STAGED, STAGED_FORMAT, STAGED_VERSION
 
 PREFIX = "statesearch"
 BASE_DAYS = 7
+# A base that's due is put off while a town's decisions can't be fetched, but not past this age: then it's built
+# without them (that town's decisions are read from its site until a night fetches them).
+BASE_MAX_DAYS = 14
 BASE_SHARE = 0.05
 FETCH_FAILURE_SHARE = 0.2
 # More of the state's towns than this missing from tonight's list stages nothing: a short list, not towns gone.
@@ -145,6 +148,12 @@ def _fetch_decisions(sites: dict[str, str], folder: Path, fetch: Callable[[str, 
     got = {}
     for slug, path, error in results:
         if error is None:
+            try:
+                # Read once here, so a file that can't be read counts as one that can't be fetched.
+                state_search.decision_rows(path)
+            except ValueError as e:
+                error = str(e)
+        if error is None:
             got[slug] = path
         elif error == MISSING:
             got[slug] = None
@@ -204,6 +213,14 @@ def _base_due(staged: dict | None, now: datetime) -> str | None:
     if (staged.get("delta_changes") or 0) > BASE_SHARE * max(1, staged.get("base_entries") or 0):
         return f"the delta has passed {BASE_SHARE:.0%} of the base"
     return None
+
+
+def _base_age(staged: dict | None, now: datetime) -> timedelta:
+    """How old the staged base is; past any limit where that isn't known."""
+    try:
+        return now - datetime.fromisoformat(staged["base_built_at"])
+    except (KeyError, TypeError, ValueError):
+        return timedelta.max
 
 
 def _fetch_all(towns: dict[str, str], folder: Path, fetch: Callable[[str, Path], str | None],
@@ -272,7 +289,7 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
     read = {} if decisions is None else {"decisions": len(decisions), "decisions_failed": len(sites) - len(decisions)}
     # A town whose decisions the base holds and can't be fetched tonight would lose them in a base: a delta instead.
     unfetched = set((manifest or {}).get("decisions") or {}) & set(sites or {}) - set(decisions or {})
-    if why and manifest is not None and unfetched:
+    if why and manifest is not None and unfetched and _base_age(staged, now) < timedelta(days=BASE_MAX_DAYS):
         problems.append(f"state search: {len(unfetched)} towns' decisions can't be fetched: a delta tonight, "
                         f"not a base")
         why = None

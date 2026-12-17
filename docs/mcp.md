@@ -209,8 +209,8 @@ before decisions (which reads the event as a search of no words and answers with
 without decisions (no `decisions` in their meta). Where a state's function can't answer, reading its towns still
 refuses more than `MAX_TOWNS_PER_SEARCH` (100) at once, with why the state's files couldn't be used; where it
 answered but more than 100 towns aren't in its files yet, they're named under `not_in_state_file`, not read. The
-function's wait and those reads together end within `DECISIONS_TOTAL_SECONDS` (38), or the answer is an error that
-says so. A search with no state asks the function for each state at once. The answer gives `by_town` (most matches
+function's wait and those reads together end within `DECISIONS_TOTAL_SECONDS` (38): the towns are read eight at a
+time, and those not read in time are named under `not_searched` (an error where nothing was answered). A search with no state asks the function for each state at once. The answer gives `by_town` (most matches
 first, at most 50; `towns_matched` counts them all), `state_file` (the states searched in their files) and, where
 it was read town by town instead, `town_by_town` with why. One town is always read from its own site.
 
@@ -218,8 +218,8 @@ The night's files (`pipeline/state_search.py`, built by `pipeline/state_search_j
 more tables, `decision_towns` and `decisions`. A base holds every town's; a delta, each town's that differs from the
 base's (by the digest of its `decisions.csv`), which stand for its whole. Each file is saved to disk and read one
 town at a time. A town whose file can't be fetched keeps what it had: a base that's due waits for a night when every
-town whose decisions it holds can be fetched. A base from a release before decisions is built again the first
-night.
+town whose decisions it holds can be fetched and read, up to `BASE_MAX_DAYS` (14) old. A base from a release before
+decisions is built again the first night.
 
 ## Coverage
 

@@ -45,7 +45,6 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
@@ -92,6 +91,8 @@ DECISIONS_NOTE = "Each decision is as a language model read it from the record l
 # A search of decisions across towns that asks the state search function ends within this (its wait and the towns
 # then read one at a time together), inside the hosted server's own deadline (meetings_lambda.DEADLINE_SECONDS).
 DECISIONS_TOTAL_SECONDS = 38
+# Towns read one at a time in each step of such a search (SiteReader reads eight at a time): it stops between steps.
+READ_AT_ONCE = 8
 STATE_FILE_NOTE = ("These states' decisions were searched in Publick's search file for the state, read nightly from "
                    "the towns' sites: a decision added since is found by a search of its town.")
 
@@ -614,19 +615,23 @@ class Meetings:
             answered, missing, left, whys, total = self._from_state_files(towns, text, kind, start, end, limit, found,
                                                                           counts)
         most = getattr(self.reader, "max_towns", None)
+        if most is not None and len(missing) > most:
+            # More towns than can be read one at a time aren't in the state's files yet: named, not read.
+            skipped, missing = missing, []
         if whys and most is not None and len(left) + len(missing) > most:
             why = "; ".join(f"{st.upper()}: {w}" for st, w in sorted(whys.items()))
             raise QueryError(f"Publick's search of the state's decisions couldn't be used just now ({why}), and "
                              f"reading {len(left) + len(missing)} towns' decisions one at a time is more than {most} "
                              "at once: name a town, or try again shortly.")
-        if most is not None and len(missing) > most:
-            # More towns than can be read one at a time aren't in the state's files yet: named, not read.
-            skipped, missing = missing, []
         left = left + missing
+        late: list[str] = []
         if not left:
             rows, unread = [], []
         elif asked:
-            rows, unread = self._read_within(left, DECISIONS_TOTAL_SECONDS - (time.monotonic() - began))
+            rows, unread, late = self._read_within(left, DECISIONS_TOTAL_SECONDS - (time.monotonic() - began))
+            if len(late) == len(left) and not answered:
+                raise QueryError(f"Reading {len(left)} towns' decisions one at a time took too long just now: name "
+                                 "a town, or try again shortly.")
         else:
             rows, unread = self.reader.decisions(left)
         for place, row in rows:
@@ -641,8 +646,8 @@ class Meetings:
             total += 1
             _count(counts, place.slug, 1, day, day)
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
-        out = {"towns_searched": len(towns) - len(unread) - len(skipped), "count": total, "decisions": found[:limit],
-               "note": DECISIONS_NOTE}
+        out = {"towns_searched": len(towns) - len(unread) - len(skipped) - len(late), "count": total,
+               "decisions": found[:limit], "note": DECISIONS_NOTE}
         if not one:
             top = sorted(counts, key=lambda t: (-counts[t][0], t))[:DECISIONS_BY_TOWN_LIMIT]
             out["towns_matched"] = len(counts)
@@ -655,8 +660,9 @@ class Meetings:
                                    "why": "Publick's search of these states' decisions couldn't be used just now ("
                                           + "; ".join(f"{st.upper()}: {w}" for st, w in sorted(whys.items()))
                                           + "), so their towns' decisions were read one at a time."}
-        if unread:
-            out["not_searched"] = {"towns": unread, "why": "their decisions couldn't be read just now"}
+        if unread or late:
+            out["not_searched"] = {"towns": sorted(unread + late),
+                                   "why": "their decisions couldn't be read just now" + (", or in time" if late else "")}
         if skipped:
             out["not_in_state_file"] = {
                 "towns": sorted(t.slug for t in skipped),
@@ -664,16 +670,39 @@ class Meetings:
                        f"and there are more than {most} to read one at a time: search them by town."}
         return out
 
-    def _read_within(self, towns: list[Town], seconds: float) -> tuple[list[tuple[Town, dict]], list[str]]:
-        """reader.decisions(towns), waited for at most seconds (at least one); a QueryError past them."""
-        pool = ThreadPoolExecutor(max_workers=1)
-        try:
-            return pool.submit(self.reader.decisions, towns).result(timeout=max(1.0, seconds))
-        except FutureTimeout:
-            raise QueryError(f"Reading {len(towns)} towns' decisions one at a time took too long just now: name a "
-                             "town, or try again shortly.") from None
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+    def _read_within(self, towns: list[Town], seconds: float
+                     ) -> tuple[list[tuple[Town, dict]], list[str], list[str]]:
+        """reader.decisions() for the towns, a few at a time, for at most seconds (at least one): the rows read, the
+        towns that couldn't be read, and those not read in time. The reads go on in the background only to the end of
+        the few under way."""
+        ends = time.monotonic() + max(1.0, seconds)
+        lock, stop = threading.Lock(), threading.Event()
+        rows: list[tuple[Town, dict]] = []
+        unread: list[str] = []
+        done: set[str] = set()
+
+        def work():
+            for i in range(0, len(towns), READ_AT_ONCE):
+                if stop.is_set():
+                    return
+                part = towns[i:i + READ_AT_ONCE]
+                try:
+                    got, bad = self.reader.decisions(part)
+                except Exception:  # noqa: BLE001 - those towns are named as unread
+                    got, bad = [], [t.slug for t in part]
+                with lock:
+                    if stop.is_set():
+                        return
+                    rows.extend(got)
+                    unread.extend(bad)
+                    done.update(t.slug for t in part)
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(max(0.0, ends - time.monotonic()))
+        with lock:
+            stop.set()
+            return list(rows), list(unread), [t.slug for t in towns if t.slug not in done]
 
     def _from_state_files(self, towns: list[Town], text: str, kind: str | None, start: str | None, end: str | None,
                           limit: int, found: list[dict], counts: dict

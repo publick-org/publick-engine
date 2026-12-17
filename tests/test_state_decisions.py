@@ -204,15 +204,41 @@ def test_reading_towns_one_at_a_time_after_the_function_stops_in_time(mount, mon
 
     class Slow(Reader):
         def decisions(self, towns):
-            release.wait(10)
+            if any(t.slug in ("delta-ma", "bristol-ct") for t in towns):
+                release.wait(10)
             return super().decisions(towns)
 
     monkeypatch.setattr(mq, "DECISIONS_TOTAL_SECONDS", 0)
     try:
+        # The function's answer stands; the town not read in time is named.
+        got = meetings(Slow()).search_decisions("rental", state="ma")
+        assert [d["town"] for d in got["decisions"]] == ["gamma-ma", "alpha-ma"]
+        assert got["not_searched"] == {"towns": ["delta-ma"],
+                                       "why": "their decisions couldn't be read just now, or in time"}
+        assert got["towns_searched"] == 3
+        # Read a few at a time: those read before the time ran out are kept.
+        monkeypatch.setattr(mq, "READ_AT_ONCE", 1)
+        reader = Slow(towns=("alpha-ma", "bristol-ct"), files={"alpha-ma": csv_of("alpha-ma", BASE["alpha-ma"])})
+        got = mq.Meetings(reader, state_search=aq.StateSearch(None))._read_within(reader.towns(), 0)
+        assert ([t.slug for t, _ in got[0]][:1], got[1], got[2]) == (["alpha-ma"], [], ["bristol-ct"])
+        # Nothing read in time and no state answered: an error that says so.
         with pytest.raises(mq.QueryError, match="Reading 1 towns' decisions one at a time took too long"):
-            meetings(Slow()).search_decisions("rental", state="ma")
+            meetings(Slow(towns=("bristol-ct",), files={})).search_decisions("rental")
     finally:
         release.set()
+
+
+def test_one_state_that_cant_be_used_and_anothers_new_towns_past_the_limit(mount):
+    """MA answers but holds no decisions for three of its towns (more than can be read); CT's can't be used: CT's town
+    is read, and MA's three named."""
+    reader = Reader(towns=SITES + ("epsilon-ma", "zeta-ma", "bristol-ct"), max_towns=2,
+                    files={**{s: csv_of(s, r) for s, r in TONIGHT.items()},
+                           "bristol-ct": csv_of("bristol-ct", [("2026-12-10", "Council", "decided",
+                                                                "Adopted a short-term rental bylaw.")])})
+    got = meetings(reader).search_decisions("rental")
+    assert reader.reads == ["bristol-ct"]
+    assert [d["town"] for d in got["decisions"]] == ["bristol-ct", "gamma-ma", "alpha-ma"]
+    assert got["not_in_state_file"]["towns"] == ["delta-ma", "epsilon-ma", "zeta-ma"]
 
 
 def test_a_base_without_decisions_and_a_delta_with_them_still_answer(tmp_path, monkeypatch):
@@ -360,6 +386,14 @@ def test_the_night_puts_each_sites_decisions_in_the_states_files(tmp_path, monke
     sites.broken = set()
     assert night(store, towns, sites, tmp_path, NOW + timedelta(days=8, hours=1))["kind"] == "base"
     assert held(store, tmp_path) == {"base": [("alpha-ma", 4), ("beta-ma", 3), ("gamma-ma", 2)]}
+    # A file that can't be read counts as one that can't be fetched; past BASE_MAX_DAYS, a base all the same.
+    sites.files["beta-ma"] = b"\xff\xfe not UTF-8"
+    problems = []
+    assert night(store, towns, sites, tmp_path, NOW + timedelta(days=16), problems)["kind"] == "delta"
+    assert any(p.startswith("beta-ma: its decisions can't be fetched: its decisions.csv can't be read") for p in problems)
+    again = night(store, towns, sites, tmp_path, NOW + timedelta(days=23))
+    assert again["kind"] == "base" and again["decisions_failed"] == 1
+    assert held(store, tmp_path) == {"base": [("alpha-ma", 4), ("gamma-ma", 2)]}
 
 
 def test_a_base_from_before_decisions_is_built_again(tmp_path, monkeypatch):
