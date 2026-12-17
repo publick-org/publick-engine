@@ -93,6 +93,18 @@ After each daily run the network's workflow updates one issue for every town tha
 - **New, worse, ongoing:** each fetching run keeps, in the town's `data/run.json`, the problems it found and when each was first found (`problems_since`), so nothing grows with the network but the run records. A cause is new when every town's problem first put it in the issue in the last day, worse when some did and others are older, and ongoing otherwise; after three days ongoing a failure's line says it's still broken. A figure due and a check waiting for a person are slow by nature: their lines say "due since" or "waiting since", never in bold, and they're never escalated or worse.
 - **Bounded:** ten cause lines, three towns named on each, and the rest counted; the table lists 100 towns and counts the rest. With 5,000 towns and one platform failing for 300 of them, the section's first line names the platform, the kind of error and three of the towns "and 297 more", up to nine more causes follow, and one line counts the rest.
 - **The comment** after each update names each cause new to the issue or reaching more towns than it said (a hidden mark on each line keeps its key and town count), since an edit sends no email.
+- **Blocked by a vendor, waiting:** a vendor that refuses the reader for every town on its platform isn't broken at any one town, and nothing in a town's config fixes it. The network keeps such blocks in `vendor-blocks.toml`, at its repository's root, an entry a vendor however many towns are on it:
+
+  ```toml
+  [[block]]
+  platform = "Legistar"         # as the alert names the cause's platform
+  kinds = ["network_block"]     # optional; a browser check and a network block by default
+  since = 2026-12-06
+  reason = "Legistar's sites refuse automated readers."
+  asked = 2026-12-18            # optional: when access was asked for
+  ```
+
+  A cause of those kinds on that platform leaves "What broke" for a section of its own below the table, a line a vendor with its count of towns (ten lines, three towns named on each, the rest counted), and a town held up by such blocks alone leaves the table. A town with another problem too stays in the table for it. With no other town listed, `behind` prints nothing and the issue is closed; `alerts` prints the section, and `alerts --json` lists those causes under `blocked_by_vendor`. A refused source whose platform isn't known (no `platform` key on its table, and its host never seen on one) isn't covered, so its town stays listed. An entry that can't say what it covers is left out with a warning. The file is read by the alert alone, so changing it rebuilds no town.
 
 `python -m pipeline.network alerts --root . --json` prints every cause, uncapped, with its towns, its severity, since when, and `new`, `worse` and `escalated` fields, for a check that should hear only of what's new or worse.
 

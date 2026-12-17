@@ -27,7 +27,9 @@ aren't read, pages or folders not read, or boards failing (library_names()), or 
 board in its listings (pipeline/governing_check.py), or whose last address alerts send failed or is overdue
 (alerts_send_problem()), for the one daily alert, above
 which pipeline/alerts.py groups them by cause ("What broke"); alerts prints those causes, or with --json every one,
-new and worse marked. A run that only builds, as for a pull request, fails if
+new and worse marked. A town held up only by a vendor that refuses the reader for every town on it, kept in the
+network's vendor-blocks.toml (VENDOR_BLOCKS), is listed apart, under "Blocked by a vendor, waiting", and not in the
+table: the issue closes when no other town needs attention. A run that only builds, as for a pull request, fails if
 any town does.
 
 run --collect is the end of a daily job: a town whose fetch sent its summaries
@@ -2415,6 +2417,40 @@ def launch_problem(text: str) -> dict:
     return alerts.problem(f"{kind}|{kind}", subject, kind, alerts.MEETINGS, text)
 
 
+# The network's known vendor blocks (pipeline/alerts.py read_blocks()), in its repository's root: kept by hand, an entry
+# a vendor, and read by the alert alone, so changing it rebuilds no town (changed_towns()).
+VENDOR_BLOCKS = "vendor-blocks.toml"
+
+
+def vendor_blocks(root: Path) -> list[dict]:
+    """The network's known vendor blocks (VENDOR_BLOCKS), or none without the file. An entry that can't be read is
+    left out with a warning, so the towns it would cover stay in the alert's table."""
+    path = root / VENDOR_BLOCKS
+    if not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        warn(f"{VENDOR_BLOCKS} couldn't be read: {e}")
+        return []
+    blocks, problems = alerts.read_blocks(text)
+    for problem in problems:
+        warn(f"{VENDOR_BLOCKS}: {problem}")
+    return blocks
+
+
+def alert(root: Path, hours: float = BEHIND_HOURS, at: datetime | None = None) -> dict:
+    """The daily alert's parts: every row (behind()); the causes newly or still broken, and those the network's known
+    vendor blocks account for (alerts.split_blocked()); the towns held up by those blocks alone (waiting); and the rows
+    of every other town, the table's (listed)."""
+    at = at or datetime.now(timezone.utc)
+    rows = behind(root, hours, at)
+    still, blocked = alerts.split_blocked(alert_causes(root, rows, at, hours), vendor_blocks(root))
+    waiting = alerts.waiting_towns(still, blocked)
+    return {"rows": rows, "listed": [r for r in rows if r["folder"] not in waiting], "causes": still,
+            "blocked": blocked, "waiting": waiting}
+
+
 def alert_causes(root: Path, rows: list[dict], at: datetime | None = None, hours: float = BEHIND_HOURS) -> list[dict]:
     """The causes behind the daily alert's rows (behind()), most urgent first (alerts.causes()): one pass over the
     run records of the towns listed, and a cause each for the network's own rows (a state's sources, Gemini)."""
@@ -3011,7 +3047,8 @@ def main() -> int:
                                        "records (pipeline/alerts.py)")
     al.add_argument("--root", type=Path, default=Path.cwd())
     al.add_argument("--hours", type=float, default=BEHIND_HOURS)
-    al.add_argument("--json", action="store_true", help="every cause, as JSON, with new and worse marked")
+    al.add_argument("--json", action="store_true", help="every cause, as JSON, with new and worse marked, "
+                    "and apart those a known vendor block accounts for")
     rc = sub.add_parser("recordings", help="the main boards' meetings of the last week by how far each got "
                                            "toward a summary from its recording, and each town's meetings of the "
                                            "last four weeks with a recording found, from the run records")
@@ -3085,22 +3122,24 @@ def main() -> int:
         # So does collecting: the site its fetching run published stays up.
         return 0 if args.fetch or args.collect or all(r["ok"] for r in results) else 1
     if args.command == "behind":
-        rows = behind(args.root.resolve(), args.hours)
-        found = alert_causes(args.root.resolve(), rows, hours=args.hours)
+        # Towns held up only by a known vendor block aren't the issue's: with no other town listed it prints nothing,
+        # and the workflow closes the issue.
+        parts = alert(args.root.resolve(), args.hours)
         if args.new_since:
-            print(alerts.new_causes_text(found, args.new_since.read_text(encoding="utf-8")), end="")
-        elif rows:
-            print(alerts.what_broke_text(found) + "\n" + behind_text(rows, args.hours), end="")
+            print(alerts.new_causes_text(parts["causes"], args.new_since.read_text(encoding="utf-8")), end="")
+        elif parts["listed"]:
+            print(alerts.what_broke_text(parts["causes"]) + "\n" + behind_text(parts["listed"], args.hours)
+                  + alerts.blocked_text(parts["blocked"]), end="")
         return 0
     if args.command == "alerts":
         at = datetime.now(timezone.utc)
-        rows = behind(args.root.resolve(), args.hours, at)
-        found = alert_causes(args.root.resolve(), rows, at, args.hours)
+        parts = alert(args.root.resolve(), args.hours, at)
         if args.json:
-            print(json.dumps({"generated_at": at.isoformat(timespec="seconds"), "towns": len(rows),
-                              "causes": found}, indent=2))
+            print(json.dumps({"generated_at": at.isoformat(timespec="seconds"), "towns": len(parts["listed"]),
+                              "causes": parts["causes"], "blocked_by_vendor": parts["blocked"],
+                              "towns_waiting_on_a_vendor": sorted(parts["waiting"])}, indent=2))
         else:
-            print(alerts.what_broke_text(found), end="")
+            print(alerts.what_broke_text(parts["causes"]) + alerts.blocked_text(parts["blocked"]), end="")
         return 0
     if args.command == "recordings":
         print(recordings_text(args.root.resolve()), end="")

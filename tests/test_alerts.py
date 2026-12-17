@@ -1,6 +1,8 @@
 """The daily alert's causes: towns' problems grouped by the platform or reader of their source and the kind of error."""
 
 import json
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 
 from pipeline import alerts, network
@@ -571,3 +573,152 @@ def test_a_town_is_listed_alone_for_its_sources_documents_downloads_and_errors_n
     # A timeout, or a step that's ok, lists no town alone: its source going stale does.
     assert alerts.listed_alone({"update": {"steps": [timeout, {**missing, "ok": True}]}}) == []
     assert alerts.listed_alone({}) == []
+
+
+BLOCKS = '''
+[[block]]
+platform = "Finalsite"
+since = 2026-12-01
+reason = "Finalsite's sites answer automated readers with a browser check."
+
+[[block]]
+platform = "Legistar"
+kinds = ["network_block"]
+since = "2026-12-06"
+reason = "Legistar refuses automated readers."
+asked = 2026-12-08
+'''
+
+
+def run_alert(root, *args: str) -> str:
+    return subprocess.run([sys.executable, "-m", "pipeline.network", *args, "--root", str(root)], capture_output=True,
+                          text=True, check=True).stdout
+
+
+def test_towns_held_up_by_a_known_vendor_block_alone_are_listed_apart(tmp_path):
+    """Six towns refused by Finalsite, a block the network knows: none is in the table or "What broke", and with no
+    other town listed the issue's text is empty, so the workflow closes it. The alert's own command lists them."""
+    six_finalsite_towns(tmp_path)
+    (tmp_path / network.VENDOR_BLOCKS).write_text(BLOCKS)
+    parts = network.alert(tmp_path, 30, AT)
+    assert parts["causes"] == [] and parts["listed"] == [] and len(parts["waiting"]) == 6
+    assert [c["key"] for c in parts["blocked"]] == ["platform:finalsite|browser_check"]
+    assert run_alert(tmp_path, "behind") == ""
+    text = run_alert(tmp_path, "alerts")
+    assert alerts.BLOCKED_HEADING in text and "## What broke" not in text
+    assert ("- **Finalsite**: answered with a browser check (HTTP 403), since Dec 1; 6 towns (finalsite0-ma, "
+            "finalsite1-ma, page2-ma and 3 more). Finalsite's sites answer automated readers with a browser check.") in text
+    out = json.loads(run_alert(tmp_path, "alerts", "--json"))
+    assert out["causes"] == [] and out["towns"] == 0 and len(out["towns_waiting_on_a_vendor"]) == 6
+    assert out["blocked_by_vendor"][0]["vendor_block"]["since"] == "2026-12-01"
+
+
+def test_a_blocked_town_with_another_cause_stays_in_the_table_for_it(tmp_path):
+    six_finalsite_towns(tmp_path)
+    (tmp_path / network.VENDOR_BLOCKS).write_text(BLOCKS)
+    figure = {"label": "City budget", "file": "finance/budget.json", "max_days": None, "cadence": "yearly",
+              "stale": True, "behind": "later than usual"}
+    town(tmp_path, "wallingford-ct", FINALSITE.format(host="wallingford.org"), behind_record(
+        [browser_check("Fetch school board meetings", "https://www.wallingford.org/board/meetings")],
+        sources=[figure]))
+    parts = network.alert(tmp_path, 30, AT)
+    assert [r["folder"] for r in parts["listed"]] == ["wallingford-ct"]
+    assert [c["key"] for c in parts["causes"]] == ["figure:finance/budget.json|figure_due"]
+    assert parts["blocked"][0]["town_count"] == 7 and "wallingford-ct" not in parts["waiting"]
+    body = run_alert(tmp_path, "behind")
+    assert body.startswith("## What broke") and "1 of the network's towns need attention" in body
+    assert body.index("| wallingford-ct |") < body.index(alerts.BLOCKED_HEADING)
+    assert "**Finalsite**" not in body.split(alerts.BLOCKED_HEADING)[0]
+    assert "7 towns" in body.split(alerts.BLOCKED_HEADING)[1]
+    # A known block's cause is never announced as new in the comment.
+    assert "Finalsite" not in alerts.new_causes_text(parts["causes"], "")
+
+
+def test_a_block_covers_only_its_platform_and_kinds(tmp_path):
+    """Legistar's block covers its network block, not a timeout at Legistar; nor a refusal at a source whose
+    platform isn't known."""
+    (tmp_path / network.VENDOR_BLOCKS).write_text(BLOCKS)
+    legistar = '[meetings.legistar]\nclient = "{name}"\n'
+    for name, kind in (("somerville-ma", "network_block"), ("concord-nh", "timeout")):
+        town(tmp_path, name, legistar.format(name=name), behind_record(
+            [{"name": "Fetch meetings", "ok": False, "error": "failed", "error_kind": kind}]))
+    town(tmp_path, "methuen-ma", PAGE.format(host="methuen.org", extra=""), behind_record(
+        [browser_check("Fetch school board documents", "https://www.methuen.org/school-committee/meetings")]))
+    parts = network.alert(tmp_path, 30, AT)
+    assert [c["key"] for c in parts["blocked"]] == ["platform:legistar|network_block"]
+    assert parts["waiting"] == {"somerville-ma"}
+    assert {c["key"] for c in parts["causes"]} == {"platform:legistar|timeout", "reader:page_meetings|browser_check"}
+    text = alerts.blocked_text(parts["blocked"])
+    assert "**Legistar**: refused by a bot manager or network block, since Dec 6; 1 town (somerville-ma)." in text
+    assert text.rstrip().endswith("Access asked for Dec 8.")
+
+
+def test_an_entry_that_cant_say_what_it_covers_is_left_out(tmp_path, capsys):
+    blocks, problems = alerts.read_blocks(BLOCKS + '''
+[[block]]
+platform = "Granicus"
+kinds = ["timed out"]
+since = "soon"
+vendor = "Granicus"
+''')
+    assert [b["platform"] for b in blocks] == ["Finalsite", "Legistar"]
+    assert blocks[0]["kinds"] == sorted(alerts.BLOCK_KINDS) and blocks[0]["asked"] is None
+    assert blocks[1] == {"platform": "Legistar", "kinds": ["network_block"], "since": "2026-12-06",
+                         "reason": "Legistar refuses automated readers.", "asked": "2026-12-08"}
+    assert len(problems) == 1 and problems[0].startswith("block 3: unknown key 'vendor'")
+    assert "kinds must be" in problems[0] and "since must be" in problems[0] and "reason must" in problems[0]
+    assert alerts.read_blocks("[[block]\n") [0] == []
+    # The file unread, or with a bad entry: the towns stay listed, with a warning.
+    six_finalsite_towns(tmp_path)
+    (tmp_path / network.VENDOR_BLOCKS).write_text('[[block]]\nplatform = "Finalsite"\n')
+    assert len(network.alert(tmp_path, 30, AT)["listed"]) == 6
+    assert "vendor-blocks.toml: block 1" in capsys.readouterr().err
+    (tmp_path / network.VENDOR_BLOCKS).unlink()
+    assert network.vendor_blocks(tmp_path) == []
+
+
+def test_a_refused_hosts_own_row_is_its_refusal_not_a_figure_due(tmp_path):
+    """The row pipeline/browser_checks.py adds for a refused host ("What this site reads from <host>") is the cause
+    of the tables on that host, or the step's refused there; not a figure due."""
+    row = {"label": "What this site reads from www.district.org", "file": "", "updated_at": None, "max_days": None,
+           "stale": True, "browser_check": {"since": stamp(9), "hosts": ["www.district.org"]}}
+    config = PAGE.format(host="district.org", extra="")
+    # Its source's step failed there: the same cause, once.
+    town(tmp_path, "nashua-nh", config, behind_record(
+        [browser_check("Fetch school board documents", "https://www.district.org/school-committee/meetings")],
+        sources=[row], platforms={"www.district.org": "Finalsite"}))
+    # No step failed this run (its host held): the row alone, by its host's table.
+    town(tmp_path, "essex-ma", config, behind_record([], sources=[row], platforms={"www.district.org": "Finalsite"}))
+    # A host no table reads, refused by the officials check: that step's cause.
+    other = {**row, "label": "What this site reads from www.city.gov",
+             "browser_check": {"since": stamp(1), "hosts": ["www.city.gov"]}}
+    town(tmp_path, "boston-ma", "", behind_record([browser_check("Check officials", "https://www.city.gov/council")],
+                                                  sources=[other]))
+    # A host no table reads and no step failed at: by the host.
+    town(tmp_path, "lynn-ma", "", behind_record([], sources=[other]))
+    # A row filed under a step's folder ("meetings/", Fetch minutes'), its step refused at a Legistar host.
+    town(tmp_path, "somerville-ma", '[meetings.legistar]\nclient = "somervillema"\n', behind_record(
+        [{"name": "Fetch minutes", "ok": False, "error": "refused by a bot manager", "error_kind": "network_block",
+          "network_block": ["https://webapi.legistar.com/v1/somervillema/events"],
+          "failed_sources": [{"table": "meetings.legistar", "kind": "network_block"}]}],
+        sources=[{**row, "file": "meetings/", "label": "What this site reads from webapi.legistar.com",
+                  "browser_check": None, "network_block": {"since": stamp(9), "hosts": ["webapi.legistar.com"]}}]))
+    found = {c["key"]: c["towns"] for c in causes(tmp_path)}
+    assert found == {"platform:finalsite|browser_check": ["essex-ma", "nashua-nh"],
+                     "platform:legistar|network_block": ["somerville-ma"],
+                     "step:Check officials|browser_check": ["boston-ma"],
+                     "host:www.city.gov|browser_check": ["lynn-ma"]}
+
+
+def test_five_thousand_towns_three_hundred_waiting_on_vendors(tmp_path):
+    """The vendors' section stays a few lines however many towns: a line a vendor with its count, capped."""
+    blocked = [{"key": f"platform:v{n}|browser_check", "kind_text": "answered with a browser check",
+                "towns": [f"t{n}-{i:03}" for i in range(300 if n == 0 else 2)],
+                "vendor_block": {"platform": f"V{n}", "kinds": ["browser_check"], "since": "2026-12-01",
+                                 "reason": "Refuses automated readers.", "asked": None}}
+               for n in range(alerts.MAX_CAUSES + 4)]
+    text = alerts.blocked_text(blocked)
+    assert len(text.splitlines()) <= alerts.MAX_CAUSES + 8
+    assert "- **V0**: answered with a browser check, since Dec 1; 300 towns (t0-000, t0-001, t0-002 and 297 more)." in text
+    assert "And 4 more vendors, in 8 towns" in text
+    assert alerts.blocked_text([]) == ""
