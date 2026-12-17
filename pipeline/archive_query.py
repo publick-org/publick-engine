@@ -160,7 +160,7 @@ class StateSearch:
             raise StateUnavailable("it answered with an error" + (f" ({why})" if isinstance(why, str) else ""))
         if not isinstance(out.get("total"), int) or not isinstance(out.get("results"), list):
             raise StateUnavailable("its answer wasn't one this reads")
-        if len(document_search.alternatives(text)) > 1 and out.get("alternatives") is not True:
+        if " OR " in (document_search.match_query(text) or "") and out.get("alternatives") is not True:
             raise StateUnavailable("its release reads OR as a word, not as alternatives")
         return out
 
@@ -306,7 +306,7 @@ class Archive:
     def search(self, town: str | None, text: str | None = None, board: str | None = None,
                kind: str | None = None, date_from: str | None = None, date_to: str | None = None,
                limit: int = 20, sort: str | None = None, state: str | None = None) -> dict:
-        why = document_search.too_many_alternatives(text)
+        why = document_search.refused(text)
         if why:
             raise QueryError(why)
         start, end = _dates(date_from, date_to)

@@ -76,6 +76,8 @@ def _request(event: dict) -> dict:
     for field in ("query", "kind", "start", "end", "board"):
         if event.get(field) is not None and not isinstance(event[field], str):
             raise BadRequest(f"{field}: a string")
+    if len(event.get("query") or "") > document_search.MAX_TEXT_CHARS:
+        raise BadRequest(f"query: up to {document_search.MAX_TEXT_CHARS} characters")
     return {"state": state, "text": event.get("query") or "", "towns": towns, "kind": event.get("kind"),
             "start": event.get("start"), "end": event.get("end"), "board_words": _words(event.get("board")),
             "sort": sort, "limit": limit, "seconds": seconds, "town_limit": town_limit}

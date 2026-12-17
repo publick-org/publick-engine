@@ -235,6 +235,7 @@ def test_search_handler(state, monkeypatch):
     assert answer["towns_matched"] == 2 and answer["alternatives"] is True
     one = sl.search({"state": "MA", "query": "budget", "limit": 2, "town_limit": 1})
     assert [t["town"] for t in one["by_town"]] == ["alpha-ma"] and one["towns_matched"] == 2
+    assert sl.search({"state": "MA", "query": "x" * 1001})["reason"] == "request"
     for town_limit in (0, sl.MAX_TOWNS + 1, True, "5"):
         assert sl.search({"state": "MA", "query": "budget", "town_limit": town_limit})["reason"] == "request"
     assert sl.search({"state": "MA", "query": "x", "limit": 500})["reason"] == "request"

@@ -80,19 +80,45 @@ def _tokens(text: str) -> list[str]:
 
 # Alternatives a search's words can give, joined by OR in capitals ("data center" OR moratorium): at most this many.
 MAX_ALTERNATIVES = 8
-# OR in capitals between words (once or more: "a OR OR b" is a OR b), outside "quotes".
-_OR = re.compile(r'\s+(?:OR\s+)+(?=(?:[^"]*"[^"]*")*[^"]*$)')
+# The longest search text the tools take, in characters.
+MAX_TEXT_CHARS = 1000
+# OR in capitals between words (once or more: "a OR OR b" is a OR b). Matched only outside "quotes", which are
+# split off first: a lookahead for them would read the rest of the text again at each OR.
+_OR = re.compile(r"\s+(?:OR\s+)+")
+
+
+def _alternatives(text: str | None) -> list[str]:
+    parts, current = [], ""
+    for n, piece in enumerate((text or "").split('"')):
+        if n:
+            current += '"'
+        if n % 2:
+            current += piece
+            continue
+        # Spaces around the piece, so an OR at either end of it is found, and taken off again.
+        pieces = _OR.split(f" {piece} ")
+        pieces[0] = pieces[0][1:]
+        pieces[-1] = pieces[-1][:-1]
+        current += pieces[0]
+        for more in pieces[1:]:
+            parts.append(current)
+            current = more
+    parts.append(current)
+    return [p for p in parts if p.strip()]
 
 
 def alternatives(text: str | None) -> list[str]:
     """text's alternatives, where OR in capitals joins them ("data center" OR moratorium); text whole where it has no
-    OR. Only the first MAX_ALTERNATIVES are kept: the tools refuse more (too_many_alternatives())."""
-    return [p for p in _OR.split(f" {text or ''} ") if p.strip()][:MAX_ALTERNATIVES]
+    OR. Only the first MAX_ALTERNATIVES are kept: the tools refuse more (refused())."""
+    return _alternatives(text)[:MAX_ALTERNATIVES]
 
 
-def too_many_alternatives(text: str | None) -> str | None:
-    """Why text can't be searched, where it has more alternatives than MAX_ALTERNATIVES; None where it can."""
-    n = len([p for p in _OR.split(f" {text or ''} ") if p.strip()])
+def refused(text: str | None) -> str | None:
+    """Why the tools refuse to search for text: longer than MAX_TEXT_CHARS, or more alternatives than
+    MAX_ALTERNATIVES; None where they search for it."""
+    if len(text or "") > MAX_TEXT_CHARS:
+        return f"Search words are at most {MAX_TEXT_CHARS:,} characters; these are {len(text):,}."
+    n = len(_alternatives(text))
     if n > MAX_ALTERNATIVES:
         return f"OR joins at most {MAX_ALTERNATIVES} alternatives; this has {n}."
     return None

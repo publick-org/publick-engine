@@ -153,7 +153,19 @@ def test_match_query_takes_or_in_capitals_between_alternatives():
     many = ds.match_query(" OR ".join(f"w{n}x" for n in range(12)))
     # Only the first eight: never the rest joined to the last as words it must all have.
     assert many.count(") OR (") == ds.MAX_ALTERNATIVES - 1 and "AND" not in many and '"w8x"*' not in many
-    assert ds.too_many_alternatives(" OR ".join("abc" for _ in range(9))) and not ds.too_many_alternatives("a OR b")
+    assert ds.refused(" OR ".join("abc" for _ in range(9))) and not ds.refused("a OR b")
+    assert ds.refused("x" * (ds.MAX_TEXT_CHARS + 1)) and not ds.refused("x" * ds.MAX_TEXT_CHARS)
+    assert [p.strip() for p in ds.alternatives('a "b OR c" OR d')] == ['a "b OR c"', "d"]
+    assert [p.strip() for p in ds.alternatives('a OR "b c')] == ["a", '"b c']  # an unclosed quote: the rest is in it
+
+
+def test_splitting_on_or_takes_linear_time():
+    """A stray quote after many ORs: a lookahead for quotes at each OR made this take seconds."""
+    import time
+    began = time.monotonic()
+    ds._alternatives("OR " * 20000 + '"')
+    ds._alternatives("a OR " * 20000 + '"')
+    assert time.monotonic() - began < 1.0
     assert ds.match_query("zoning OR OR moratorium") == '("zoning"*) OR ("moratorium"*)'
     assert ds.match_query("OR zoning OR") == '"zoning"*'
 
