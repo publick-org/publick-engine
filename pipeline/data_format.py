@@ -25,9 +25,11 @@ A record read here is given without its "format" key: in memory every kind is in
 key is written again as the file is saved.
 
 Each kind's own module reads and saves its file here (meeting_store.load_store() and save_store(),
-recordings.load() and save(), identity.load() and save(), network's run record, summarize.Records). Other readers
-still parse some of these files directly; they move here a kind at a time, and a kind's format can't be raised
-above 1 until every reader and writer of it is here. Nor until no engine from before this module runs on any town:
+recordings.load() and save(), identity.load() and save(), network's run record, summarize.Records), and every other
+reader in pipeline/ reads them with load() or parse(): tests/test_data_format_readers.py fails on one that parses
+such a file itself. A kind's format can't be raised above 1 until every reader and writer of it is here, those
+outside pipeline/ included (.github/scripts/build_time.py's fixture command reads the meetings and summary records
+as they are). Nor until no engine from before this module runs on any town:
 such an engine keeps a record's "format" as it reads and saves it, so a record it edits would keep a newer number
 over its older layout.
 """

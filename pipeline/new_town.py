@@ -116,7 +116,7 @@ import requests
 from pypdf import PdfReader
 
 from pipeline import (
-    agendacenter, civicclerk, civiclive, civicplus, contentitems, dates, fetch_place, finalsite, governing_check, laserfiche, legistar, meeting_sources, opengov, primegov, proudcity, revize,
+    agendacenter, civicclerk, civiclive, civicplus, contentitems, data_format, dates, fetch_place, finalsite, governing_check, laserfiche, legistar, meeting_sources, opengov, primegov, proudcity, revize,
     tribe, wordpress, wpdocs,
 )
 from pipeline import contrast as color_pairs
@@ -2222,8 +2222,8 @@ def run_checks(town: NewTown, folder: Path, full: bool, runner=subprocess.run) -
         town.checks.append({"name": name, "ok": ok, "output": output.strip()})
         if not ok and name.startswith("Build"):
             break
-    boards = Counter(m["body"] for m in json.loads((work / "data" / "meetings" / "meetings.json").read_text())
-                     .values()) if (work / "data" / "meetings" / "meetings.json").exists() else Counter()
+    boards = Counter(m["body"] for m in data_format.load("meetings", work / "data" / "meetings" / "meetings.json", {})
+                     .values())
     town.site["boards"] = boards
     shutil.rmtree(work, ignore_errors=True)
 

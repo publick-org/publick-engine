@@ -33,13 +33,12 @@ towns there are.
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import listings, recordings
+from pipeline import data_format, listings, recordings
 from pipeline.build_site import main_boards
 
 WINDOW_DAYS = 7
@@ -92,7 +91,7 @@ def recording_summary(data_dir: Path, meeting: dict) -> dict | None:
     for doc in reversed(meeting.get("transcripts") or []):
         path = data_dir / "summaries" / f"{doc['sha256']}.json"
         if path.exists():
-            record = json.loads(path.read_text(encoding="utf-8"))
+            record = data_format.load("summary", path)
             if record.get("kind") == "recording":
                 return record
     return None
