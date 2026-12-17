@@ -28,7 +28,10 @@ view_agenda.php), is saved as a PDF of its text (pipeline/htmlfile.py), read
 again while it can change, as a Google Doc is. A YouTube link is the meeting's
 recording; other links (postings, folders, videos on Drive) are kept as links,
 never downloaded. A cancelled meeting's agenda is linked, not saved. An upcoming
-meeting that leaves the page is marked as no longer listed.
+meeting that leaves its page is marked as no longer listed, unless the page is short
+(pipeline/listing_guard.py: it lists no meetings, or far fewer than on the last run, would take off most of
+those ahead, or its other_pages or folders failed): a page that fails, or answers short, keeps its meetings as
+they were. A meeting of a page no longer in the config is judged as the main page's.
 
 [page_meetings] other_pages are read with the page, as one list (a district
 that posts its agendas on one page and its minutes on another).
@@ -78,7 +81,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import agenda_minutes, apptegy, linkpage, meeting_reader, revize
+from pipeline import agenda_minutes, apptegy, linkpage, listing_guard, meeting_reader, revize
 from pipeline.fetch_finalsite_meetings import DOWN_AFTER, update_documents
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import merge, slugify, unique_slug
@@ -127,15 +130,17 @@ def read(job: Run) -> dict:
     errors, found, unrecognized = [], [], []
     short_links = apptegy.ShortLinks(client, previous.get("short_links", {}), errors)
 
-    def pages_of(page: str, url: str) -> list[tuple[str, str]]:
+    def pages_of(page: str, url: str) -> tuple[list[tuple[str, str]], bool]:
         # An Apptegy folder of years: its years from since on, each a page read with it, and in each year
-        # its folders named for one kind of document ("Agendas", "Minutes": Sutton's school years).
-        read = []
+        # its folders named for one kind of document ("Agendas", "Minutes": Sutton's school years). And whether
+        # every one of them could be read.
+        read, whole = [], True
         for year_url in apptegy.year_folders(page, url, since):
             try:
                 year_page = client.get(year_url).text
             except FetchError as e:
                 errors.append(str(e))
+                whole = False
                 continue
             read.append((year_page, year_url))
             for kind_url in apptegy.kind_folders(year_page, year_url):
@@ -143,19 +148,24 @@ def read(job: Run) -> dict:
                     read.append((client.get(kind_url).text, kind_url))
                 except FetchError as e:
                     errors.append(str(e))
-        return read
+                    whole = False
+        return read, whole
 
     pages = [(settings["page_url"], None, settings),
              *((url, *page_settings(settings, value)) for url, value in settings.get("pages", {}).items())]
+    listings = listing_guard.Listings(previous, (url for url, _, _ in pages))
     for url, board, read_with in pages:
-        more = []
+        more, whole = [], True
         for other in read_with.get("other_pages", []):
             try:
                 other_page = client.get(other).text
             except FetchError as e:
                 errors.append(str(e))
+                whole = False
                 continue
-            more += [(other_page, other), *pages_of(other_page, other)]
+            folders, read_all = pages_of(other_page, other)
+            more += [(other_page, other), *folders]
+            whole = whole and read_all
         try:
             page = client.get(url).text
         except FetchError as e:
@@ -163,13 +173,17 @@ def read(job: Run) -> dict:
                 raise
             errors.append(str(e))
             continue
-        more = pages_of(page, url) + more
+        folders, read_all = pages_of(page, url)
+        more, whole = folders + more, whole and read_all
         on_page, not_read = linkpage.meetings(page, url, read_with, board, more, short_links.resolve)
         if not on_page:
             # A page lists at least the current year's meetings: none means its layout changed.
             if board is None:
                 raise FetchError(f"{url}: no meetings found")
             errors.append(f"{url}: no meetings found")
+        # A page read only in part (its other pages or folders failed) takes its meetings off only once that has
+        # held for listing_guard.SHORT_RUNS days, and fails the step until then.
+        listings.read(url, len(on_page), whole)
         found += [{**m, "page_url": url, "source_name": read_with["source_name"]} for m in on_page]
         unrecognized += not_read
 
@@ -196,6 +210,12 @@ def read(job: Run) -> dict:
         meeting["last_seen"] = stamp
         listed.add(meeting["id"])
 
+    # An upcoming meeting no longer on its page was most likely called off or moved: taken off only where its page
+    # was read in full and isn't short (pipeline/listing_guard.py). One of a page no longer in the config is the
+    # main page's.
+    listings.unlist((m for m in store.values() if m.get("source") == linkpage.SOURCE), listed, today, stamp,
+                    lambda m: m.get("source_url") if m.get("source_url") in listings.keys else settings["page_url"])
+
     counts = {"added": 0, "changed": 0, "checked": 0, "downloads": 0, "down": 0, "down_retries": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
     tries = revize.Tries(previous.get("failed_files"), today)
@@ -203,9 +223,6 @@ def read(job: Run) -> dict:
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
         if meeting.get("source") != linkpage.SOURCE or meeting["date"] < since:
             continue
-        # An upcoming meeting no longer on the page was most likely called off or moved.
-        if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
-            merge(meeting, {"listed": False}, stamp, track=True)
         # Rechecks of saved Docs don't count: they are bounded by recheck_days, and would hold up the backlog.
         if counts["downloads"] - counts["checked"] >= limit or counts["down"] >= DOWN_AFTER:
             waiting.add(meeting["date"], sum(1 for kind, field in (("agenda", "agendas"), ("minutes", "minutes"))
@@ -233,6 +250,8 @@ def read(job: Run) -> dict:
         "errors": errors,
         # Each file that failed, with its tries (revize.Tries): one given up isn't asked for again until a week on.
         "failed_files": tries.kept(),
+        # What each page listed, and those that listed none or under half as many as before.
+        **listings.status(),
         # Where each short link on the pages leads, so it isn't asked again.
         "short_links": dict(sorted(short_links.used.items())),
         # The minutes each agenda links ([page_meetings] minutes_in_agenda), so a packet isn't read again.

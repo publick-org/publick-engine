@@ -15,7 +15,8 @@ import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeLinkPage
 
-from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, htmlfile, linkpage, pdftext
+from pipeline import (agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, htmlfile, linkpage,
+                      listing_guard, pdftext)
 from pipeline.http import FetchError
 from pipeline.meeting_store import load_store
 
@@ -852,6 +853,84 @@ def test_a_committees_page_that_lists_nothing_is_reported(config, tmp_path):
     status, store, _ = run(town, tmp_path, client)
     assert status["errors"] == [f"{FakeLinkPage.NASHUA_POLICY}: no meetings found"]
     assert status["meetings_created"] == 9
+
+
+class Failing(FakeLinkPage):
+    """Answers HTTP 503 for the pages it names."""
+    def __init__(self, failing=(), **kwargs):
+        super().__init__(**kwargs)
+        self.failing = set(failing)
+
+    def get(self, url):
+        if url in self.failing:
+            self.urls.append(url)
+            raise fetch_page_meetings.FetchError(f"{url}: HTTP 503", 503)
+        return super().get(url)
+
+
+SEPTEMBER = datetime(2026, 9, 1, 7, 0, tzinfo=TZ)
+POLICY_MEETING = "page-2026-09-22-board-of-education-policy-committee-meeting"
+
+
+def test_a_committees_page_that_fails_keeps_its_upcoming_meetings(config, tmp_path):
+    """A committee's page that answers 503 says nothing of its meetings: they stay listed, with no change recorded."""
+    town = copy.deepcopy(config)
+    town["page_meetings"] = nashua()
+    run(town, tmp_path, now=SEPTEMBER)
+    status, store, _ = run(town, tmp_path, Failing([FakeLinkPage.NASHUA_POLICY]), now=SEPTEMBER)
+    assert status["errors"] == [f"{FakeLinkPage.NASHUA_POLICY}: HTTP 503"]
+    assert store[POLICY_MEETING]["listed"] is True and not store[POLICY_MEETING].get("history")
+    # What the page listed last is kept, to judge its next listing by.
+    assert status["listings"][FakeLinkPage.NASHUA_POLICY] == 8 and status["short_listings"] == {}
+
+
+def test_a_committees_page_that_answers_empty_keeps_its_upcoming_meetings(config, tmp_path, capsys):
+    town = copy.deepcopy(config)
+    town["page_meetings"] = nashua()
+    run(town, tmp_path, now=SEPTEMBER)
+    moved = FakeLinkPage(replaced={FakeLinkPage.NASHUA_POLICY: "<html><body>Moved</body></html>"})
+    for runs in (1, 2, 3):
+        status, store, _ = run(town, tmp_path, moved, now=SEPTEMBER.replace(day=runs))
+        assert store[POLICY_MEETING]["listed"] is True and not store[POLICY_MEETING].get("history")
+        # Reported, and failing the step, every run until it lists meetings again: a listing of none is never
+        # taken as it is.
+        assert status["short_listings"] == {FakeLinkPage.NASHUA_POLICY: {
+            "listed": 0, "before": 8, "taking_off": 1, "upcoming": 1, "runs": runs, "on": f"2026-09-0{runs}",
+            "never": True}}
+        assert listing_guard.checks("page_meetings", "Nashua School District", status) == 1
+    assert "listing 0 meetings where it listed 8" in capsys.readouterr().out
+    status, store, _ = run(town, tmp_path, now=SEPTEMBER)
+    assert status["short_listings"] == {} and store[POLICY_MEETING]["listed"] is True
+
+
+def test_a_page_taken_out_of_the_config_leaves_its_meetings_to_the_main_page(config, tmp_path):
+    """Its meetings are judged as the main page's: one the main page doesn't list is taken off."""
+    town = copy.deepcopy(config)
+    town["page_meetings"] = nashua()
+    run(town, tmp_path, now=SEPTEMBER)
+    town["page_meetings"] = {k: v for k, v in nashua().items() if k != "pages"}
+    status, store, _ = run(town, tmp_path, now=SEPTEMBER)
+    assert store[POLICY_MEETING]["listed"] is False and store["page-2026-10-13-meeting"]["listed"] is True
+    assert list(status["listings"]) == [FakeLinkPage.NASHUA]
+
+
+def test_a_page_whose_other_page_fails_takes_none_of_its_meetings_off(config, tmp_path):
+    """A page read with another (its minutes on one, its agendas on the other) that fails is read only in part: its
+    meetings stay listed, and the step fails, until both are read again (or it has held for SHORT_RUNS days)."""
+    extra = FakeLinkPage.NASHUA + "/minutes"
+    town = copy.deepcopy(config)
+    town["page_meetings"] = {**nashua(), "other_pages": [extra]}
+    empty = "<html><body></body></html>"
+    run(town, tmp_path, FakeLinkPage(replaced={extra: empty}), now=SEPTEMBER)
+    moved = (FIXTURES / "linkpage_nashua.html").read_text(encoding="utf-8").replace("October 13, 2026", "October 31, 2026")
+    status, store, _ = run(town, tmp_path, Failing([extra], page=moved), now=SEPTEMBER)
+    assert store["page-2026-10-13-meeting"]["listed"] is True and store["page-2026-10-31-meeting"]["listed"]
+    assert status["errors"] == [f"{extra}: HTTP 503"]
+    # Reported, and failing the step, while it would take a meeting off.
+    assert status["short_listings"][FakeLinkPage.NASHUA]["read_in_part"]
+    assert listing_guard.checks("page_meetings", "Nashua School District", status) == 1
+    _, store, _ = run(town, tmp_path, FakeLinkPage(page=moved, replaced={extra: empty}), now=SEPTEMBER)
+    assert store["page-2026-10-13-meeting"]["listed"] is False
 
 
 def test_westbrook(config, tmp_path):

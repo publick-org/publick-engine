@@ -206,6 +206,22 @@ def test_an_upcoming_meeting_that_leaves_the_list(district, tmp_path):
     assert store["diligent-1300"]["listed"] is False
 
 
+def test_a_list_that_answers_empty_takes_no_meeting_off(district, tmp_path):
+    """An empty list (maintenance, a changed query) isn't every meeting called off: they stay listed, and the step
+    fails until the list names meetings again."""
+    entries = json.loads((FIXTURES / "diligent_burlington.json").read_text())
+    upcoming = {**entries[0], "Id": 1300, "MeetingDate": "2026-10-20", "MeetingDateTime": "2026-10-20 18:00",
+                "Name": "BSD School Board Meeting - Oct 20 2026", "Published": False}
+    run(district, tmp_path, FakeDiligent(entries=[*entries, upcoming]))
+    status, store, _ = run(district, tmp_path, FakeDiligent(entries=[]))
+    assert store["diligent-1300"]["listed"] is True
+    assert status["short_listings"][f"{BASE}/Portal/"] == {"listed": 0, "before": len(entries) + 1, "taking_off": 1,
+                                                           "upcoming": 1, "runs": 1, "on": "2026-10-15",
+                                                           "never": True}
+    status, store, _ = run(district, tmp_path, FakeDiligent(entries=entries))
+    assert store["diligent-1300"]["listed"] is False and status["short_listings"] == {}
+
+
 def test_documents_limited_per_run(district, tmp_path):
     district["diligent_meetings"]["max_documents_per_run"] = 3
     status, store, _ = run(district, tmp_path)

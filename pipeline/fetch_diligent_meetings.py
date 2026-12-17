@@ -19,7 +19,10 @@ with the change in the meeting's history, only when its content changed.
 Newest meetings first, until a run
 has saved max_documents_per_run (default 60): the first run of a long year
 reads the rest on later runs. A cancelled meeting's documents aren't read.
-An upcoming meeting that leaves the portal is marked as no longer listed.
+An upcoming meeting that leaves the portal is marked as no longer listed, unless
+the list is short (pipeline/listing_guard.py: it names no meetings, or far fewer
+than on the last run, or would take off most of those ahead): then its meetings
+are kept as they were and the step fails.
 
 Meetings with no board are listed in the run's summary, not guessed at.
 
@@ -36,7 +39,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import diligent, meeting_reader, wordfile
+from pipeline import diligent, listing_guard, meeting_reader, wordfile
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -192,6 +195,9 @@ def read(job: Run, source: str = diligent.SOURCE, posted_on: str = POSTED_ON) ->
     if not isinstance(entries, list):
         raise FetchError(f"{settings['page_url']}: the meetings list isn't a list")
     found, unrecognized = diligent.parse_listing(entries, settings)
+    # The portal's list, judged against the last run's before it takes meetings off (pipeline/listing_guard.py).
+    listings = listing_guard.Listings(previous, [settings["page_url"]])
+    listings.read(settings["page_url"], len(found))
 
     created, listed = 0, set()
     for item in found:
@@ -207,14 +213,15 @@ def read(job: Run, source: str = diligent.SOURCE, posted_on: str = POSTED_ON) ->
         meeting["last_seen"] = stamp
         listed.add(meeting["id"])
 
+    # An upcoming meeting no longer listed was most likely called off or moved.
+    listings.unlist((m for m in store.values() if m.get("source") == source), listed, today, stamp,
+                    lambda m: settings["page_url"])
+
     errors, counts = [], {"added": 0, "changed": 0, "checked": 0, "unchanged": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
         if meeting.get("source") != source or meeting["date"] < since:
             continue
-        # An upcoming meeting no longer listed was most likely called off or moved.
-        if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
-            merge(meeting, {"listed": False}, stamp, track=True)
         if meeting["id"] not in listed or not wants_documents(meeting, today, recent):
             continue
         if counts["added"] + counts["changed"] >= limit:
@@ -254,6 +261,7 @@ def read(job: Run, source: str = diligent.SOURCE, posted_on: str = POSTED_ON) ->
         # Meetings with no board: add their name or type to [diligent_meetings.bodies] if they're a board's.
         **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
+        **listings.status(),
     }
     return status
 

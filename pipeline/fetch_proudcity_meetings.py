@@ -69,7 +69,7 @@ from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-from pipeline import dates, finalsite, meeting_reader, proudcity, wordfile, wordpress
+from pipeline import dates, finalsite, listing_guard, meeting_reader, proudcity, wordfile, wordpress
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -345,18 +345,21 @@ def attach_linked(store: dict, pending: dict, saver: Saver, limit: int, since: s
     return unmatched
 
 
-def mark_gone(client, store: dict, settings: dict, today: str, stamp: str) -> None:
-    """Mark upcoming meetings whose post the site no longer lists (deleted, or made private) as no longer listed."""
+def mark_gone(client, store: dict, settings: dict, today: str, stamp: str, listings: listing_guard.Listings) -> None:
+    """Mark upcoming meetings whose post the site no longer lists (deleted, or made private) as no longer listed:
+    unless that would take off more than half of them (pipeline/listing_guard.py), when they're kept as they were
+    and the step fails, until it's held for listing_guard.SHORT_RUNS runs."""
     upcoming = sorted(m["post_id"] for m in store.values()
                       if m.get("source") == proudcity.SOURCE and m["date"] >= today and m.get("listed", True))
+    listed = set()
     for start in range(0, len(upcoming), wordpress.PER_PAGE):
         ids = upcoming[start:start + wordpress.PER_PAGE]
         found = wordpress.read_all(client, settings["site_url"], proudcity.ROUTE, {"include": ",".join(ids)},
                                    fields=("id",), max_pages=1)
-        listed = {str(item["id"]) for item in found}
-        for post_id in ids:
-            if post_id not in listed:
-                merge(store[meeting_id(post_id)], {"listed": False}, stamp, track=True)
+        listed |= {str(item["id"]) for item in found} & set(ids)
+    listings.asked(settings["site_url"])
+    listings.unlist((store[meeting_id(post_id)] for post_id in upcoming), {meeting_id(p) for p in listed}, today,
+                    stamp, lambda m: settings["site_url"])
 
 
 def read(job: Run) -> dict:
@@ -430,8 +433,9 @@ def read(job: Run) -> dict:
         del to_read[post["id"]]
 
     unmatched = attach_linked(store, pending, saver, limit, since, errors)
+    listings = listing_guard.Listings(previous, [settings["site_url"]])
     try:
-        mark_gone(client, store, settings, today, stamp)
+        mark_gone(client, store, settings, today, stamp, listings)
     except FetchError as e:
         errors.append(str(e))
 
@@ -457,6 +461,8 @@ def read(job: Run) -> dict:
         "linked_minutes": pending,
         # Meetings recorded under their page's clock have been marked to read again (proudcity.recorded_from_clock).
         "clock_checked": True,
+        # The upcoming posts asked for by id, and how many the site listed (pipeline/listing_guard.py).
+        **listings.status(),
     }
     return status
 

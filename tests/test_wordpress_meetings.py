@@ -441,6 +441,29 @@ def test_an_upcoming_meeting_the_calendar_drops_is_no_longer_listed(config, tmp_
     assert store["wordpress-90605"]["listed"] is True
 
 
+def test_a_calendar_that_answers_empty_takes_no_meeting_off(config, tmp_path):
+    """An empty listing (maintenance, a changed query) isn't every meeting called off: they stay listed, and the step
+    fails until the calendar lists meetings again."""
+    run(config, tmp_path)
+    status, store, _ = run(config, tmp_path, FakeSite(events=[]), now=NOW.replace(hour=18))
+    assert store["wordpress-90654"]["listed"] is True and store["wordpress-90605"]["listed"] is True
+    assert status["short_listings"][SITE]["listed"] == 0
+    _, store, _ = run(config, tmp_path, FakeSite(events=[e for e in saved("events") if e["id"] != 90654]),
+                      now=NOW.replace(hour=19))
+    assert store["wordpress-90654"]["listed"] is False and store["wordpress-90605"]["listed"] is True
+
+
+def test_a_calendar_that_answers_without_the_meetings_ahead_takes_none_off(config, tmp_path):
+    """A listing that still has past events but none ahead (a changed query) would take every upcoming meeting off:
+    they stay listed, and the step fails."""
+    _, store, _ = run(config, tmp_path)
+    ahead = [i for i, m in store.items() if m["date"] >= NOW.date().isoformat()]
+    past = [e for e in saved("events") if e["start_date"][:10] < NOW.date().isoformat()]
+    status, store, _ = run(config, tmp_path, FakeSite(events=past), now=NOW.replace(hour=18))
+    assert len(ahead) > 2 and all(store[i]["listed"] for i in ahead)
+    assert status["short_listings"][SITE]["taking_off"] == len(ahead)
+
+
 def test_minutes_false_leaves_minutes_out(config, tmp_path):
     config["wordpress_meetings"]["minutes"] = False
     _, store, _ = run(config, tmp_path)

@@ -11,7 +11,9 @@ Each run:
   (default 90) ahead, 50 a page, about three months at a time: a year of meetings and other events is a page
   or two a month. Each
   board's meeting is recorded, or updated with what changed (its time, place, status), and an upcoming
-  meeting the calendar no longer lists in that window is marked as no longer listed. The categories its
+  meeting the calendar no longer lists in that window is marked as no longer listed, unless the calendar
+  is short (pipeline/listing_guard.py: it lists no meetings, or far fewer than on the last run, or would take
+  off most of those ahead): then its meetings are kept as they were and the step fails. The categories its
   settings don't list are reported (unlisted_categories), and the names whose board came from their
   category alone, without naming it (filed_by_category: "COA Meeting" -> "Council on Aging"), so a person
   can check [wordpress_meetings.bodies];
@@ -47,7 +49,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from pipeline import htmlfile, meeting_reader, tribe, wordfile, wordpress, wpdocs
+from pipeline import htmlfile, listing_guard, meeting_reader, tribe, wordfile, wordpress, wpdocs
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -139,13 +141,13 @@ def record_events(store: dict, events: list[dict], settings: dict, since: str, s
     return {"listed": listed, "created": created, "unlisted": unlisted, "by_category": by_category}
 
 
-def mark_gone(store: dict, listed: set, today: str, until: str, stamp: str) -> None:
+def mark_gone(store: dict, listed: set, today: str, until: str, stamp: str, listings: listing_guard.Listings,
+              key: str) -> None:
     """Mark the upcoming meetings the listing no longer has, within the days it covers, as no longer listed:
-    an event deleted, or moved out of its board's category."""
-    for meeting in store.values():
-        if (meeting.get("source") == tribe.SOURCE and today <= meeting["date"] <= until
-                and meeting["id"] not in listed and meeting.get("listed", True)):
-            merge(meeting, {"listed": False}, stamp, track=True)
+    an event deleted, or moved out of its board's category. Not where the listing is short
+    (pipeline/listing_guard.py)."""
+    listings.unlist((m for m in store.values() if m.get("source") == tribe.SOURCE), listed, today, stamp,
+                    lambda m: key, until)
 
 
 class Saver:
@@ -372,7 +374,12 @@ def read(job: Run) -> dict:
     until = (now.date() + timedelta(days=settings.get("days_ahead", 90))).isoformat()
     events = list_events(client, settings, start, until)
     found = record_events(store, events, settings, since, stamp)
-    mark_gone(store, found["listed"], max(today, start), until, stamp)
+    # The calendar's meetings, judged against the last run's before it takes meetings off
+    # (pipeline/listing_guard.py): counted from recheck_days ago, the days every run but the first lists, so the
+    # first run's longer listing isn't taken for the next one's falling short.
+    listings = listing_guard.Listings(previous, [settings["site_url"]])
+    listings.read(settings["site_url"], sum(1 for i in found["listed"] if store[i]["date"] >= max(since, recent)))
+    mark_gone(store, found["listed"], max(today, start), until, stamp, listings, settings["site_url"])
 
     errors, waiting = [], Waiting()
     saver = Saver(client, storage, settings, stamp)
@@ -411,6 +418,7 @@ def read(job: Run) -> dict:
         # Names filed under their category's board without naming it: [wordpress_meetings.bodies] can name them.
         "filed_by_category": dict(sorted(found["by_category"].items())),
         "errors": errors,
+        **listings.status(),
         "documents_listed_at": documents.get("documents_listed_at"),
         # Documents whose meeting isn't recorded, by post id: read again once it is.
         "unmatched": documents.get("unmatched", {}),

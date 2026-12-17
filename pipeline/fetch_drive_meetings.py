@@ -85,6 +85,12 @@ loaded (meeting_sources.check_drive).
   [drive_meetings.meets]
   "Board of Education Policy Committee" = "second Tuesday"
 
+A folder page without the folder view's own markup (a sign-in or consent page answered 200) is an error, not an
+empty folder. A folder the config names that lists nothing, where it listed entries on the last run
+(folders_listed in the status), or whose page isn't a folder's, fails the step every run until it lists entries
+again (folders_unread); the other folders are read as ever. A folder inside one whose page isn't a folder's
+(one a town keeps private) is warned of, and read as holding nothing.
+
 Usage:
     python -m pipeline.fetch_drive_meetings [--town gloucester]
 """
@@ -106,6 +112,9 @@ from pipeline.pdftext import plain_text
 FOLDER_URL = "https://drive.google.com/embeddedfolderview?id={folder}"
 FILE_URL = "https://drive.google.com/uc?export=download&id={id}"
 VIEW_URL = "https://drive.google.com/file/d/{id}/view"
+# The folder view's own markup (its stylesheet, its body's and lists' classes), there whether or not the folder holds
+# anything.
+FOLDER_VIEW = re.compile(r'class="[^"]*\bflip-(?:embedded|contents|entries)\b|folderlandingpage')
 ENTRY = re.compile(r'<div class="flip-entry" id="entry-([\w-]+)".*?<a href="https://drive\.google\.com/([a-z]+)/'
                    r'.*?<div class="flip-entry-title">(.*?)</div>', re.S)
 # What may follow a file's date at the end of its name: "SC Agenda 4_8_26.pdf".
@@ -145,10 +154,81 @@ OFF_SCHEDULE = re.compile(r"\b(?:special|workshop|emergency|joint)\b", re.I)
 MONTH_AND_YEAR = re.compile(dates.MONTH + r",?\s+(?P<year>\d{4})(?!\d)", re.I)
 
 
-def list_folder(page: str) -> list[dict]:
-    """Entries of a public Drive folder page: files and subfolders."""
+class NotAFolder(FetchError):
+    """A folder's address answered with a page that isn't a folder's (a sign-in or consent page answered 200)."""
+
+
+def list_folder(page: str, url: str = "a Google Drive folder") -> list[dict]:
+    """Entries of a public Drive folder page: files and subfolders. A page without the folder view's own markup (a
+    sign-in or consent page answered 200, or a page Google has changed) raises NotAFolder, rather than reading as a
+    folder with nothing in it."""
+    if not FOLDER_VIEW.search(page):
+        raise NotAFolder(f"{url}: not a Drive folder's page (no folder view in it): is the folder still shared?")
     return [{"id": fid, "folder": kind == "drive", "name": html.unescape(name).strip()}
             for fid, kind, name in ENTRY.findall(page)]
+
+
+def read_folder(client, url: str) -> list[dict]:
+    """The entries of the folder page at url (list_folder)."""
+    return list_folder(client.get(url).text, url)
+
+
+def read_old_folder(client, url: str) -> list[dict]:
+    """The entries of a folder in an old year's (read_older): one whose page isn't a folder's holds nothing, and the
+    rest of the year is read."""
+    try:
+        return read_folder(client, url)
+    except NotAFolder:
+        return []
+
+
+class Folders:
+    """The folders the config names (meetings_folder, body_folders, agendas_folder and minutes_folder), each listed
+    with how many entries it holds, against the last run's count (folders_listed in the status)."""
+
+    def __init__(self, previous: dict):
+        kept = previous.get("folders_listed")
+        self.before = ({k: v for k, v in kept.items() if isinstance(v, int) and not isinstance(v, bool)}
+                       if isinstance(kept, dict) else {})
+        self.listed: dict[str, int] = {}
+        # Each configured folder that answers with a page that isn't a folder's, or lists nothing where it listed
+        # entries on the last run, with why.
+        self.unread: dict[str, str] = {}
+        # The folders inside those that couldn't be read as folders.
+        self.skipped: list[str] = []
+
+    def entries(self, client, folder_id: str, resource_key: str | None = None) -> list[dict]:
+        """A configured folder's entries. One whose page isn't a folder's (NotAFolder), or that lists none where it
+        listed some on the last run (a folder unshared, emptied or moved, or a page Google changed, which would
+        leave its boards' files unread with no error), is noted (unread), keeps its last count, and fails the step
+        (checks()) every run until it lists entries again or leaves the config; the other folders are read as ever.
+        """
+        url = folder_url(folder_id, resource_key)
+        try:
+            found = read_folder(client, url)
+        except NotAFolder as e:
+            self.unread[folder_id] = str(e)
+            found = None
+        if not found and self.before.get(folder_id):
+            self.unread.setdefault(folder_id, f"{url}: the folder lists nothing, where it listed "
+                                              f"{self.before[folder_id]} entries before: has it been unshared, "
+                                              "emptied or moved?")
+        if folder_id in self.unread:
+            if folder_id in self.before:
+                self.listed[folder_id] = self.before[folder_id]
+            return []
+        self.listed[folder_id] = len(found)
+        return found
+
+    def inside(self, client, url: str) -> list[dict]:
+        """The entries of a folder inside one the config names. One whose page isn't a folder's (kept private: a
+        sign-in page answered 200) is noted (skipped, a warning, since a town may keep a folder private) and read as
+        holding nothing, so the run reads the rest; an error it answers stops the run, as ever."""
+        try:
+            return read_folder(client, url)
+        except NotAFolder as e:
+            self.skipped.append(str(e))
+            return []
 
 
 def parse_name(name: str, abbreviations: list[str]) -> dict | None:
@@ -192,19 +272,22 @@ def folder_url(folder_id: str, resource_key: str | None = None) -> str:
     return FOLDER_URL.format(folder=folder_id) + (f"&resourcekey={resource_key}" if resource_key else "")
 
 
-def meeting_folders(client, settings: dict, since: str) -> dict:
+def meeting_folders(client, settings: dict, since: str, roots: Folders | None = None) -> dict:
     """What a folder-a-meeting layout holds from `since` on: each meeting's date and whether it was
     cancelled, its agendas, and every set of minutes by the date in its name. A copy of the same
     minutes in a later meeting's packet is the same document: the latest copy is kept. A year's folder named
     before since's year is read as a board's folders are (read_older): only its meetings from since on are
     taken, and its folders before since or without a date aren't reported."""
-    root = list_folder(client.get(folder_url(settings["meetings_folder"], settings.get("resource_key"))).text)
+    roots = roots or Folders({})
+    root = roots.entries(client, settings["meetings_folder"], settings.get("resource_key"))
     meetings, agendas, minutes, left_out, unreadable = {}, [], {}, [], []
 
     def read_year(year: dict, old: bool = False) -> list[str]:
         """The days of the year's meetings from since on, each read into the lists above."""
         days = []
-        for folder in list_folder(client.get(folder_url(year["id"])).text):
+        # An old year's folder that can't be read holds nothing (read_older); this year's is reported (Folders.inside).
+        listing = read_old_folder if old else roots.inside
+        for folder in listing(client, folder_url(year["id"])):
             if not folder["folder"]:
                 continue
             day = find_date(MEETING_NUMBER.sub("", folder["name"]))
@@ -222,7 +305,7 @@ def meeting_folders(client, settings: dict, since: str) -> dict:
             meetings[day] = meetings.get(day, False) or cancelled
             if cancelled:
                 continue
-            for file in list_folder(client.get(folder_url(folder["id"])).text):
+            for file in listing(client, folder_url(folder["id"])):
                 if file["folder"]:
                     continue
                 if LEFT_OUT.search(file["name"]):
@@ -258,12 +341,13 @@ def meeting_folders(client, settings: dict, since: str) -> dict:
     }
 
 
-def committee_files(client, folder_id: str, since: str) -> list[dict]:
+def committee_files(client, folder_id: str, since: str, roots: Folders | None = None) -> list[dict]:
     """Files in a committee's folder, and in its school-year folders from the year that includes `since` on.
     Of the school years before, the newest are read as a board's folders are (read_older), and only their files
     dated from since on are given."""
     files, older = [], {}
-    for entry in list_folder(client.get(FOLDER_URL.format(folder=folder_id)).text):
+    listing = roots.inside if roots else read_folder
+    for entry in listing(client, FOLDER_URL.format(folder=folder_id)):
         if not entry["folder"]:
             files.append(entry)
             continue
@@ -271,11 +355,12 @@ def committee_files(client, folder_id: str, since: str) -> list[dict]:
         if not year:
             continue
         if int(year.group(2)) >= int(since[:4]):
-            files += [e for e in list_folder(client.get(FOLDER_URL.format(folder=entry["id"])).text) if not e["folder"]]
+            files += [e for e in listing(client, FOLDER_URL.format(folder=entry["id"]))
+                      if not e["folder"]]
         else:
             older.setdefault(f"{year.group(2)}-12-31", []).append(entry)
     files += read_older(older, lambda entry: [
-        e for e in list_folder(client.get(FOLDER_URL.format(folder=entry["id"])).text)
+        e for e in read_folder(client, FOLDER_URL.format(folder=entry["id"]))
         if not e["folder"] and (info := parse_name(e["name"], [])) and info["date"] >= since])
     return files
 
@@ -341,7 +426,7 @@ def named_before(name: str, since: str) -> str | None:
 
 
 def board_files(client, folder_id: str, since: str, depth: int = 0,
-                old: bool = False, meets: str | None = None) -> tuple[list[dict], list[str]]:
+                old: bool = False, meets: str | None = None, roots: Folders | None = None) -> tuple[list[dict], list[str]]:
     """Each file in a board's folder and the folders in it, and the folders too deep to read
     (BODY_FOLDER_DEPTH). Of the folders their names date before since (their years, or their date), the newest
     are read (each folder that newest date names), and the next older ones only while those before held a
@@ -350,7 +435,12 @@ def board_files(client, folder_id: str, since: str, depth: int = 0,
     it is listed as too deep: what it holds from before since isn't the run's to report. A file named by its month
     alone is dated there by the board's regular schedule (meets), as body_folder_documents dates it."""
     files, deep, older = [], [], {}
-    for entry in list_folder(client.get(folder_url(folder_id)).text):
+    # A board's own folder, as the config names it, is counted (Folders); one in it that can't be read is reported
+    # (Folders.inside), but in an old folder, which holds nothing then (read_older).
+    listed = (read_old_folder(client, folder_url(folder_id)) if old
+              else read_folder(client, folder_url(folder_id)) if not roots
+              else roots.entries(client, folder_id) if depth == 0 else roots.inside(client, folder_url(folder_id)))
+    for entry in listed:
         if not entry["folder"]:
             if not old or ((day := file_day(entry["name"]) or month_day(entry["name"], meets)) and day >= since):
                 files.append(entry)
@@ -361,13 +451,13 @@ def board_files(client, folder_id: str, since: str, depth: int = 0,
         elif last := named_before(entry["name"], since):
             older.setdefault(last, []).append(entry)
         else:
-            more, too_deep = board_files(client, entry["id"], since, depth + 1, old, meets)
+            more, too_deep = board_files(client, entry["id"], since, depth + 1, old, meets, roots)
             files, deep = files + more, deep + too_deep
     files += read_older(older, lambda entry: board_files(client, entry["id"], since, depth + 1, True, meets)[0])
     return files, deep
 
 
-def body_folder_documents(client, settings: dict, since: str) -> dict:
+def body_folder_documents(client, settings: dict, since: str, roots: Folders | None = None) -> dict:
     """The agendas and minutes in each board's folder (body_folders), from since on: each by the kind its
     name says (the word written first, where it has both), dated by the first date in its name. A file in
     two boards' folders is the first's. A file named by its month alone is dated, where its board has a regular
@@ -377,7 +467,7 @@ def body_folder_documents(client, settings: dict, since: str) -> dict:
     meets, by_month = settings.get("meets") or {}, []
     for body, folders in settings["body_folders"].items():
         for folder_id in [folders] if isinstance(folders, str) else folders:
-            files, deep = board_files(client, folder_id, since, meets=meets.get(body))
+            files, deep = board_files(client, folder_id, since, meets=meets.get(body), roots=roots)
             left_out += [note for note in (f"{name} (a folder too deep to read)" for name in deep) if note not in left_out]
             for file in files:
                 if file["id"] in seen:
@@ -579,10 +669,10 @@ def read(job: Run) -> dict:
                  if settings.get("schedule_url") else 0)
 
     added, created, left_out, unreadable, by_schedule, errors, ambiguous = 0, 0, [], [], [], [], []
-    documents = []
+    documents, roots = [], Folders(job.previous)
     if settings.get("meetings_folder"):
         body = settings["body"]
-        layout = meeting_folders(client, settings, since)
+        layout = meeting_folders(client, settings, since, roots)
         found, left_out, unreadable = layout["documents"], layout["left_out"], layout["unreadable"]
         # The same minutes copied into another packet: already attached under another file's id.
         copies = {(m["date"], kind, PACKET_NUMBER.sub("", doc["original_filename"]).lower())
@@ -599,17 +689,17 @@ def read(job: Run) -> dict:
         documents = [(kind, body, file, info) for kind, file, info in found if file["id"] not in known
                      and (info["date"], kind, PACKET_NUMBER.sub("", file["name"]).lower()) not in copies]
     elif settings.get("body_folders"):
-        layout = body_folder_documents(client, settings, since)
+        layout = body_folder_documents(client, settings, since, roots)
         found, left_out, unreadable = layout["found"], layout["left_out"], layout["unreadable"]
         documents = [d for d in layout["documents"] if d[2]["id"] not in known]
         by_schedule = [d[2]["name"] for d in documents if d[2]["name"] in layout["by_schedule"]]
     else:
         found = []
         for kind, root in (("agendas", settings["agendas_folder"]), ("minutes", settings["minutes_folder"])):
-            for committee in list_folder(client.get(FOLDER_URL.format(folder=root)).text):
+            for committee in roots.entries(client, root):
                 body = body_for(committee["name"], settings["bodies"])
                 if committee["folder"] and body:
-                    found += [(kind, body, f) for f in committee_files(client, committee["id"], since)]
+                    found += [(kind, body, f) for f in committee_files(client, committee["id"], since, roots)]
         for kind, body, file in found:
             info = parse_name(file["name"], settings.get("abbreviations", []))
             if info is None:
@@ -642,6 +732,9 @@ def read(job: Run) -> dict:
     status = {
         "updated_at": stamp,
         "files_listed": len(found),
+        # The entries in each folder the config names: one that lists none after listing some stops the run.
+        "folders_listed": dict(sorted(roots.listed.items())),
+        "folders_unread": roots.unread,
         "documents_added": added,
         "meetings_created": created,
         "scheduled_meetings_added": scheduled,
@@ -653,15 +746,29 @@ def read(job: Run) -> dict:
         "dated_by_schedule": sorted(by_schedule),
         # Files that more than one meeting of their board that day could go with: check these by hand.
         "ambiguous_documents": ambiguous,
-        "errors": errors,
+        # And the folders inside those the config names that couldn't be read as folders (Folders.inside).
+        "errors": errors + roots.skipped,
     }
     return status
+
+
+def checks(config: dict, status: dict) -> int:
+    """Fail the step while a folder the config names can't be read as one, or lists nothing where it listed entries
+    (Folders.unread), noted for the daily alert as the reader's error."""
+    from pipeline.http import note_failed_source
+    for why in (status.get("folders_unread") or {}).values():
+        print(f"::error::{why}")
+    if status.get("folders_unread"):
+        note_failed_source(READER.table, config[READER.table].get("source_name") or READER.table, kind="reader_error")
+        return 1
+    return 0
 
 
 READER = Reader("drive_meetings", "google-drive", "Google Drive folders", delay=1.0, timeout=60,
                 paced_by_table=False, unplaced=("new_unreadable_names", "No meeting date in the file name {name!r}"),
                 warnings=lambda status: [f"A file that more than one meeting could go with: {note}"
-                                         for note in status["ambiguous_documents"]])
+                                         for note in status["ambiguous_documents"]],
+                checks=checks)
 
 
 def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
