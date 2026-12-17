@@ -340,15 +340,15 @@ def test_a_folder_not_pulled_whole_is_never_saved_over_the_store(store, s3, tmp_
     saved(store, s3, tmp_path / "a", "recordings", "r")
     # Pulled without a lock-holding run's pull: no mark.
     partial = folder(tmp_path / "partial", {"run.json": "{}"})
-    town_data.lock(store, "daily", "d2", at=AT + timedelta(hours=8))
+    town_data.lock(store, "daily", "d", at=AT + timedelta(hours=8))
     with pytest.raises(town_data.TownDataError, match="wasn't pulled whole"):
-        town_data.push(store, partial, "daily", "d2", at=AT)
+        town_data.push(store, partial, "daily", "d", at=AT)
     # A pull that failed partway leaves none.
     s3.broken.add(("get", "nashua-nh/data/summaries/en/a.json"))
     with pytest.raises(town_data.TownDataError, match="couldn't read"):
         town_data.pull(store, partial, "daily", store_only=True)
     with pytest.raises(town_data.TownDataError, match="wasn't pulled whole"):
-        town_data.push(store, partial, "daily", "d2", at=AT)
+        town_data.push(store, partial, "daily", "d", at=AT)
     assert "nashua-nh/data/summaries/es/a.json" in s3.objects
     # The recordings writer's folder without its transcripts is refused the same way.
     lone = folder(tmp_path / "lone", {"meetings/recordings_status.json": "{}"})
@@ -557,6 +557,112 @@ def test_files_are_never_pushed_alone_over_a_first_push_stopped_before_its_manif
                          mark["unfinished"], mark.get("recorded"), mark["pushed"])
     with pytest.raises(town_data.TownDataError, match="push without --only"):
         town_data.push(store, data, "daily", "d", at=AT, only=["run.json"])
+
+
+def test_a_run_saves_a_file_alone_while_it_goes_on_from_a_folder_only_pulled(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    before = json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    # The next run pulls, changes files, and writes its batch file: that file alone is saved at once.
+    data = tmp_path / "b"
+    town_data.pull(store, data, "daily", store_only=True)
+    folder(data, {"summary-batch.json": '{"id": "batch-1"}', "summaries/en/a.json": '{"a": 2}', "run.json": '{"run": 2}'})
+    s3.puts.clear()
+    s3.list_objects_v2 = None  # never listed
+    result = town_data.push(store, data, "daily", "d", at=AT, only=["summary-batch.json"], mid_run=True)
+    assert result == {"uploaded": 1, "deleted": 0, "files": len(before) + 1}
+    assert s3.puts == ["nashua-nh/data/summary-batch.json", "nashua-nh/manifests/daily.json"]
+    after = json.loads(s3.objects["nashua-nh/manifests/daily.json"])["files"]
+    # Every other entry is the store's, as pulled: the run's other changes wait for its own push.
+    assert {n: e for n, e in after.items() if n != "summary-batch.json"} == before
+    del s3.list_objects_v2
+    # A run stopped here leaves the batch file for the next pull, with the rest as it was.
+    stopped = tmp_path / "c"
+    town_data.pull(store, stopped, "daily", store_only=True)
+    assert (stopped / "summary-batch.json").read_text() == '{"id": "batch-1"}'
+    assert (stopped / "summaries/en/a.json").read_text() == '{"a": 1}'
+    # Its own push goes on from the mark the save left, and saves the rest, not the batch file again.
+    s3.puts.clear()
+    town_data.push(store, data, "daily", "d", at=AT)
+    assert [k for k in s3.puts if "/data/" in k] == ["nashua-nh/data/summaries/en/a.json", "nashua-nh/data/run.json"]
+
+
+def test_a_run_never_saves_its_run_record_alone_while_it_goes_on(store, s3, tmp_path):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    data = tmp_path / "b"
+    town_data.pull(store, data, "daily", store_only=True)
+    folder(data, {"run.json": '{"run": 2}'})
+    s3.puts.clear()
+    with pytest.raises(town_data.TownDataError, match="saved only with or after"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["run.json"], mid_run=True)
+    assert not s3.puts
+
+
+def test_a_run_saves_nothing_alone_while_it_goes_on_before_the_writers_first_push(store, s3, tmp_path):
+    data = folder(tmp_path / "a", {"summary-batch.json": "{}"})
+    town_data.lock(store, "daily", "d", at=AT)
+    town_data.pull(store, data, "daily", store_only=True, first=True)
+    with pytest.raises(town_data.TownDataError, match="push without --only"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["summary-batch.json"], mid_run=True)
+    assert s3.puts == [LOCK]
+
+
+@pytest.mark.parametrize("lost", ["answer", "mark"])
+def test_a_manifest_a_mid_run_save_wrote_without_its_mark_is_taken_by_the_runs_own_push(store, s3, tmp_path,
+                                                                                         monkeypatch, lost):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    data = tmp_path / "b"
+    town_data.pull(store, data, "daily", store_only=True)
+    folder(data, {"summary-batch.json": '{"id": "batch-1"}', "summaries/en/a.json": '{"a": 2}'})
+    save_manifest, write_mark = town_data.save_manifest, town_data.write_mark
+
+    class Stopped(Exception):
+        pass
+
+    def answer_lost(*args):
+        save_manifest(*args)  # saved in the store, but the run never learns its ETag
+        raise town_data.TownDataError("town data: couldn't save nashua-nh/manifests/daily.json: read timeout")
+
+    def killed_before_the_mark(data_dir, etags, *args):
+        if etags.get("daily") != town_data.read_mark(data_dir)["manifests"]["daily"]:
+            raise Stopped()
+        write_mark(data_dir, etags, *args)
+    if lost == "answer":
+        monkeypatch.setattr(town_data, "save_manifest", answer_lost)
+        with pytest.raises(town_data.TownDataError, match="read timeout"):
+            town_data.push(store, data, "daily", "d", at=AT, only=["summary-batch.json"], mid_run=True)
+    else:
+        monkeypatch.setattr(town_data, "write_mark", killed_before_the_mark)
+        with pytest.raises(Stopped):
+            town_data.push(store, data, "daily", "d", at=AT, only=["summary-batch.json"], mid_run=True)
+    monkeypatch.undo()
+    assert_listed(s3, "summary-batch.json", True)
+    # The run's own push takes the manifest for its own, and saves the rest.
+    s3.puts.clear()
+    town_data.push(store, data, "daily", "d", at=AT + timedelta(minutes=5))
+    assert [k for k in s3.puts if "/data/" in k] == ["nashua-nh/data/summaries/en/a.json"]
+    assert "saving" not in town_data.read_mark(data)
+
+
+def test_a_manifest_another_run_saved_is_refused_even_after_a_mid_run_save_lost_its_answer(store, s3, tmp_path,
+                                                                                            monkeypatch):
+    saved(store, s3, folder(tmp_path / "a", DAILY))
+    data = tmp_path / "b"
+    town_data.pull(store, data, "daily", store_only=True)
+    folder(data, {"summary-batch.json": "{}"})
+    monkeypatch.setattr(town_data, "save_manifest", lambda *a: (_ for _ in ()).throw(
+        town_data.TownDataError("town data: couldn't save nashua-nh/manifests/daily.json: read timeout")))
+    with pytest.raises(town_data.TownDataError, match="read timeout"):
+        town_data.push(store, data, "daily", "d", at=AT, only=["summary-batch.json"], mid_run=True)
+    monkeypatch.undo()
+    # Another run (its lock taken over) saved the manifest since: never taken for this run's.
+    other = tmp_path / "c"
+    town_data.lock(store, "daily", "other", at=AT + timedelta(hours=8))
+    town_data.pull(store, other, "daily", store_only=True)
+    town_data.push(store, other, "daily", "other", at=AT + timedelta(hours=8))
+    town_data.unlock(store, "daily", "other")
+    town_data.lock(store, "daily", "d", at=AT)
+    with pytest.raises(town_data.TownDataError, match="changed since the folder was pulled"):
+        town_data.push(store, data, "daily", "d", at=AT)
 
 
 def test_the_recordings_writer_pushes_its_files_alone(store, s3, tmp_path):

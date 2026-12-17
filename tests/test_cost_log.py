@@ -139,8 +139,8 @@ def test_a_batch_collected_twice_is_counted_once(tmp_path, monkeypatch):
     with pytest.raises(Killed):
         collect(config, client, tmp_path)
     assert (tmp_path / summarize.BATCH_FILE).exists()
-    # Three saved, and the fourth logged just before it was stopped.
-    assert len(lines(tmp_path)) == 4
+    # Three saved, and the fourth logged just before it was stopped, after the batch's line as it was sent.
+    assert [e["kind"] for e in lines(tmp_path)] == [cost_log.SENT] + ["summary"] * 4
     monkeypatch.setattr(summarize, "save_record", save)
     # The next run collects the whole batch again: what was logged isn't again, or paid from this run's budget.
     result = summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT, clock=lambda: FETCHED_AT,
@@ -153,6 +153,34 @@ def test_a_batch_collected_twice_is_counted_once(tmp_path, monkeypatch):
     assert row["cost"] == round(16 * REQUEST / 2, 4) and row["documents"] == 16 and "replaced_cost" not in row
     transcribed = sum(e["cost"] for e in lines(tmp_path) if e["kind"] == "transcript")
     assert result["estimated_cost"] == round(12 * REQUEST / 2 + transcribed, 2)
+
+
+def test_a_batch_is_logged_as_sent_and_counted_only_when_collected(tmp_path, monkeypatch):
+    monkeypatch.setenv(cost_log.RUN_ENV, "r")
+    config = with_minutes(tmp_path)
+    client = FakeAnthropic()
+    first(config, client, tmp_path)
+    # Sent: one line, with what it holds and its estimate, and no cost; nothing counted as paid.
+    [sent] = lines(tmp_path)
+    assert sent["kind"] == cost_log.SENT and sent["key"] == "batch-1:sent" and "cost" not in sent
+    assert sent["documents"] == 16 and sent["translations"] == 0 and sent["estimated_cost"] > 0
+    assert ledger(tmp_path).get(MONTH, {}) == {"cost": 0.0, "documents": 0}
+    assert cost_log.month_cost(ledger(tmp_path).get(MONTH, {})) == 0
+    assert cost_log.run_usage(lines(tmp_path), "r") == {"requests": 0, "cost": 0.0, "kinds": {}}
+    collect(config, client, tmp_path)
+    # Collected: the month's row, its cost, and the run's usage are what the paid lines alone make.
+    entries = lines(tmp_path)
+    paid = [e for e in entries if e["kind"] != cost_log.SENT]
+    assert len(paid) == len(entries) - 1
+    row = ledger(tmp_path)[MONTH]
+    assert row == cost_log.totals(paid) == cost_log.totals(entries)
+    assert row["cost"] == round(16 * REQUEST / 2, 4) and row["documents"] == 16
+    assert cost_log.run_usage(entries, "r") == cost_log.run_usage(paid, "r")
+    assert summarize.ledger_differences(tmp_path, summarize.summary_settings(config)) == []
+    # Made again from the log, and merged with the month's other runs, the line stays and still counts nothing.
+    store = local(tmp_path)
+    assert cost_log.rebuild(store)[MONTH] == row
+    assert any(e["kind"] == cost_log.SENT for e in cost_log.read_month(store, MONTH))
 
 
 def test_a_line_already_logged_is_not_counted_again(tmp_path):

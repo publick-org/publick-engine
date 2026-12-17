@@ -48,7 +48,8 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   run changed (the daily job's address alerts send writes its outcome in run.json), without hashing the folder or
   listing the store. Only after this folder's last push saved every file, so the manifest lists the rest as the
   folder has them; nothing is deleted and no snapshot is made. A name that isn't the writer's, or isn't in the
-  folder, is refused.
+  folder, is refused. (A run saves a file alone while it goes on, before its own push, with push()'s mid_run: the
+  summaries' batch file, pipeline/summarize.py's save_batch_file().)
 - `unlock`: let the lock go, if this run still holds it.
 
 `--run` names the job, uniquely: in GitHub Actions, its run id, attempt and job.
@@ -203,7 +204,9 @@ def inside(data_dir: Path, path: Path) -> bool:
     return path.resolve() == data_dir.resolve() / path.relative_to(data_dir)
 
 
-def make_client():
+def make_client(quick: bool = False):
+    """boto3's client for the store. quick: one that gives up within seconds (short timeouts, one retry), for a save
+    a run can go on without (push()'s mid_run)."""
     import boto3
     from botocore.config import Config
 
@@ -216,10 +219,10 @@ def make_client():
         keys = {"aws_access_key_id": os.environ["TOWN_DATA_ACCESS_KEY_ID"],
                 "aws_secret_access_key": os.environ["TOWN_DATA_SECRET_ACCESS_KEY"]}
     # Many towns' runs at once: S3 answers a burst with 503 SlowDown while it adjusts, which adaptive retries wait out.
+    config = (Config(connect_timeout=5, read_timeout=15, retries={"mode": "standard", "max_attempts": 2}) if quick
+              else Config(retries={"mode": "adaptive", "max_attempts": 8}, max_pool_connections=AT_ONCE * 2))
     return boto3.client("s3", endpoint_url=os.environ.get("TOWN_DATA_ENDPOINT") or None,
-                        region_name=os.environ.get("TOWN_DATA_REGION") or None,
-                        config=Config(retries={"mode": "adaptive", "max_attempts": 8},
-                                      max_pool_connections=AT_ONCE * 2), **keys)
+                        region_name=os.environ.get("TOWN_DATA_REGION") or None, config=config, **keys)
 
 
 def error_code(e: Exception) -> str:
@@ -432,11 +435,11 @@ def read_mark(data_dir: Path) -> dict | None:
 
 
 def write_mark(data_dir: Path, etags: dict, unfinished_by: list[str] | None = None,
-               recorded: bool | None = None, pushed: list[str] | None = None) -> None:
+               recorded: bool | None = None, pushed: list[str] | None = None, saving: dict | None = None) -> None:
     """The pull's mark: each writer's manifest's ETag (none: no manifest), the writers whose manifest is a first
     push's, stopped before its own (unfinished()), whether the daily manifest lists the run record (LAST: a run
-    that finished saved it), if known, and the writers whose last push from this folder saved every file (a push
-    with --only needs it)."""
+    that finished saved it), if known, the writers whose last push from this folder saved every file (a push
+    with --only needs it), and a mid-run save's manifest being written, by writer: its saved_at (saved_mid_run())."""
     # Its own .gitignore keeps the mark out of a commit of the folder, as data/costs/ is kept out.
     ignore = data_dir / MARK_DIR / ".gitignore"
     if not ignore.exists():
@@ -444,6 +447,8 @@ def write_mark(data_dir: Path, etags: dict, unfinished_by: list[str] | None = No
     mark = {"manifests": etags, "unfinished": sorted(unfinished_by or []), "pushed": sorted(pushed or [])}
     if recorded is not None:
         mark["recorded"] = recorded
+    if saving:
+        mark["saving"] = saving
     write_atomic(data_dir / MARK, json.dumps(mark, indent=1, sort_keys=True) + "\n")
 
 
@@ -689,13 +694,14 @@ def get(store: Store, data_dir: Path, names: list[str]) -> dict:
 # ---- Push --------------------------------------------------------------------------------------------
 
 def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | None = None,
-         only: list[str] | None = None) -> dict:
+         only: list[str] | None = None, mid_run: bool = False) -> dict:
     """Upload the writer's files that changed since its manifest or that the store lacks, run.json last, then
     the manifest of what's saved, then delete those gone; for the daily writer, then a snapshot if one is due.
     Only with the writer's lock held by run, from a folder a pull finished in, while the manifest is the one
     pulled. The manifest is written only if it's still that one (If-Match), so a run whose lock was taken over
     never writes over the next run's; in a versioned bucket it names each file's version, so a file such a run
-    uploads late isn't the one a pull downloads. With only, the files named alone (push_only())."""
+    uploads late isn't the one a pull downloads. With only, the files named alone (push_only()), and with mid_run
+    too, while the run that pulled the folder still goes on."""
     given, at = at, at or now()
     holds(store, writer, run, at)
     old_manifest, etag = store.manifest(writer)
@@ -703,11 +709,13 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
     if not mark or writer not in mark["manifests"]:
         raise TownDataError(f"town data: {store.prefix}'s folder wasn't pulled whole from the store (pull first), "
                             f"so nothing is saved over it")
+    if mark["manifests"][writer] != etag and saved_mid_run(data_dir, mark, writer, run, old_manifest, etag):
+        mark = read_mark(data_dir)
     if mark["manifests"][writer] != etag:
         raise TownDataError(f"town data: {store.prefix}'s {writer} manifest changed since the folder was pulled, so "
                             f"nothing is saved over it")
     if only is not None:
-        return push_only(store, data_dir, writer, run, only, old_manifest, etag, mark, given, at)
+        return push_only(store, data_dir, writer, run, only, old_manifest, etag, mark, given, at, mid_run)
     # Until this push saves every file, the folder's last push didn't: a push stopped partway, however it stops,
     # leaves the writer out of the mark's pushed, so no push --only follows it. A push that saves them all puts it back.
     if writer in (mark.get("pushed") or []):
@@ -840,7 +848,7 @@ def save_manifest(store: Store, writer: str, run: str, files: dict, etag: str | 
 
 
 def push_only(store: Store, data_dir: Path, writer: str, run: str, only: list[str], old_manifest: dict | None,
-              etag: str | None, mark: dict, given: datetime | None, at: datetime) -> dict:
+              etag: str | None, mark: dict, given: datetime | None, at: datetime, mid_run: bool = False) -> dict:
     """push() of the files named alone, after push()'s checks of the lock, the pull's mark and the manifest: each
     uploaded (run.json last), then the manifest, with every other entry as it was. For a file a step after the run
     changed: the folder isn't hashed whole and the store isn't listed, so the time it takes doesn't grow with the
@@ -848,10 +856,21 @@ def push_only(store: Store, data_dir: Path, writer: str, run: str, only: list[st
     are the folder's files. Nothing is deleted, and no snapshot is made. The other files' objects aren't checked
     against the manifest (that needs the store listed): a file a run whose lock was taken over saved late is saved
     again by the next full push, as it is now. A file that couldn't be uploaded fails the push, with the manifest as
-    it was."""
-    if old_manifest is None or unfinished(old_manifest) or writer not in (mark.get("pushed") or []):
+    it was.
+
+    mid_run: a file saved while the run goes on, before its own push (the summaries' batch file, the moment the batch
+    is sent, so a run stopped before its push doesn't lose it), from a folder only pulled too: the manifest's other
+    entries stay what the store has, as pulled or last saved, for the run's own push to save over. Never the run
+    record (LAST), the sign a run finished, which is saved only with or after the rest. The mark notes the manifest
+    being written first, so a manifest saved whose answer was lost (a timeout, the run stopped or killed before the
+    mark had its ETag) is taken for this run's by its next push (saved_mid_run()), not refused as changed since the
+    pull."""
+    if (old_manifest is None or unfinished(old_manifest)
+            or (not mid_run and writer not in (mark.get("pushed") or []))):
         raise TownDataError(f"town data: {store.prefix}'s folder hasn't had a push that saved all its {writer} files, "
                             f"so it can't save some alone (push without --only)")
+    if mid_run and LAST in only:
+        raise TownDataError(f"town data: data/{LAST} is saved only with or after the rest of a run's files")
     names = sorted(set(only), key=lambda n: (n == LAST, n))
     for name in names:
         path = data_dir / name
@@ -867,10 +886,25 @@ def push_only(store: Store, data_dir: Path, writer: str, run: str, only: list[st
         uploaded[name] = entry_for(body, answer)
     holds(store, writer, run, given)  # Now (unless a time was given), after the uploads.
     saved = {**old, **uploaded}
+    if mid_run:
+        write_mark(data_dir, mark["manifests"], mark.get("unfinished"), mark.get("recorded"), mark.get("pushed"),
+                   {**(mark.get("saving") or {}), writer: stamp(at)})
     new_etag = save_manifest(store, writer, run, saved, etag, at)
     write_mark(data_dir, {**mark["manifests"], writer: new_etag}, mark.get("unfinished"),
                mark.get("recorded") if writer != "daily" else LAST in saved, mark.get("pushed"))
     return {"uploaded": len(uploaded), "deleted": 0, "files": len(saved)}
+
+
+def saved_mid_run(data_dir: Path, mark: dict, writer: str, run: str, manifest: dict | None, etag: str | None) -> bool:
+    """Whether the store's manifest, not the one the mark names, is the one a mid-run save from this folder wrote
+    (push_only()'s mid_run) though the mark never got its ETag: written by this run (which holds the lock) at the time
+    the mark noted before writing it. If so, the mark takes its ETag, and the push goes on from it."""
+    noted = (mark.get("saving") or {}).get(writer)
+    if not noted or not manifest or manifest.get("run") != run or manifest.get("saved_at") != noted:
+        return False
+    write_mark(data_dir, {**mark["manifests"], writer: etag}, mark.get("unfinished"),
+               mark.get("recorded") if writer != "daily" else LAST in manifest.get("files", {}), mark.get("pushed"))
+    return True
 
 
 def same_object(entry: dict, listed: str) -> bool:
