@@ -7,7 +7,7 @@ import { beforeEach, test } from "node:test";
 
 import worker from "./index.js";
 import {
-  CONFIRMS_PER_DAY, MAX_FOLLOWS, sender, UNCONFIRMED_DAYS, confirm, follow, hashed, manage, readMentions, readerToken, send, slug, streetLabel,
+  CONFIRMS_PER_DAY, MAX_FOLLOWS, NAMESAKES_RETRY_MS, NAMESAKES_TTL_MS, makeNamesakes, namesakes, sender, UNCONFIRMED_DAYS, confirm, follow, hashed, manage, readMentions, readerToken, send, slug, streetLabel,
   unsubscribe,
 } from "./alerts.js";
 import { clearManifests } from "./sites.js";
@@ -265,14 +265,70 @@ test("an unconfirmed follow is deleted after UNCONFIRMED_DAYS", async () => {
 });
 
 test("each email is from its site, at the town's own address when ALERTS_FROM is a domain", async () => {
-  assert.equal(sender({ ALERTS_FROM: "@alerts.example.org" }, "Salem Publick", "salem-ma"), '"Salem Publick" <salem@alerts.example.org>');
+  assert.equal(sender({ ALERTS_FROM: "@alerts.example.org" }, "Salem Publick", "salem-ma"), '"Salem Publick" <salem-ma@alerts.example.org>');
   assert.equal(sender({ ALERTS_FROM: "@alerts.example.org" }, "South Burlington Publick", "south-burlington-vt"),
-    '"South Burlington Publick" <south-burlington@alerts.example.org>');
+    '"South Burlington Publick" <south-burlington-vt@alerts.example.org>');
+  // Another town has the name: the state is in the name too, once.
+  assert.equal(sender({ ALERTS_FROM: "@alerts.example.org" }, "Salem Publick", "salem-nh", true), '"Salem Publick (NH)" <salem-nh@alerts.example.org>');
+  assert.equal(sender({ ALERTS_FROM: "@alerts.example.org" }, "Salem, NH Publick", "salem-nh", true), '"Salem, NH Publick" <salem-nh@alerts.example.org>');
+  assert.equal(sender({ ALERTS_FROM: "alerts@alerts.example.org" }, "Salem Publick", "salem-nh", true), '"Salem Publick (NH)" <alerts@alerts.example.org>');
+  assert.equal(sender({ ALERTS_FROM: "@alerts.example.org" }, "", "salem-nh", true), "salem-nh@alerts.example.org");
   assert.equal(sender({ ALERTS_FROM: "alerts@alerts.example.org" }, "Salem Publick", "salem-ma"), '"Salem Publick" <alerts@alerts.example.org>');
   assert.equal(sender({ ALERTS_FROM: "Publick <a@example.org>" }, "Salem Publick", "salem-ma"), "Publick <a@example.org>");
   env.ALERTS_FROM = "@alerts.example.org";
   await follow(followForm(), env, new URL(`${ORIGIN}/alerts/follow`), manifest(), new Date(), postmark());
-  assert.equal(sent[0].From, '"Salem Publick" <salem@alerts.example.org>');
+  assert.equal(sent[0].From, '"Salem Publick" <salem-ma@alerts.example.org>');
+});
+
+test("the towns that share a name are found from the sites' hostnames", () => {
+  const hosts = ["salem-ma.publick.org", "Salem-NH.publick.org", "salem-ma.publick.org", "preview.salem-ma.publick.org",
+    "gloucester-ma.publick.org", "springfield-ma.publick.org", "springfield-vt.publick.org", "springfield-il.other.org",
+    "manchester-ma.publick.org", "manchester-nh.publick.org", "manchester-ct.publick.org", "publick.org", "nostate.publick.org"];
+  assert.deepEqual([...namesakes(hosts, "publick.org")].sort(),
+    ["manchester-ct", "manchester-ma", "manchester-nh", "salem-ma", "salem-nh", "springfield-ma", "springfield-vt"]);
+  // A town's site under the domain again (a preview's) isn't another town.
+  assert.deepEqual([...namesakes(["salem-ma.publick.org", "salem-ma.publick.org"], "publick.org")], []);
+});
+
+test("the sites' hostnames are read once an hour, and a failed read leaves the names as they are", async () => {
+  let reads = 0, clock = 0, answer = () => ["salem-ma.publick.org", "salem-nh.publick.org"];
+  const logs = [];
+  const namesake = makeNamesakes(async () => { reads++; return answer(); }, { now: () => clock, log: (m) => logs.push(m) });
+  assert.equal(await namesake("salem-ma.publick.org"), true);
+  assert.equal(await namesake("gloucester-ma.publick.org"), false);
+  assert.equal(reads, 1);
+  // Read at once by many, it's read once.
+  clock = NAMESAKES_TTL_MS;
+  answer = () => ["salem-ma.publick.org"];
+  await Promise.all([namesake("salem-ma.publick.org"), namesake("salem-ma.publick.org")]);
+  assert.equal(reads, 2);
+  assert.equal(await namesake("salem-ma.publick.org"), false);
+  // A failed read keeps the last hostnames, and is tried again a minute later.
+  clock = 2 * NAMESAKES_TTL_MS;
+  answer = () => { throw new Error("down"); };
+  assert.equal(await namesake("salem-ma.publick.org"), false);
+  assert.equal(logs.length, 1);
+  answer = () => ["salem-ma.publick.org", "salem-nh.publick.org"];
+  assert.equal(await namesake("salem-ma.publick.org"), false);
+  clock += NAMESAKES_RETRY_MS;
+  assert.equal(await namesake("salem-ma.publick.org"), true);
+});
+
+test("the Worker's emails name the state when another site in its bucket is for a town of the same name", async () => {
+  env.ALERTS_FROM = "@alerts.example.org";
+  env.SITES.list = async ({ prefix, delimiter, cursor }) => {
+    assert.deepEqual([prefix, delimiter], ["sites/", "/"]);
+    return cursor ? { delimitedPrefixes: ["sites/salem-nh.publick.org/"], truncated: false }
+      : { delimitedPrefixes: ["sites/salem-ma.publick.org/"], truncated: true, cursor: "next" };
+  };
+  await followAndConfirm("reader@example.org");
+  assert.equal(sent[0].From, '"Salem Publick (MA)" <salem-ma@alerts.example.org>');
+  await send(hook(), env, new URL(`${ORIGIN}/alerts/send`), manifest(), new Date("2026-11-06T10:00:00Z"), postmark());
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  sent = [];
+  await send(hook(), env, new URL(`${ORIGIN}/alerts/send`), manifest(), new Date("2026-11-07T10:00:00Z"), postmark());
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].From, '"Salem Publick (MA)" <salem-ma@alerts.example.org>');
 });
 
 test("a follow without a house number is the whole street's, exactly that street", async () => {

@@ -29,7 +29,8 @@
 // Environment: ALERTS_DB (D1, schema in alerts.sql), POSTMARK_TOKEN (a Postmark server's token, a
 // secret), ALERTS_FROM (the sending address, "alerts@alerts.example.org", or a domain alone,
 // "@alerts.example.org", for an address for each town there; each email is from its site's name at it,
-// "Salem Publick" <salem@...>), ALERTS_HOOK_SECRET and
+// "Salem Publick" <salem-ma@...>, with the state in the name when another town has the same name, sender()),
+// ALERTS_HOOK_SECRET and
 // ALERTS_TOKEN_SECRET (secrets),
 // optionally ALERTS_STREAM (Postmark's message stream, "outbound" by default), ALERTS_MAILING_ADDRESS
 // (the footer's postal address) and SIGNUP_LIMITER (digest.js).
@@ -119,16 +120,96 @@ function escapeHtml(text) {
 export const INACTIVE = 406;
 
 // An email's From: its site's name at ALERTS_FROM ("Salem Publick" <alerts@...>). An ALERTS_FROM that is a
-// domain alone ("@alerts.example.org") gives each town its own address there, its name without the state
-// (salem-ma -> "Salem Publick" <salem@alerts.example.org>). One with its own name is used as it is.
-export function sender(env, name, town = "") {
+// domain alone ("@alerts.example.org") gives each town its own address there, its name with the state
+// (salem-ma -> "Salem Publick" <salem-ma@alerts.example.org>), so two towns of one name never share an address.
+// With `namesake` (another town in the network has the town's name, namesakes() below), the name says the state
+// too: "Salem Publick (NH)". One with its own name is used as it is.
+export function sender(env, name, town = "", namesake = false) {
   let from = String(env.ALERTS_FROM || "");
   if (from.includes("<")) return from;
-  if (from.startsWith("@")) from = `${String(town).replace(/-[a-z]{2}$/, "").replace(/[^a-z0-9-]/g, "") || "alerts"}${from}`;
-  return name ? `"${String(name).replace(/["\\\r\n]/g, "")}" <${from}>` : from;
+  if (from.startsWith("@")) from = `${String(town).toLowerCase().replace(/[^a-z0-9-]/g, "") || "alerts"}${from}`;
+  if (!name) return from;
+  let shown = String(name).replace(/["\\\r\n]/g, "");
+  const state = namesake ? stateOf(town) : "";
+  if (state && !new RegExp(`\\b${state}\\b`).test(shown)) shown = `${shown} (${state})`;
+  return `"${shown}" <${from}>`;
 }
 
-// Sends emails ({to, from, town, subject, text, html, unsubscribe}) through the provider: Postmark's batch API.
+// The state a town's name ends with, as its site's hostname gives it: salem-nh -> NH; "" for none.
+function stateOf(town) {
+  return /-([a-z]{2})$/.exec(String(town).toLowerCase())?.[1].toUpperCase() || "";
+}
+
+// How long the sites' hostnames, read to find towns that share a name, are used before they're read again, and
+// how long after a failed read the next is tried.
+export const NAMESAKES_TTL_MS = 3_600_000;
+export const NAMESAKES_RETRY_MS = 60_000;
+
+// The towns among the sites' hostnames whose name a town in another state has too: salem-ma and salem-nh, from
+// salem-ma.publick.org and salem-nh.publick.org. A town's site is one name under `domain` ending in its state;
+// any other hostname (another domain, a preview's) isn't a town.
+export function namesakes(hosts, domain) {
+  const suffix = `.${String(domain).toLowerCase()}`;
+  const byName = new Map(); // a name without its state -> its towns
+  for (const host of hosts) {
+    const h = String(host).toLowerCase();
+    if (!h.endsWith(suffix)) continue;
+    const town = h.slice(0, -suffix.length);
+    const match = /^([a-z0-9][a-z0-9-]*)-[a-z]{2}$/.exec(town);
+    if (!match) continue;
+    if (!byName.has(match[1])) byName.set(match[1], new Set());
+    byName.get(match[1]).add(town);
+  }
+  return new Set([...byName.values()].filter((towns) => towns.size > 1).flatMap((towns) => [...towns]));
+}
+
+// A check of whether a site's town shares its name with another town in the network: namesake(host), from the
+// hostnames listHosts() gives (the sites there are), read at most once every NAMESAKES_TTL_MS. A failed read is
+// logged and leaves the last hostnames read, or none: an email's name goes without the state rather than not go.
+export function makeNamesakes(listHosts, { now = () => Date.now(), log = console.error } = {}) {
+  let hosts = [], until = 0, reading = null;
+  const sets = new Map(); // domain -> namesakes() of `hosts`
+  async function read() {
+    try {
+      hosts = await listHosts();
+      until = now() + NAMESAKES_TTL_MS;
+    } catch (error) {
+      log(`Reading the sites' hostnames for towns that share a name failed: ${error?.name || "Error"}`);
+      until = now() + NAMESAKES_RETRY_MS;
+    }
+    sets.clear();
+  }
+  return async function namesake(host) {
+    if (now() >= until) await (reading ||= read().finally(() => { reading = null; }));
+    const h = String(host).toLowerCase();
+    const domain = h.slice(h.indexOf(".") + 1);
+    if (!sets.has(domain)) sets.set(domain, namesakes(hosts, domain));
+    return sets.get(domain).has(townOf(h));
+  };
+}
+
+// The hostnames with a folder in the sites bucket (sites/<host>/), every page of them: R2's list.
+async function bucketHosts(bucket) {
+  const hosts = [];
+  let cursor;
+  do {
+    const out = await bucket.list({ prefix: "sites/", delimiter: "/", ...(cursor ? { cursor } : {}) });
+    for (const prefix of out.delimitedPrefixes || []) hosts.push(prefix.slice("sites/".length, -1));
+    cursor = out.truncated ? out.cursor : undefined;
+  } while (cursor);
+  return hosts;
+}
+
+// Whether a site's town shares its name with another (makeNamesakes), from the Worker's sites bucket; one check for
+// each bucket, which the Worker keeps while it runs.
+const bucketNamesakes = new WeakMap();
+async function namesakeOf(env, host) {
+  if (typeof env.SITES?.list !== "function") return false;
+  if (!bucketNamesakes.has(env.SITES)) bucketNamesakes.set(env.SITES, makeNamesakes(() => bucketHosts(env.SITES)));
+  return bucketNamesakes.get(env.SITES)(host);
+}
+
+// Sends emails ({to, from, town, namesake, subject, text, html, unsubscribe}) through the provider: Postmark's batch API.
 // Another provider is another function here. Returns {failed, inactive}: the addresses not accepted, to try
 // again later, and those the provider won't send to again, whose alerts are stopped.
 export async function sendEmails(env, emails, fetchImpl = fetch) {
@@ -139,7 +220,7 @@ export async function sendEmails(env, emails, fetchImpl = fetch) {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json", "X-Postmark-Server-Token": env.POSTMARK_TOKEN },
       body: JSON.stringify(chunk.map((e) => ({
-        From: sender(env, e.from, e.town), To: e.to, Subject: e.subject, TextBody: e.text, HtmlBody: e.html,
+        From: sender(env, e.from, e.town, e.namesake), To: e.to, Subject: e.subject, TextBody: e.text, HtmlBody: e.html,
         MessageStream: env.ALERTS_STREAM || "outbound", TrackOpens: false, TrackLinks: "None",
         Headers: e.unsubscribe ? [{ Name: "List-Unsubscribe", Value: `<${e.unsubscribe}>` },
           { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" }] : [],
@@ -304,7 +385,8 @@ export async function follow(request, env, url, manifest, now = new Date(), fetc
   const mentions = await readMentions(env, manifest, url.hostname.toLowerCase()).catch(() => null);
   const site = mentions?.site || url.hostname;
   const name = followLabel(kind, key);
-  const { failed, inactive } = await sendEmails(env, [confirmEmail(env, site, url.origin, email, name, token)], fetchImpl);
+  const message = { ...confirmEmail(env, site, url.origin, email, name, token), namesake: await namesakeOf(env, url.hostname) };
+  const { failed, inactive } = await sendEmails(env, [message], fetchImpl);
   // An address the provider won't send to can't confirm: its follow isn't kept.
   if (inactive.length) await db.prepare("DELETE FROM follows WHERE email = ?1 AND confirmed_at IS NULL").bind(email).run();
   return answer(failed.length || inactive.length ? "problem" : "thanks");
@@ -414,6 +496,7 @@ export async function send(request, env, url, manifest, now = new Date(), fetchI
     }
   }
   const emails = [];
+  const namesake = readers.size ? await namesakeOf(env, url.hostname) : false;
   for (const [email, found] of readers) {
     const items = [...found.values()];
     // Recorded before it's sent: a send tried again the same day skips whoever has it.
@@ -424,7 +507,7 @@ export async function send(request, env, url, manifest, now = new Date(), fetchI
     const manageLink = `${url.origin}/alerts/manage/?m=${token}`;
     const unsubscribeLink = `${url.origin}${UNSUBSCRIBE_PATH}?m=${token}`;
     items.sort((a, b) => Date.parse(b.mention.posted) - Date.parse(a.mention.posted));
-    emails.push(alertEmail(env, mentions.site || url.hostname, url.origin, email, items, manageLink, unsubscribeLink));
+    emails.push({ ...alertEmail(env, mentions.site || url.hostname, url.origin, email, items, manageLink, unsubscribeLink), namesake });
   }
   const { failed, inactive } = await sendEmails(env, emails, fetchImpl);
   // A reader the provider won't send to again (a bounce for good, a spam complaint): their alerts stop, and
