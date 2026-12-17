@@ -671,6 +671,12 @@ def record_stopped_early(data_dir: Path, sha256: str, what: str, model: str, ver
 BATCH_ENV = "PUBLICK_SUMMARY_BATCH"
 COLLECT_ENV = "PUBLICK_SUMMARY_COLLECT"
 BATCH_FILE = "summary-batch.json"
+# The batch's file (send_batch() writes it, collect_batch() reads it) is collected by whichever engine runs the town
+# next: a later run, or a collect sent again at a newer commit, can be a newer release than the one that sent it, and
+# an engine rolled back an older one. So its layout only grows: a newer engine reads every file an older one wrote,
+# a key added is optional to the reader (read with a default), and none is renamed, removed or given a new meaning,
+# while an older engine ignores the keys it doesn't know. A change that can't keep to that numbers the file's layout
+# as pipeline/data_format.py numbers its kinds, and refuses a newer one, before it ships.
 BATCH_PRICE = 0.5
 # How long after it's sent a batch is waited for before it's cancelled. Measured on the minutes set at
 # the daily runs' hour (pipeline/evaluate_batch.py, 2026-10-08 to 10): 4 to 17 minutes.

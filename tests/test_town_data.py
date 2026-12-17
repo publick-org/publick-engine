@@ -897,6 +897,16 @@ def test_a_snapshot_is_made_weekly_and_never_written_over(store, s3, tmp_path):
     assert "snapshot" not in saved(store, s3, data, "recordings", "r")
 
 
+def test_a_push_without_the_snapshot_leaves_it_for_the_next(store, s3, tmp_path):
+    data = folder(tmp_path, DAILY)
+    town_data.lock(store, "daily", "d", at=AT)
+    town_data.pull(store, data, "daily", store_only=True, first=True)
+    out = town_data.push(store, data, "daily", "d", at=AT, make_snapshot=False)
+    assert "snapshot" not in out and out["files"] == len(DAILY)
+    assert not [k for k in s3.objects if "/snapshots/" in k]
+    assert town_data.push(store, data, "daily", "d", at=AT)["snapshot"] == "nashua-nh/snapshots/2026-12-09.tar.gz"
+
+
 # ---- The command line ---------------------------------------------------------------------------------
 
 def test_the_command_line_does_nothing_for_a_town_without_the_store(monkeypatch, tmp_path, capsys):
@@ -949,6 +959,26 @@ def test_the_command_line_pushes_files_alone(monkeypatch, tmp_path, s3, capsys):
     assert town_data.main() == 1
     assert "::error::town data: data/nope.json isn't in" in capsys.readouterr().out
     monkeypatch.setattr("sys.argv", ["town_data", "pull", "--data", str(data), "--only", "run.json"])
+    with pytest.raises(SystemExit):
+        town_data.main()
+
+
+def test_the_command_line_pushes_without_the_snapshot(monkeypatch, tmp_path, s3):
+    monkeypatch.setenv("TOWN_DATA_BUCKET", "town-data")
+    monkeypatch.setattr(town_data, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr(town_data, "make_client", lambda: s3)
+    store = town_data.Store(CONFIG, client=s3, bucket="town-data")
+    data = folder(tmp_path / "a", DAILY)
+    saved(store, s3, data)
+    for key in [k for k in s3.objects if "/snapshots/" in k]:
+        s3.objects.pop(key)
+    monkeypatch.setattr("sys.argv", ["town_data", "push", "--data", str(data), "--run", "d", town_data.NO_SNAPSHOT])
+    assert town_data.main() == 0
+    assert not [k for k in s3.objects if "/snapshots/" in k]
+    monkeypatch.setattr("sys.argv", ["town_data", "push", "--data", str(data), "--run", "d"])
+    assert town_data.main() == 0
+    assert [k for k in s3.objects if "/snapshots/" in k]
+    monkeypatch.setattr("sys.argv", ["town_data", "pull", "--data", str(data), town_data.NO_SNAPSHOT])
     with pytest.raises(SystemExit):
         town_data.main()
 
