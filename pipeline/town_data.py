@@ -43,7 +43,8 @@ bucket keeps (pipeline/bucket_data.py); cost records are never uploaded (cost_lo
   the bucket lacks (run.json last, as the sign the run finished), then the manifest of what's saved, then
   delete what's gone from the folder (never a file another writer's manifest lists); then, for the daily
   writer, a snapshot if the last is a week old. A file that couldn't be uploaded is left as the manifest had
-  it, and the push fails.
+  it, and the push fails. With `--no-snapshot` (NO_SNAPSHOT), no snapshot: for a push that must end within seconds
+  (a job stopped by its host's shutdown), since a snapshot uploads the whole folder; the next push makes it.
   With `--only NAME` (repeatable), upload those files alone, and the manifest with them: for a file a step after the
   run changed (the daily job's address alerts send writes its outcome in run.json), without hashing the folder or
   listing the store. Only after this folder's last push saved every file, so the manifest lists the rest as the
@@ -105,6 +106,8 @@ MOST_HOURS = 24 * 7  # A lock lasts at most a week: longer than any job.
 # How long a lock must still last for its run to save: longer than a push takes.
 MARGIN = timedelta(minutes=15)
 SNAPSHOT_DAYS = 7
+# push's option for no snapshot, which a caller can look for to know this engine has it.
+NO_SNAPSHOT = "--no-snapshot"
 # Files downloaded or uploaded at once.
 AT_ONCE = 16
 # The answers to a conditional write that didn't hold, and to a read of an object that isn't there.
@@ -694,9 +697,10 @@ def get(store: Store, data_dir: Path, names: list[str]) -> dict:
 # ---- Push --------------------------------------------------------------------------------------------
 
 def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | None = None,
-         only: list[str] | None = None, mid_run: bool = False) -> dict:
+         only: list[str] | None = None, mid_run: bool = False, make_snapshot: bool = True) -> dict:
     """Upload the writer's files that changed since its manifest or that the store lacks, run.json last, then
-    the manifest of what's saved, then delete those gone; for the daily writer, then a snapshot if one is due.
+    the manifest of what's saved, then delete those gone; for the daily writer, then a snapshot if one is due,
+    unless make_snapshot is False (the next push makes it).
     Only with the writer's lock held by run, from a folder a pull finished in, while the manifest is the one
     pulled. The manifest is written only if it's still that one (If-Match), so a run whose lock was taken over
     never writes over the next run's; in a versioned bucket it names each file's version, so a file such a run
@@ -806,7 +810,7 @@ def push(store: Store, data_dir: Path, writer: str, run: str, at: datetime | Non
         except TownDataError as e:
             print(f"::warning::{e}; it's no longer on the manifest, so it's never pulled.")
     out = {"uploaded": len(uploaded), "deleted": deleted, "files": len(saved)}
-    if writer == "daily":
+    if writer == "daily" and make_snapshot:
         try:
             out["snapshot"] = snapshot(store, data_dir, at)
         except (TownDataError, OSError, tarfile.TarError) as e:
@@ -971,6 +975,8 @@ def main() -> int:
                              "has none of its data and no snapshot")
     parser.add_argument("--only", action="append", metavar="NAME",
                         help="push: upload this file (its path under data/) alone, with the manifest; repeatable")
+    parser.add_argument(NO_SNAPSHOT, dest="no_snapshot", action="store_true",
+                        help="push: make no snapshot, even if one is due (the next push makes it)")
     args = parser.parse_args()
     if not (MARGIN.total_seconds() / 3600 < args.hours <= MOST_HOURS):  # NaN fails it too.
         parser.error(f"--hours is more than {MARGIN.total_seconds() / 3600:g} and at most {MOST_HOURS}")
@@ -988,6 +994,8 @@ def main() -> int:
         parser.error(f"{args.command} needs --run")
     if args.only and args.command != "push":
         parser.error("--only is for push")
+    if args.no_snapshot and args.command != "push":
+        parser.error(f"{NO_SNAPSHOT} is for push")
     try:
         store = Store(config)
         if args.command == "lock":
@@ -1006,7 +1014,8 @@ def main() -> int:
                     print(f"::warning::{args.town}: {differ} files differ between the folder and the store "
                           f"({args.compare}).")
         else:
-            result = push(store, args.data, args.writer, args.run, only=args.only)
+            result = push(store, args.data, args.writer, args.run, only=args.only,
+                          make_snapshot=not args.no_snapshot)
     except TownDataError as e:
         print(f"::error::{e}")
         return 1
