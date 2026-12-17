@@ -29,6 +29,14 @@ def test_what_a_card_says():
     assert card(status="cancelled", preview={"headline": "A"})["kicker"] == "Cancelled"
     assert card(status="cancelled", preview={"headline": "A"})["headline"] == ""
     assert card()["kicker"] == "Coming up"
+    # A meeting the town took off its listing, or a correction says may not take place, isn't "Coming up".
+    assert card(listed=False, listing="city calendar", preview={"headline": "A"}) == {
+        "board": "Planning Board", "when": "Tuesday, October 6, 2026", "kicker": "Removed from city calendar",
+        "headline": "", "foot": "x.publick.org"}
+    assert card(correction={"doubtful": True})["kicker"] == "May not take place"
+    assert card(status="rescheduled")["kicker"] == "Rescheduled"
+    # One whose minutes say what was decided was held all the same.
+    assert card(listed=False, minutes_summary={"headline": "B"})["kicker"] == "What was decided"
     assert card(date="2026-09-30")["kicker"] == ""
     # Only from CARD_DAYS back.
     assert card(date="2026-09-02") is not None and card(date="2026-09-01") is None

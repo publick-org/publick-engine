@@ -12,7 +12,7 @@
   {% for b in meetings.boards %}
   <li>
     <a href="{{ b.url }}">{{ b.name }}</a>
-    <span class="meta">{% if b.next %}{% trans iso=b.next.date, when=b.next.date | date("short") %}Next meeting <time datetime="{{ iso }}">{{ when }}</time>{% endtrans %}{% else %}{{ _("No upcoming meeting listed") }}{% endif %}</span>
+    <span class="meta"{% if b.next %} data-next-meeting="{{ b.next.url }}"{% endif %}>{% if b.next %}{% trans iso=b.next.date, when=b.next.date | date("short") %}Next meeting <time datetime="{{ iso }}">{{ when }}</time>{% endtrans %}{% elif b.none_on %}{{ _("No upcoming meeting still on") }}{% else %}{{ _("No upcoming meeting listed") }}{% endif %}</span>
   </li>
   {% endfor %}
 </ul>

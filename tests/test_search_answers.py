@@ -44,6 +44,15 @@ def test_board_answers():
     boards[0]["meetings"][1]["status"] = "postponed"
     [health] = search_answers.board_answers(boards, "2026-10-02", "/es")
     assert "next" not in health and health["last"] == "2026-08-13"
+    # Nor one to come the town took off its listing, or a correction doubts; one past that was taken off its listing
+    # may have been held all the same.
+    boards[0]["meetings"] = [{"date": "2026-10-15", "status": "scheduled", "listed": False},
+                             {"date": "2026-10-22", "status": "scheduled", "correction": {"doubtful": True}},
+                             {"date": "2026-10-29", "status": "scheduled"}, {"date": "2026-09-01", "status": "scheduled",
+                                                                             "listed": False}]
+    boards[0]["next"] = None
+    [health] = search_answers.board_answers(boards, "2026-10-02", "/es")
+    assert health["next"] == "2026-10-29" and health["last"] == "2026-09-01"
 
 
 def test_official_answers():

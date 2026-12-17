@@ -65,6 +65,7 @@ from pipeline import factcheck
 from pipeline import listings
 from pipeline import meeting_calendar
 from pipeline import meeting_names
+from pipeline import meeting_status
 from pipeline import recording_line
 from pipeline import row_line
 from pipeline import mentions as mentions_mod
@@ -1549,14 +1550,20 @@ def load_meetings(data_dir: Path, today: date, summary_model: str | None = None,
     if i18n.language() == "en":
         for line in shared:
             print(line)
-    board_list = sorted(
-        ({"slug": s, "name": ms[-1]["body"], "name_en": ms[-1]["body"], "url": ms[0]["body_url"],
-          # A board with only meetings beyond that keeps its next one listed.
-          "meetings": ([m for m in ms if m["date"] < today_s or listed(m)] or ms[:1])[::-1],
-          "next": next((m for m in ms if m["date"] >= today_s), None),
-          "also_urls": [f"/meetings/boards/{a}/" for a in sorted(other_names[s])]} for s, ms in boards.items()),
-        key=lambda b: b["name"].lower(),
-    )
+    def board(s: str, ms: list[dict]) -> dict:
+        # Its next meeting: the first from today on that's still on, never one cancelled, taken off the town's
+        # listing, or doubted (pipeline/meeting_status.py).
+        ahead = [m for m in ms if m["date"] >= today_s]
+        coming = next((m for m in ahead if meeting_status.still_on(m)), None)
+        return {"slug": s, "name": ms[-1]["body"], "name_en": ms[-1]["body"], "url": ms[0]["body_url"],
+                # A board with only meetings beyond that keeps its next one listed.
+                "meetings": ([m for m in ms if m["date"] < today_s or listed(m)] or [coming or ms[0]])[::-1],
+                "next": coming,
+                # Meetings from today on, none of them still on: its page says so, rather than that none are listed.
+                "none_on": bool(ahead) and coming is None,
+                "also_urls": [f"/meetings/boards/{a}/" for a in sorted(other_names[s])]}
+
+    board_list = sorted((board(s, ms) for s, ms in boards.items()), key=lambda b: b["name"].lower())
     week_end = (today + timedelta(days=7)).isoformat()
     # Meetings whose minutes record decisions, newest first.
     decided = recorded_decisions(past)

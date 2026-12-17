@@ -14,9 +14,13 @@ the town's time zone (written in UTC, so the file needs no time zone
 definitions); one without is a whole-day event. A meeting's end is given
 only where its listing gives one. Where the meeting's agenda gives another start time than its
 listing (pipeline/agenda_time.py), the event stays at the listing's, and its description says
-the agenda's first. A cancelled or postponed meeting stays, marked
-cancelled (STATUS:CANCELLED), so a calendar that already had it shows it as
-called off rather than dropping it unexplained. Each event's id (UID) is the
+the agenda's first. A meeting that isn't still on (pipeline/meeting_status.py)
+stays, its title saying why as its page does ("City Council (Cancelled)",
+"(Removed from city calendar)"): one called off or taken off the town's
+listing is marked cancelled (STATUS:CANCELLED), so a calendar that already
+had it shows it as called off rather than dropping it unexplained, and one a
+correction says most likely won't take place is marked tentative
+(STATUS:TENTATIVE). Each event's id (UID) is the
 meeting's page and the site's domain, so it stays the same from one build to
 the next and an app updates the event rather than adding it again.
 
@@ -31,14 +35,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline.i18n import _, pgettext
+from pipeline import meeting_status
+from pipeline.i18n import _
 
 # How far back the file lists meetings: enough for the past few weeks to stay on a calendar.
 DAYS_BACK = 60
 # How often a calendar app is asked to read the file again (the sites are built a few times a day).
 REFRESH = "PT6H"
-# A meeting's status that means it won't take place on its date.
-CALLED_OFF = ("cancelled", "postponed")
 
 
 def escape_text(value: str) -> str:
@@ -99,6 +102,16 @@ def last_change(m: dict, zone: ZoneInfo) -> str | None:
     return max(found) if found else None
 
 
+def status(m: dict) -> str:
+    """The meeting's event's STATUS: CONFIRMED while it's still on, TENTATIVE where only a correction doubts it,
+    CANCELLED where it's called off or the town took it off its listing."""
+    if meeting_status.still_on(m):
+        return "CONFIRMED"
+    if not (meeting_status.called_off(m) or meeting_status.removed(m)):
+        return "TENTATIVE"
+    return "CANCELLED"
+
+
 def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stamp: str, format_time=None) -> list[str]:
     """One meeting's VEVENT, as its content lines (not yet folded). format_time: a "HH:MM" time as the site's language
     writes it ("6:00 PM"), for the agenda's own start time where it isn't the listing's (m["agenda_start_time"])."""
@@ -106,11 +119,9 @@ def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stam
     lang = prefix.strip("/") or "en"
     slug = m["url"].strip("/").split("/")[-1]
     title = m["body"]
-    status = m.get("status")
-    if status in CALLED_OFF:
-        # The board's name, then why the meeting is off, as the site's own lists say it.
-        why = pgettext("meeting", "Cancelled") if status == "cancelled" else pgettext("meeting", "Postponed")
-        title = f"{title} ({why})"
+    if not meeting_status.still_on(m):
+        # The board's name, then why the meeting is off, as its page says it.
+        title = f"{title} ({' · '.join(meeting_status.flags(m))})"
     lines = ["BEGIN:VEVENT", f"UID:{slug}.{lang}@{domain}", f"DTSTAMP:{last_change(m, zone) or stamp}"]
     if m.get("start_time"):
         lines.append(f"DTSTART:{utc(m['date'], m['start_time'], zone)}")
@@ -128,7 +139,7 @@ def event(m: dict, base_url: str, prefix: str, domain: str, zone: ZoneInfo, stam
         # Wording to translate stays out of f-strings: only Python 3.12 and later find it there.
         description = _("The agenda gives {time}.").format(time=format_time(m["agenda_start_time"])) + "\n" + url
     lines += [f"URL:{url}", f"DESCRIPTION:{escape_text(description)}"]
-    lines.append("STATUS:CANCELLED" if status in CALLED_OFF else "STATUS:CONFIRMED")
+    lines.append(f"STATUS:{status(m)}")
     lines.append("END:VEVENT")
     return lines
 

@@ -56,7 +56,11 @@
 <div class="page-head">
   <h1>{{ b.name }}</h1>
   {% if b.next %}
-  <p class="lede">{% if b.next.start_time %}<a href="{{ b.next.url }}">{% trans when=b.next.date | date, time=b.next.start_time | time %}Next meeting: {{ when }} at {{ time }}{% endtrans %}</a>{% else %}<a href="{{ b.next.url }}">{% trans when=b.next.date | date %}Next meeting: {{ when }}{% endtrans %}</a>{% endif %}</p>
+  {# data-next-meeting: the meeting named, for the site checks (site_checks/still_on.py). #}
+  <p class="lede" data-next-meeting="{{ b.next.url }}">{% if b.next.start_time %}<a href="{{ b.next.url }}">{% trans when=b.next.date | date, time=b.next.start_time | time %}Next meeting: {{ when }} at {{ time }}{% endtrans %}</a>{% else %}<a href="{{ b.next.url }}">{% trans when=b.next.date | date %}Next meeting: {{ when }}{% endtrans %}</a>{% endif %}</p>
+  {% elif b.none_on %}
+  {# Its meetings to come are each cancelled, postponed, taken off the listing, or doubted, as the list below says. #}
+  <p class="lede">{{ _("None of the upcoming meetings listed is still on.") }}</p>
   {% elif meetings.calendar_behind %}
   {{ calendar_behind_note(meetings.calendar_behind, meeting_links) }}
   {% else %}
