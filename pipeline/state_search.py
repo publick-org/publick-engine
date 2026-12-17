@@ -30,8 +30,8 @@ Tables, format FORMAT, version VERSION (in meta), in both files:
   document_sha256, words): each town's decisions.csv rows, in the file's order, and words, the decision and the
   board in lower case, as the meetings server matches words in them (meetings_query._has_all()).
 
-A file built with no decisions given has the two tables empty, and no "decisions" in its meta or manifest. A base or
-delta from a release before them has neither table.
+A file built with no decisions given has the two tables empty, and no "decisions" in its meta or manifest: a reader
+takes it as holding none, as it does a base or delta from a release before them, which has neither table.
 
 A file is built aside (.part) and renamed into place, and its name should never be reused: a reader opens it
 immutable.
@@ -47,7 +47,6 @@ import argparse
 import csv
 import gzip
 import hashlib
-import io
 import json
 import os
 import sqlite3
@@ -169,19 +168,25 @@ class _Attached:
         return False
 
 
-def decisions_digest(body: bytes | None) -> str:
+def decisions_digest(path: Path | None) -> str:
     """The digest of a town's decisions.csv, or NO_DECISIONS for a site with none."""
-    return NO_DECISIONS if body is None else hashlib.sha256(body).hexdigest()
+    if path is None:
+        return NO_DECISIONS
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def decision_rows(body: bytes | None) -> list[tuple]:
+def decision_rows(path: Path | None) -> list[tuple]:
     """A decisions.csv's rows, as the decisions table has them (DECISION_COLUMNS, then words); none for no file.
     ValueError for a file that isn't one (not UTF-8, or not CSV)."""
-    if body is None:
+    if path is None:
         return []
     try:
-        reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
-        rows = list(reader)
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
     except (UnicodeDecodeError, csv.Error) as e:
         raise ValueError(f"its decisions.csv can't be read ({type(e).__name__})") from None
     return [(*(r.get(c) or None for c in DECISION_COLUMNS),
@@ -194,16 +199,29 @@ def _add_decisions(db: sqlite3.Connection, slug: str, digest_: str, rows: list[t
                    f"VALUES (?, {', '.join('?' * (len(DECISION_COLUMNS) + 1))})", [(town_id, *r) for r in rows])
 
 
-def _read_decisions(decisions: dict[str, bytes | None], problems: list[str]) -> dict[str, tuple[str, list[tuple]]]:
-    """Each town's decisions (slug: its decisions.csv, or None for a site with none), read: slug: (digest, rows). A
-    file that can't be read is named in problems and left out."""
-    out = {}
-    for slug, body in sorted(decisions.items()):
-        try:
-            out[slug] = (decisions_digest(body), decision_rows(body))
-        except ValueError as e:
-            problems.append(f"{slug}: {e}")
-    return out
+def _write_decisions(db: sqlite3.Connection, decisions: dict[str, Path | None], problems: list[str],
+                     wanted=lambda slug, digest_: True) -> dict[str, str]:
+    """Write each town's decisions (slug: its decisions.csv, None for a site with none) whose digest wanted takes, one
+    town at a time. Gives the digest of each town read (written or not); a file that can't be read is named in
+    problems and left out."""
+    read = {}
+    db.execute("BEGIN")
+    try:
+        for slug, path in sorted(decisions.items()):
+            digest_ = decisions_digest(path)
+            if wanted(slug, digest_):
+                try:
+                    rows = decision_rows(path)
+                except ValueError as e:
+                    problems.append(f"{slug}: {e}")
+                    continue
+                _add_decisions(db, slug, digest_, rows)
+            read[slug] = digest_
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    return read
 
 
 def _finish(db: sqlite3.Connection, about: dict) -> dict:
@@ -231,13 +249,12 @@ def _open_aside(out: Path) -> tuple[sqlite3.Connection, Path]:
 
 
 def build_base(out: Path, state: str, files: dict[str, Path], problems: list[str],
-               built_at: str | None = None, decisions: dict[str, bytes | None] | None = None) -> tuple[dict, dict]:
+               built_at: str | None = None, decisions: dict[str, Path | None] | None = None) -> tuple[dict, dict]:
     """Merge the towns' files (by slug) into a base at out, with the towns' decisions, where given (slug: its
     decisions.csv, None for a site with none). A file that can't be read is named in problems and left out. Gives
     the base's meta and its manifest."""
     db, part = _open_aside(out)
     towns: dict[str, dict] = {}
-    held = _read_decisions(decisions, problems) if decisions is not None else None
     try:
         for slug, path in sorted(files.items()):
             try:
@@ -252,22 +269,18 @@ def build_base(out: Path, state: str, files: dict[str, Path], problems: list[str
                 continue
             towns[slug] = {"digest": meta["digest"], "prints": prints}
         parts = {"towns": {s: t["digest"] for s, t in towns.items()}}
-        if held is not None:
-            db.execute("BEGIN")
-            for slug, (digest_, rows) in held.items():
-                _add_decisions(db, slug, digest_, rows)
-            db.execute("COMMIT")
-            parts["decisions"] = {s: d for s, (d, _) in held.items()}
+        if decisions is not None:
+            parts["decisions"] = _write_decisions(db, decisions, problems)
         state_digest = digest(parts)
         about = _finish(db, {"format": FORMAT, "version": VERSION, "kind": "base", "state": state.upper(),
                              "built_at": built_at or _now(), "digest": state_digest,
-                             "decisions": None if held is None else _count(db, "decisions")})
+                             "decisions": None if decisions is None else _count(db, "decisions")})
     finally:
         db.close()
     os.replace(part, out)
     manifest = {"format": MANIFEST_FORMAT, "version": VERSION, "state": state.upper(), "digest": state_digest,
                 "built_at": about["built_at"], "entries": about["entries"], "towns": towns}
-    if held is not None:
+    if decisions is not None:
         manifest["decisions"] = parts["decisions"]
     return about, manifest
 
@@ -316,7 +329,7 @@ def _previous_decisions(previous: Path | None, manifest: dict) -> list[str]:
 
 def build_delta(out: Path, state: str, manifest: dict, files: dict[str, Path], problems: list[str],
                 removed: set[str] | frozenset = frozenset(), previous: Path | None = None,
-                built_at: str | None = None, decisions: dict[str, bytes | None] | None = None) -> dict:
+                built_at: str | None = None, decisions: dict[str, Path | None] | None = None) -> dict:
     """What changed since the base whose manifest is given, as a delta at out: for each town given (by slug, its
     file), its listings new or changed since the base, and in gone, the base's listings it changed or no longer
     lists; for each town named in removed, all of its base listings gone. A town neither given nor removed (one not
@@ -395,23 +408,14 @@ def build_delta(out: Path, state: str, manifest: dict, files: dict[str, Path], p
     return about
 
 
-def _delta_decisions(db: sqlite3.Connection, manifest: dict, decisions: dict[str, bytes | None],
+def _delta_decisions(db: sqlite3.Connection, manifest: dict, decisions: dict[str, Path | None],
                      removed: set[str] | frozenset, previous: Path | None, problems: list[str]) -> dict[str, str]:
     """Write the delta's decisions: tonight's for each town whose digest differs from the base's, and the previous
     delta's for each town it holds that wasn't read tonight. Gives each town's digest, as the delta holds it."""
     base = manifest.get("decisions") or {}
-    read = _read_decisions(decisions, problems)
-    held: dict[str, str] = {}
-    db.execute("BEGIN")
-    try:
-        for slug, (digest_, rows) in read.items():
-            if slug not in removed and digest_ != base.get(slug):
-                _add_decisions(db, slug, digest_, rows)
-                held[slug] = digest_
-        db.execute("COMMIT")
-    except sqlite3.Error:
-        db.execute("ROLLBACK")
-        raise
+    read = _write_decisions(db, {s: p for s, p in decisions.items() if s not in removed}, problems,
+                            lambda slug, digest_: digest_ != base.get(slug))
+    held = dict(db.execute("SELECT slug, digest FROM decision_towns"))
     keep = [s for s in _previous_decisions(previous, manifest) if s not in read and s not in removed]
     if keep:
         db.execute("ATTACH ? AS p", (_uri(previous),))

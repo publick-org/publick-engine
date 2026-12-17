@@ -45,6 +45,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
@@ -88,6 +89,9 @@ DECISION_COLUMNS = ("meeting_date", "board", "kind", "decision", "meeting_url", 
 # The towns with a matching decision a search across towns gives, most matches first: at most this many.
 DECISIONS_BY_TOWN_LIMIT = 50
 DECISIONS_NOTE = "Each decision is as a language model read it from the record linked beside it."
+# A search of decisions across towns that asks the state search function ends within this (its wait and the towns
+# then read one at a time together), inside the hosted server's own deadline (meetings_lambda.DEADLINE_SECONDS).
+DECISIONS_TOTAL_SECONDS = 38
 STATE_FILE_NOTE = ("These states' decisions were searched in Publick's search file for the state, read nightly from "
                    "the towns' sites: a decision added since is found by a search of its town.")
 
@@ -603,17 +607,28 @@ class Meetings:
             towns = [t for t in self.towns(state) if t.site]
         limit = max(1, min(int(limit), 100))
         found, total, counts = [], 0, {}
-        answered, left, whys = [], towns, {}
-        if not one and self.state_search is not None:
-            answered, left, whys, total = self._from_state_files(towns, text, kind, start, end, limit, found, counts)
-        if whys:
-            most = getattr(self.reader, "max_towns", None)
-            if most is not None and len(left) > most:
-                why = "; ".join(f"{st.upper()}: {w}" for st, w in sorted(whys.items()))
-                raise QueryError(f"Publick's search of the state's decisions couldn't be used just now ({why}), and "
-                                 f"reading {len(left)} towns' decisions one at a time is more than {most} at once: "
-                                 "name a town, or try again shortly.")
-        rows, unread = self.reader.decisions(left) if left else ([], [])
+        answered, missing, left, whys, skipped = [], [], towns, {}, []
+        asked = not one and self.state_search is not None
+        began = time.monotonic()
+        if asked:
+            answered, missing, left, whys, total = self._from_state_files(towns, text, kind, start, end, limit, found,
+                                                                          counts)
+        most = getattr(self.reader, "max_towns", None)
+        if whys and most is not None and len(left) + len(missing) > most:
+            why = "; ".join(f"{st.upper()}: {w}" for st, w in sorted(whys.items()))
+            raise QueryError(f"Publick's search of the state's decisions couldn't be used just now ({why}), and "
+                             f"reading {len(left) + len(missing)} towns' decisions one at a time is more than {most} "
+                             "at once: name a town, or try again shortly.")
+        if most is not None and len(missing) > most:
+            # More towns than can be read one at a time aren't in the state's files yet: named, not read.
+            skipped, missing = missing, []
+        left = left + missing
+        if not left:
+            rows, unread = [], []
+        elif asked:
+            rows, unread = self._read_within(left, DECISIONS_TOTAL_SECONDS - (time.monotonic() - began))
+        else:
+            rows, unread = self.reader.decisions(left)
         for place, row in rows:
             day = row.get("meeting_date") or ""
             if (start and day < start) or (end and day > end):
@@ -626,7 +641,7 @@ class Meetings:
             total += 1
             _count(counts, place.slug, 1, day, day)
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
-        out = {"towns_searched": len(towns) - len(unread), "count": total, "decisions": found[:limit],
+        out = {"towns_searched": len(towns) - len(unread) - len(skipped), "count": total, "decisions": found[:limit],
                "note": DECISIONS_NOTE}
         if not one:
             top = sorted(counts, key=lambda t: (-counts[t][0], t))[:DECISIONS_BY_TOWN_LIMIT]
@@ -642,13 +657,30 @@ class Meetings:
                                           + "), so their towns' decisions were read one at a time."}
         if unread:
             out["not_searched"] = {"towns": unread, "why": "their decisions couldn't be read just now"}
+        if skipped:
+            out["not_in_state_file"] = {
+                "towns": sorted(t.slug for t in skipped),
+                "why": "Publick's search file for their state doesn't hold their decisions yet (it's built nightly), "
+                       f"and there are more than {most} to read one at a time: search them by town."}
         return out
 
+    def _read_within(self, towns: list[Town], seconds: float) -> tuple[list[tuple[Town, dict]], list[str]]:
+        """reader.decisions(towns), waited for at most seconds (at least one); a QueryError past them."""
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            return pool.submit(self.reader.decisions, towns).result(timeout=max(1.0, seconds))
+        except FutureTimeout:
+            raise QueryError(f"Reading {len(towns)} towns' decisions one at a time took too long just now: name a "
+                             "town, or try again shortly.") from None
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
     def _from_state_files(self, towns: list[Town], text: str, kind: str | None, start: str | None, end: str | None,
-                          limit: int, found: list[dict], counts: dict) -> tuple[list[str], list[Town], dict, int]:
+                          limit: int, found: list[dict], counts: dict
+                          ) -> tuple[list[str], list[Town], list[Town], dict, int]:
         """Each state's decisions from the state search function, added to found (its first limit) and counts (each
-        town's). Gives the states it answered for, the towns left to read one at a time (those it holds no decisions
-        for, and every town of a state it couldn't answer for), why for each such state, and the decisions counted."""
+        town's). Gives the states it answered for, the towns it holds no decisions for, every town of a state it
+        couldn't answer for, why for each such state, and the decisions counted."""
         by_state: dict[str, list[Town]] = {}
         for t in towns:
             by_state.setdefault(t.state, []).append(t)
@@ -662,7 +694,7 @@ class Meetings:
 
         with ThreadPoolExecutor(max_workers=max(1, min(8, len(by_state)))) as pool:
             answers = list(pool.map(ask, sorted(by_state)))
-        answered, left, whys, total = [], [], {}, 0
+        answered, missing, left, whys, total = [], [], [], {}, 0
         for st, answer, why in answers:
             if answer is None:
                 whys[st] = why
@@ -676,9 +708,9 @@ class Meetings:
             for t in answer.get("by_town") or []:
                 if isinstance(t, dict) and t.get("town") in listed and isinstance(t.get("count"), int):
                     _count(counts, t["town"], t["count"], t.get("newest") or "", t.get("oldest") or "")
-            missing = {s for s in answer.get("missing") or [] if isinstance(s, str)}
-            left += [t for slug, t in listed.items() if slug in missing]
-        return answered, left, whys, total
+            held_not = {s for s in answer.get("missing") or [] if isinstance(s, str)}
+            missing += [t for slug, t in listed.items() if slug in held_not]
+        return answered, missing, left, whys, total
 
 
 def _decision(slug: str, row: dict) -> dict:

@@ -424,9 +424,12 @@ class NoDecisions(StateFileError):
     """A state's files from a release before decisions: the towns' own files are read instead."""
 
 
-def _has_table(db: sqlite3.Connection, schema: str, table: str) -> bool:
-    return db.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?",
-                      (table,)).fetchone() is not None
+def _holds_decisions(db: sqlite3.Connection, schema: str) -> bool:
+    """Whether a file was built with the towns' decisions: its meta counts them (a file built without them, or by a
+    release before them, doesn't)."""
+    if db.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None:
+        return False  # the empty delta of a pointer that names none
+    return db.execute(f"SELECT 1 FROM {schema}.meta WHERE key = 'decisions'").fetchone() is not None
 
 
 def decisions(db: sqlite3.Connection, groups: list[list[str]], towns: list[str] | None, kind: str | None,
@@ -437,7 +440,7 @@ def decisions(db: sqlite3.Connection, groups: list[list[str]], towns: list[str] 
     columns and its town; how many match in all; each town with a match (its count, newest and oldest dates), most
     first; and the towns asked for that the files hold no decisions for. NoDecisions where neither file has them;
     SearchTooLong past seconds (SEARCH_SECONDS if not given)."""
-    halves = [prefix for prefix in ("main.", "d.") if _has_table(db, prefix.rstrip("."), "decision_towns")]
+    halves = [prefix for prefix in ("main.", "d.") if _holds_decisions(db, prefix.rstrip("."))]
     if not halves:
         raise NoDecisions("the state's files have no decisions yet")
     seconds = document_search.SEARCH_SECONDS if seconds is None else seconds

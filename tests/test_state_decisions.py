@@ -16,7 +16,7 @@ from pipeline import state_query as sq
 from pipeline import state_search as ss
 from pipeline import state_search_job as job
 from pipeline import state_search_lambda as sl
-from tests.test_state_search import TEXTS, A, entry, town
+from tests.test_state_search import TEXTS, A, entry, saved, town
 from tests.test_state_search_job import FakeStore, Towns
 
 HEAD = list(mq.DECISION_COLUMNS)
@@ -92,21 +92,21 @@ def before_decisions(path):
     db.close()
 
 
-def publish(folder, base=BASE, tonight=TONIGHT, with_decisions=True):
+def publish(folder, base=BASE, tonight=TONIGHT, with_decisions=True, drop=True):
     """MA's base (from base's decisions) and delta (tonight's), published in a mounted folder; with_decisions False,
     as a release before decisions wrote them."""
     folder.mkdir(parents=True, exist_ok=True)
     files = {s: town(folder, s, [entry(f"{s[0]}1", A)], TEXTS) for s in base}
-    decisions = {s: csv_of(s, r) for s, r in base.items()} if with_decisions else None
+    decisions = saved(folder / "csv", {s: csv_of(s, r) for s, r in base.items()}) if with_decisions else None
     about, manifest = ss.build_base(folder / "b.sqlite", "ma", files, [], decisions=decisions)
-    if not with_decisions:
+    if not with_decisions and drop:
         before_decisions(folder / "b.sqlite")
     names = [f"ma-base-{about['digest']}.sqlite"]
     (folder / "b.sqlite").rename(folder / names[0])
     if tonight is not None:
-        decisions = {s: csv_of(s, r) for s, r in tonight.items()} if with_decisions else None
+        decisions = saved(folder / "csv", {s: csv_of(s, r) for s, r in tonight.items()}) if with_decisions else None
         d = ss.build_delta(folder / "d.sqlite", "ma", manifest, files, [], decisions=decisions)
-        if not with_decisions:
+        if not with_decisions and drop:
             before_decisions(folder / "d.sqlite")
         names.append(f"ma-delta-{d['digest']}.sqlite")
         (folder / "d.sqlite").rename(folder / names[1])
@@ -171,8 +171,9 @@ def test_only_the_towns_listed_are_asked_for_and_given(mount):
     assert {d["town"] for d in got["decisions"]} == {"alpha-ma", "gamma-ma"} and reader.reads == []
 
 
-def test_files_from_before_decisions_read_every_town_from_its_site(tmp_path, monkeypatch):
-    folder = publish(tmp_path / "old", with_decisions=False)
+@pytest.mark.parametrize("drop", [True, False], ids=["a release before decisions", "built without them"])
+def test_files_from_before_decisions_read_every_town_from_its_site(tmp_path, monkeypatch, drop):
+    folder = publish(tmp_path / "old", with_decisions=False, drop=drop)
     monkeypatch.setenv("STATE_SEARCH_FOLDER", str(folder))
     monkeypatch.setattr(sl, "_files", None)
     assert sl.search({"state": "ma", "decisions": "rental"})["reason"] == "no decisions"
@@ -188,6 +189,32 @@ def test_files_from_before_decisions_read_every_town_from_its_site(tmp_path, mon
         meetings(Reader(max_towns=2)).search_decisions("rental", state="ma")
 
 
+def test_towns_not_in_the_file_past_the_limit_are_named_not_read(mount):
+    reader = Reader(towns=SITES + ("epsilon-ma", "zeta-ma"), max_towns=2)
+    got = meetings(reader).search_decisions("rental", state="ma")
+    # delta-ma, epsilon-ma and zeta-ma aren't in the night's files: more than 2 to read, so named.
+    assert reader.reads == [] and got["count"] == 2 and got["towns_searched"] == 3
+    assert got["not_in_state_file"]["towns"] == ["delta-ma", "epsilon-ma", "zeta-ma"]
+    assert got["state_file"]["states"] == ["MA"]
+
+
+def test_reading_towns_one_at_a_time_after_the_function_stops_in_time(mount, monkeypatch):
+    import threading
+    release = threading.Event()
+
+    class Slow(Reader):
+        def decisions(self, towns):
+            release.wait(10)
+            return super().decisions(towns)
+
+    monkeypatch.setattr(mq, "DECISIONS_TOTAL_SECONDS", 0)
+    try:
+        with pytest.raises(mq.QueryError, match="Reading 1 towns' decisions one at a time took too long"):
+            meetings(Slow()).search_decisions("rental", state="ma")
+    finally:
+        release.set()
+
+
 def test_a_base_without_decisions_and_a_delta_with_them_still_answer(tmp_path, monkeypatch):
     """A night that couldn't build a base again builds a delta of the old base: its decisions answer for every town."""
     folder = tmp_path / "mixed"
@@ -196,7 +223,7 @@ def test_a_base_without_decisions_and_a_delta_with_them_still_answer(tmp_path, m
     about, manifest = ss.build_base(folder / "b.sqlite", "ma", files, [])
     before_decisions(folder / "b.sqlite")
     d = ss.build_delta(folder / "d.sqlite", "ma", manifest, files, [],
-                       decisions={s: csv_of(s, r) for s, r in TONIGHT.items()})
+                       decisions=saved(folder / "csv", {s: csv_of(s, r) for s, r in TONIGHT.items()}))
     (folder / "b.sqlite").rename(folder / f"ma-base-{about['digest']}.sqlite")
     (folder / "d.sqlite").rename(folder / f"ma-delta-{d['digest']}.sqlite")
     sl.publish(folder, "ma", f"ma-base-{about['digest']}.sqlite", f"ma-delta-{d['digest']}.sqlite", 1000.0)
@@ -267,12 +294,15 @@ class Sites:
     def __init__(self, files):
         self.files, self.broken, self.fetched = files, set(), []
 
-    def fetch(self, site):
+    def fetch(self, site, path):
         slug = site.removeprefix("https://").split(".")[0]
         self.fetched.append(slug)
         if slug in self.broken:
-            return None, "HTTP 503"
-        return self.files.get(slug), None
+            return "HTTP 503"
+        if self.files.get(slug) is None:
+            return job.MISSING
+        path.write_bytes(self.files[slug])
+        return None
 
 
 NOW = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
@@ -323,6 +353,13 @@ def test_the_night_puts_each_sites_decisions_in_the_states_files(tmp_path, monke
     sites.broken = {"alpha-ma"}
     night(store, towns, sites, tmp_path, NOW + timedelta(days=2))
     assert held(store, tmp_path)["delta"] == [("alpha-ma", 4), ("gamma-ma", 2)]
+    # A week on, a base is due, but alpha's decisions (which the base holds) can't be fetched: a delta again.
+    problems = []
+    later = night(store, towns, sites, tmp_path, NOW + timedelta(days=8), problems)
+    assert later["kind"] == "delta" and "1 towns' decisions can't be fetched: a delta tonight" in problems[-1]
+    sites.broken = set()
+    assert night(store, towns, sites, tmp_path, NOW + timedelta(days=8, hours=1))["kind"] == "base"
+    assert held(store, tmp_path) == {"base": [("alpha-ma", 4), ("beta-ma", 3), ("gamma-ma", 2)]}
 
 
 def test_a_base_from_before_decisions_is_built_again(tmp_path, monkeypatch):
@@ -345,7 +382,7 @@ def test_sites_of():
     assert job.sites_of(places, {"3": {}}) == {"alpha-ma": "https://alpha-ma.publick.org"}
 
 
-def test_fetch_decisions_reads_a_site_with_a_cap(monkeypatch):
+def test_fetch_decisions_saves_a_sites_file_with_a_cap(tmp_path, monkeypatch):
     class Response:
         def __init__(self, status, body=b""):
             self.status_code, self.body = status, body
@@ -368,15 +405,18 @@ def test_fetch_decisions_reads_a_site_with_a_cap(monkeypatch):
             return answers["next"]
 
     monkeypatch.setattr(job, "_session", lambda: Session())
+    path = tmp_path / "alpha-ma.csv"
     answers["next"] = Response(200, b"a,b\n")
-    assert job.fetch_decisions("https://alpha-ma.publick.org/") == (b"a,b\n", None)
+    assert job.fetch_decisions("https://alpha-ma.publick.org/", path) is None and path.read_bytes() == b"a,b\n"
+    path.unlink()
     answers["next"] = Response(404)
-    assert job.fetch_decisions("https://alpha-ma.publick.org") == (None, None)
+    assert job.fetch_decisions("https://alpha-ma.publick.org", path) == job.MISSING
     answers["next"] = Response(500)
-    assert job.fetch_decisions("https://alpha-ma.publick.org") == (None, "HTTP 500")
+    assert job.fetch_decisions("https://alpha-ma.publick.org", path) == "HTTP 500"
     monkeypatch.setattr(job, "MAX_DECISIONS_BYTES", 3)
     answers["next"] = Response(200, b"a,b\n")
-    assert job.fetch_decisions("https://alpha-ma.publick.org") == (None, "longer than 3 bytes")
+    assert job.fetch_decisions("https://alpha-ma.publick.org", path) == "longer than 3 bytes"
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_server_searches_a_states_decisions_through_the_function(mount, monkeypatch):

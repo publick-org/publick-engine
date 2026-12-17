@@ -18,8 +18,9 @@ delta of the current base instead, if there is one.
 
 Each night also reads the decisions.csv of each of the state's towns with a site (slug: the site's address), and
 puts them in tonight's file: a base holds every town's; a delta, each town's that differs from the base's. A town
-whose decisions.csv can't be fetched keeps what it had. A base from a release before decisions (no decisions in its
-manifest) is built again the first night.
+whose decisions.csv can't be fetched keeps what it had: a base that's due is put off (a delta instead) while a town
+whose decisions it holds can't be fetched. Each file is saved under the night's folder and read one town at a time.
+A base from a release before decisions (no decisions in its manifest) is built again the first night.
 """
 
 from __future__ import annotations
@@ -101,40 +102,52 @@ def fetch_file(archive: str, path: Path) -> str | None:
     return None
 
 
-def fetch_decisions(site: str) -> tuple[bytes | None, str | None]:
-    """A site's decisions.csv: its body, or None for a site with none (a 404); and why it can't be fetched, or
-    None."""
+def fetch_decisions(site: str, path: Path) -> str | None:
+    """A site's decisions.csv, saved to path (through a .part file): None, MISSING for a site with none (a 404), or
+    why it can't be fetched."""
+    part = path.with_name(path.name + ".part")
     try:
         with _session().get(site.rstrip("/") + DECISIONS_PATH, timeout=FETCH_TIMEOUT, stream=True) as response:
             if response.status_code == 404:
-                return None, None
+                return MISSING
             if response.status_code != 200:
-                return None, f"HTTP {response.status_code}"
-            body = bytearray()
-            for chunk in response.iter_content(1 << 16):
-                body += chunk
-                if len(body) > MAX_DECISIONS_BYTES:
-                    return None, f"longer than {MAX_DECISIONS_BYTES} bytes"
-            return bytes(body), None
+                return f"HTTP {response.status_code}"
+            size = 0
+            with open(part, "wb") as f:
+                for chunk in response.iter_content(1 << 16):
+                    size += len(chunk)
+                    if size > MAX_DECISIONS_BYTES:
+                        part.unlink(missing_ok=True)
+                        return f"longer than {MAX_DECISIONS_BYTES} bytes"
+                    f.write(chunk)
     except requests.RequestException as e:
-        return None, type(e).__name__
+        part.unlink(missing_ok=True)
+        return type(e).__name__
+    part.replace(path)
+    return None
 
 
-def _fetch_decisions(sites: dict[str, str], fetch: Callable[[str], tuple[bytes | None, str | None]],
-                     problems: list[str]) -> dict[str, bytes | None]:
-    """Each site's decisions.csv (None for a site with none); one that can't be fetched is named and left out."""
+def _fetch_decisions(sites: dict[str, str], folder: Path, fetch: Callable[[str, Path], str | None],
+                     problems: list[str]) -> dict[str, Path | None]:
+    """Each site's decisions.csv, saved in folder: slug: its file, or None for a site with none. One that can't be
+    fetched is named and left out."""
+    folder.mkdir(parents=True, exist_ok=True)
+
     def one(item):
         slug, site = item
+        path = folder / f"{slug}.csv"
         try:
-            return slug, *fetch(site)
+            return slug, path, fetch(site, path)
         except Exception as e:  # noqa: BLE001 - one town's failure is that town's alone
-            return slug, None, type(e).__name__
+            return slug, path, type(e).__name__
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
         results = list(pool.map(one, sorted(sites.items())))
     got = {}
-    for slug, body, error in results:
+    for slug, path, error in results:
         if error is None:
-            got[slug] = body
+            got[slug] = path
+        elif error == MISSING:
+            got[slug] = None
         else:
             problems.append(f"{slug}: its decisions can't be fetched: {error}: kept as they were")
     return got
@@ -255,8 +268,14 @@ def night(state: str, towns: dict[str, str], staging: Staging, work: Path, now: 
         problems.append(f"state search: tonight's towns leave out {len(removed)} of the {len(held)} the state's files "
                         f"hold: nothing staged (--allow-drop to go ahead)")
         return {"kind": None, "reason": "too many towns left out", "removed": len(removed), "stalled": True}
-    decisions = _fetch_decisions(sites, fetch_decisions_, problems) if sites is not None else None
+    decisions = _fetch_decisions(sites, work / "decisions", fetch_decisions_, problems) if sites is not None else None
     read = {} if decisions is None else {"decisions": len(decisions), "decisions_failed": len(sites) - len(decisions)}
+    # A town whose decisions the base holds and can't be fetched tonight would lose them in a base: a delta instead.
+    unfetched = set((manifest or {}).get("decisions") or {}) & set(sites or {}) - set(decisions or {})
+    if why and manifest is not None and unfetched:
+        problems.append(f"state search: {len(unfetched)} towns' decisions can't be fetched: a delta tonight, "
+                        f"not a base")
+        why = None
     if why:
         got, failed = _fetch_all(towns, files, fetch_file_, problems, held)
         if manifest is None and (not got or len(failed) > max(1, len(towns) * FETCH_FAILURE_SHARE)):

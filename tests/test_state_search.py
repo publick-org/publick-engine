@@ -1,5 +1,6 @@
 """A state's search files merged from its towns' (pipeline/state_search.py): the base, its manifest, and the delta."""
 
+import hashlib
 import sqlite3
 
 import pytest
@@ -222,6 +223,19 @@ def csv_of(*rows):
                            for d, b, k, t in rows)).encode()
 
 
+def saved(folder, bodies):
+    """decisions.csv bodies saved as the night's job saves them: slug: its file, or None for a site with none."""
+    folder.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for n, (slug, body) in enumerate(bodies.items()):
+        if body is not None:
+            out[slug] = folder / f"{slug}-{n}-{len(list(folder.iterdir()))}.csv"
+            out[slug].write_bytes(body)
+        else:
+            out[slug] = None
+    return out
+
+
 def decided(path, slug=None):
     sql = ("SELECT w.slug, x.meeting_date, x.decision, x.words FROM decisions x "
            "JOIN decision_towns w ON w.id = x.town_id ORDER BY x.id")
@@ -233,14 +247,16 @@ def test_base_holds_each_towns_decisions_and_its_digest(two_towns):
     problems = []
     body = csv_of(("2026-12-01", "Select Board", "decided", "Approved the Solar Bylaw"))
     about, manifest = ss.build_base(folder / "base.sqlite", "ma", files, problems,
-                                    decisions={"alpha-ma": body, "beta-ma": None, "gamma-ma": b"\xff\xfe"})
+                                    decisions=saved(folder / "csv", {"alpha-ma": body, "beta-ma": None,
+                                                                     "gamma-ma": b"\xff\xfe"}))
     assert decided(folder / "base.sqlite") == [("alpha-ma", "2026-12-01", "Approved the Solar Bylaw",
                                                 "approved the solar bylaw select board")]
     # A site with no decisions.csv is held, with none; one that can't be read is named and left out.
-    assert manifest["decisions"] == {"alpha-ma": ss.decisions_digest(body), "beta-ma": ss.NO_DECISIONS}
+    assert manifest["decisions"] == {"alpha-ma": hashlib.sha256(body).hexdigest(), "beta-ma": ss.NO_DECISIONS}
     assert about["decisions"] == 1 and problems == ["gamma-ma: its decisions.csv can't be read (UnicodeDecodeError)"]
     # The decisions are in the base's digest, so a base whose decisions change has another name.
-    other, _ = ss.build_base(folder / "other.sqlite", "ma", files, [], decisions={"alpha-ma": None, "beta-ma": None})
+    other, _ = ss.build_base(folder / "other.sqlite", "ma", files, [],
+                             decisions=saved(folder / "csv", {"alpha-ma": None, "beta-ma": None}))
     plain, plain_manifest = ss.build_base(folder / "plain.sqlite", "ma", files, [])
     assert len({about["digest"], other["digest"], plain["digest"]}) == 3
     assert "decisions" not in plain_manifest and plain["decisions"] is None and decided(folder / "plain.sqlite") == []
@@ -250,29 +266,30 @@ def test_delta_holds_the_decisions_that_changed_and_carries_those_not_read(two_t
     folder, files = two_towns
     a1 = csv_of(("2026-12-01", "Select Board", "decided", "Approved the solar bylaw"))
     b1 = csv_of(("2026-11-01", "Planning Board", "decided", "Denied the subdivision"))
-    _, manifest = ss.build_base(folder / "base.sqlite", "ma", files, [], decisions={"alpha-ma": a1, "beta-ma": b1})
+    _, manifest = ss.build_base(folder / "base.sqlite", "ma", files, [],
+                                decisions=saved(folder / "csv", {"alpha-ma": a1, "beta-ma": b1}))
     # Night 1: alpha's decisions changed, beta's didn't, gamma's are new.
     a2 = csv_of(("2026-12-01", "Select Board", "decided", "Approved the solar bylaw"),
                 ("2026-12-08", "Select Board", "decided", "Awarded the snow contract"))
     g1 = csv_of(("2026-12-02", "Council", "decided", "Adopted the budget"))
     d1 = ss.build_delta(folder / "d1.sqlite", "ma", manifest, files, [],
-                        decisions={"alpha-ma": a2, "beta-ma": b1, "gamma-ma": g1})
+                        decisions=saved(folder / "csv", {"alpha-ma": a2, "beta-ma": b1, "gamma-ma": g1}))
     assert [(s, t) for s, _, t, _ in decided(folder / "d1.sqlite")] == [
         ("alpha-ma", "Approved the solar bylaw"), ("alpha-ma", "Awarded the snow contract"),
         ("gamma-ma", "Adopted the budget")]
     assert d1["decisions"] == 3
     # Night 2: alpha's can't be fetched (not given): kept from night 1; gamma's, read again, the same.
     d2 = ss.build_delta(folder / "d2.sqlite", "ma", manifest, files, [], previous=folder / "d1.sqlite",
-                        decisions={"beta-ma": b1, "gamma-ma": g1})
+                        decisions=saved(folder / "csv", {"beta-ma": b1, "gamma-ma": g1}))
     assert sorted(decided(folder / "d2.sqlite")) == sorted(decided(folder / "d1.sqlite"))
     assert d2["digest"] == d1["digest"]
     # Back to the base's: not in the delta.
     d3 = ss.build_delta(folder / "d3.sqlite", "ma", manifest, files, [], previous=folder / "d2.sqlite",
-                        decisions={"alpha-ma": a1, "beta-ma": b1, "gamma-ma": g1})
+                        decisions=saved(folder / "csv", {"alpha-ma": a1, "beta-ma": b1, "gamma-ma": g1}))
     assert {s for s, *_ in decided(folder / "d3.sqlite")} == {"gamma-ma"} and d3["digest"] != d2["digest"]
     # A removed town's aren't carried.
     ss.build_delta(folder / "d4.sqlite", "ma", manifest, files, [], previous=folder / "d1.sqlite",
-                   removed={"alpha-ma"}, decisions={})
+                   removed={"alpha-ma"}, decisions=saved(folder / "csv", {}))
     assert {s for s, *_ in decided(folder / "d4.sqlite")} == {"gamma-ma"}
 
 
@@ -280,6 +297,7 @@ def test_a_delta_of_a_base_without_decisions_holds_every_towns(two_towns):
     folder, files = two_towns
     _, manifest = ss.build_base(folder / "base.sqlite", "ma", files, [])
     a1 = csv_of(("2026-12-01", "Select Board", "decided", "Approved the solar bylaw"))
-    ss.build_delta(folder / "d.sqlite", "ma", manifest, files, [], decisions={"alpha-ma": a1, "beta-ma": None})
+    ss.build_delta(folder / "d.sqlite", "ma", manifest, files, [],
+                   decisions=saved(folder / "csv", {"alpha-ma": a1, "beta-ma": None}))
     assert rows(folder / "d.sqlite", "SELECT slug, digest FROM decision_towns ORDER BY 1") == [
-        ("alpha-ma", ss.decisions_digest(a1)), ("beta-ma", ss.NO_DECISIONS)]
+        ("alpha-ma", hashlib.sha256(a1).hexdigest()), ("beta-ma", ss.NO_DECISIONS)]
