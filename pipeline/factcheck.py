@@ -154,14 +154,13 @@ import bisect
 import difflib
 import functools
 import itertools
-import json
 import re
 import unicodedata
 from pathlib import Path
 
 from datetime import date, timedelta
 
-from pipeline import consent, dates as written_dates, i18n, translate
+from pipeline import consent, data_format, dates as written_dates, i18n, translate
 from pipeline import streets as streets_mod
 from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 
@@ -2705,7 +2704,7 @@ def report(data_dir: Path) -> str:
     """Every summary whose check found something."""
     lines, counts = [], {}
     for file in sorted((data_dir / "summaries").glob("*.json")):
-        record = json.loads(file.read_text(encoding="utf-8"))
+        record = data_format.load("summary", file)
         fc = record.get("fact_check")
         result = fc["result"] if fc else "not checked yet"
         counts[result] = counts.get(result, 0) + 1

@@ -151,7 +151,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (agendacenter, archive_holdings, archive_listing, browser_checks, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
+from pipeline import (agendacenter, archive_holdings, archive_listing, browser_checks, data_format, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
                       meeting_sources, oldfiles, packets, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
@@ -1653,10 +1653,9 @@ def held_meetings(data_dir: Path, config: dict) -> tuple[dict, dict, dict]:
 
 def town_recordings(data_dir: Path) -> dict:
     """The town's recordings (data/meetings/recordings.json, pipeline/recordings.py), or none."""
-    path = meetings_dir(data_dir) / "recordings.json"
     try:
-        found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, ValueError):
+        found = recordings.load(data_dir)
+    except (OSError, ValueError, data_format.FormatError):
         return {}
     return found if isinstance(found, dict) else {}
 
@@ -1665,8 +1664,8 @@ def summary_record(data_dir: Path, sha: str) -> dict | None:
     """A document's summary record (summaries/<sha256>.json in the town's data), or None."""
     path = data_dir / "summaries" / f"{sha}.json"
     try:
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-    except (OSError, ValueError):
+        return data_format.load("summary", path)
+    except (OSError, ValueError, data_format.FormatError):
         return None
 
 

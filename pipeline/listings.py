@@ -23,12 +23,11 @@ from __future__ import annotations
 
 import argparse
 import copy
-import json
 import re
 from datetime import date
 from pathlib import Path
 
-from pipeline import dates, identity, meeting_sources, recordings, remote_links
+from pipeline import data_format, dates, identity, meeting_sources, recordings, remote_links
 
 # Listings that give a meeting's time and place, before ones that give only its documents.
 DOCUMENT_SOURCES = ("agendacenter", *meeting_sources.DOCUMENTS, "archive")
@@ -242,8 +241,7 @@ def read(data_dir: Path, listing_of=lambda m: m.get("source", "calendar"), town:
     """combined() of the town's meetings as saved, with their kept identities, and their recordings and
     transcripts (pipeline/recordings.py). records: a summary run's summarize.Records, for the start times
     agendas give (identity.agenda_times())."""
-    path = data_dir / "meetings" / "meetings.json"
-    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    store = data_format.load("meetings", data_dir / "meetings" / "meetings.json", {})
     meetings, moved = combined(store, listing_of, identity.load(data_dir), town,
                                identity.agenda_times(store, data_dir, records),
                                identity.AgendaItems(identity.with_ids(store), data_dir, records))
@@ -256,8 +254,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     args = parser.parse_args()
-    path = args.data / "meetings" / "meetings.json"
-    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    store = data_format.load("meetings", args.data / "meetings" / "meetings.json", {})
     times = identity.agenda_times(store, args.data)
     items = identity.AgendaItems(identity.with_ids(store), args.data)
     for meeting in sorted(identity.meetings(store, identity.load(args.data), times=times, items=items), key=lambda m: (m["records"][0]["date"], m["id"])):

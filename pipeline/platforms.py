@@ -17,13 +17,12 @@ is the reader's (MeetingSource.platform). A town's table can still name it (plat
 from __future__ import annotations
 
 import importlib
-import json
 import re
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pipeline import meeting_sources
+from pipeline import data_format, meeting_sources
 
 # How much of a page is looked through for its marks.
 PAGE_CHARS = 200_000
@@ -69,8 +68,8 @@ def stored(data: Path) -> dict[str, str]:
     """Each host the town's saved meetings link a file on that shows its platform (of_url()), and the platform."""
     path = data / "meetings" / "meetings.json"
     try:
-        store = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        store = data_format.load("meetings", path, {})
+    except (OSError, ValueError, data_format.FormatError):
         return {}
     found = {}
     for url in urls_in(store):

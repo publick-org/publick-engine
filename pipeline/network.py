@@ -1437,7 +1437,11 @@ def gemini_counts(data: Path) -> dict | None:
     path = data / "meetings" / "recordings_status.json"
     status = json.loads(path.read_text()) if path.exists() else {}
     store = data / "meetings" / "recordings.json"
-    made = [r["transcript"]["transcribed_at"] for r in (json.loads(store.read_text()) if store.exists() else {}).values()
+    try:
+        kept = data_format.load("recordings", store, {})
+    except data_format.FormatError:  # a newer engine's: a count is never a reason for the run to fail
+        kept = {}
+    made = [r["transcript"]["transcribed_at"] for r in kept.values()
             if r.get("platform") == "youtube" and (r.get("transcript") or {}).get("transcribed_at")]
     refused, transcribed = status.get("refused") or [], [i for i in status.get("transcribed") or [] if i.startswith("youtube-")]
     if not (refused or transcribed or made):
@@ -1767,7 +1771,10 @@ def agenda_actions(data: Path, previous: dict, engine: str | None = None, at: da
               "shown": {a: 0 for a in summarize.ITEM_ACTIONS}}
     groups_made: dict[str, dict] = {}
     for path in sorted((data / "summaries").glob("*.json")):
-        record = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            record = data_format.load("summary", path)
+        except data_format.FormatError:  # a newer engine's record: left out of the count
+            continue
         actions = record.get("item_actions") or []
         made = record.get("generated_at")
         if (factcheck.kind_of(record) != "agenda" or not actions or not made
@@ -1874,7 +1881,10 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
               "read": 0, "read_recently": 0, "read_failures_recently": 0, "about_input": 0}
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=READ_DAYS)).isoformat(timespec="seconds")
     for path in sorted((data / "summaries").glob("*.json")):
-        record = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            record = data_format.load("summary", path)
+        except data_format.FormatError:  # a newer engine's record: left out of the count
+            continue
         # A document filed as minutes that isn't any isn't shown, or checked.
         if record.get("is_minutes") is False:
             continue
@@ -1907,8 +1917,8 @@ def fetched_reads(data: Path, now: datetime | None = None) -> dict:
     counts = {"read": 0, "read_failures": 0, "read_recently": 0, "read_failures_recently": 0}
     path = data / "meetings" / "meetings.json"
     try:
-        store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, ValueError) as e:  # the run's other steps say so: a count is never a reason for it to fail
+        store = data_format.load("meetings", path, {})
+    except (OSError, ValueError, data_format.FormatError) as e:  # the run's other steps say so: a count is never a reason for it to fail
         print(f"::warning::{data}: its saved documents' readings couldn't be counted ({type(e).__name__})")
         return counts
     if not isinstance(store, dict):
@@ -2016,8 +2026,8 @@ def launch_held(root: Path, name: str) -> str | None:
     counted after."""
     data = root / TOWNS / name / "data"
     try:
-        meetings = json.loads((data / "meetings" / "meetings.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        meetings = data_format.load("meetings", data / "meetings" / "meetings.json", {})
+    except (OSError, ValueError, data_format.FormatError):
         meetings = {}
     if isinstance(meetings, dict) and isinstance(meetings.get("meetings"), list):
         meetings = meetings["meetings"]  # an older listing's shape
@@ -2061,7 +2071,7 @@ def no_meetings(root: Path, name: str, record: dict | None = None) -> bool:
     path = root / TOWNS / name / "data" / "meetings" / "meetings.json"
     if not path.exists():
         return False
-    stored = json.loads(path.read_text())
+    stored = data_format.load("meetings", path)
     # The store is the meetings by id; a list, or {"meetings": [...]}, in older ones.
     return not (stored["meetings"] if isinstance(stored, dict) and "meetings" in stored else stored)
 

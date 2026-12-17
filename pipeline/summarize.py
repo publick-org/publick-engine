@@ -896,7 +896,7 @@ def translation_cost(record: dict) -> float | None:
 def saved_summaries(data_dir: Path) -> dict[str, dict]:
     """Every English summary the town has saved, by its document's hash."""
     folder = summaries_dir(data_dir)
-    return {file.stem: json.loads(file.read_text(encoding="utf-8"))
+    return {file.stem: data_format.load("summary", file)
             for file in (sorted(folder.glob("*.json")) if folder.is_dir() else [])}
 
 

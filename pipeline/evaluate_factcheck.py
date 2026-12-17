@@ -38,7 +38,7 @@ import re
 import sys
 from pathlib import Path
 
-from pipeline import factcheck, summarize, transcribe, translate
+from pipeline import data_format, factcheck, summarize, transcribe, translate
 
 SAMPLE = Path(__file__).resolve().parent.parent / "evals" / "factcheck" / "sample.json.gz"
 EXPECTED = SAMPLE.with_name("expected.json")
@@ -105,7 +105,7 @@ def candidates(network: Path) -> list[dict]:
         config = read_config(next((town / "config").glob("*.toml")), network)
         storage = config.get("storage") or {}
         # Each document's own listing: a meeting listed in more than one place has every listing's documents.
-        listed = json.loads((town / "data" / "meetings" / "meetings.json").read_text(encoding="utf-8"))
+        listed = data_format.load("meetings", town / "data" / "meetings" / "meetings.json")
         listing = {d["sha256"]: m for m in listed.values() for field in ("agendas", "minutes") for d in m.get(field) or []}
         streets = sorted(summarize.town_streets(town / "data"))
         for kind, meeting, doc, record in summarize.summarized_documents(town / "data"):

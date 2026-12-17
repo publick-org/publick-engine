@@ -100,7 +100,7 @@ from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 
-from pipeline import cost_log, dates, glossary
+from pipeline import cost_log, data_format, dates, glossary
 from pipeline.config import network_dir
 from pipeline.files import write_atomic
 
@@ -675,7 +675,7 @@ def own_words(data_dir: Path) -> set[str]:
     """The words the town's own English summaries use in lowercase (summary_words())."""
     words: set[str] = set()
     for file in sorted((data_dir / "summaries").glob("*.json")):
-        words |= summary_words(json.loads(file.read_text(encoding="utf-8")))
+        words |= summary_words(data_format.load("summary", file))
     return words
 
 
