@@ -982,16 +982,17 @@ class Log:
         (without amounts) and left to the next write: the ledger stays the record."""
         if not self.store.private:
             return
+        # Set whether the write succeeds or not, so a key the store is throttling is tried again TOTAL_EVERY
+        # seconds later, not by every line in between with TOTAL_TRIES writes of its own.
+        self.recorded = time.monotonic()
         try:
             NetworkTotal(self.store.client, self.store.bucket).record(self.month, self.store.prefix,
                                                                       month_cost(self.row))
         except StoreError as e:
-            # Tried again at the run's next line or its close, and at the town's next run; reported once.
+            # Tried again TOTAL_EVERY seconds later, at the run's close, and at the town's next run; reported once.
             if not self.total_failed:
                 self.warn(f"::warning::cost log: {e}; the town's ledger has its cost")
             self.total_failed = True
-            return
-        self.recorded = time.monotonic()
 
     def add(self, kind: str, key: str, cost: float | None, **fields) -> bool:
         """Log one request paid for, and save the month's row; False (and nothing written) when the

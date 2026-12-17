@@ -3015,9 +3015,12 @@ def allowances(month: str) -> tuple[float | None, float | None, str | None]:
     monthly = cost_log.monthly_budget(month)
     if monthly is None:
         return 0.0, 0.0, f"{ALLOWANCE_SHARE_ENV} is set but SUMMARY_BUDGET isn't; nothing summarized"
-    # Down to the cent, as the network rounded the dollars the share was made from (the share is rounded too).
-    cents = lambda share: math.floor(float(share) * monthly * 100 + 1e-6) / 100 if share else None
-    return cents(shares[0]), cents(shares[1]), None
+    try:
+        # Not rounded: the network makes the shares from unrounded amounts, so a share under a cent is still spent.
+        allowance, backlog = (float(share) * monthly if share else None for share in shares)
+    except ValueError:
+        return 0.0, 0.0, f"{ALLOWANCE_SHARE_ENV} or {BACKLOG_SHARE_ENV} isn't a number; nothing summarized"
+    return allowance, backlog, None
 
 
 def ledger(config: dict, data_dir: Path, check: bool, months: list[str] | None = None) -> int:

@@ -6,6 +6,7 @@ bucket) with them."""
 import hashlib
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -608,8 +609,13 @@ def test_a_towns_share_is_made_dollars_with_the_budget(monkeypatch):
     monkeypatch.setenv("SUMMARY_BUDGET_MONTH", "2026-09=70")
     monkeypatch.setenv(summarize.ALLOWANCE_SHARE_ENV, str(round(1.23 / 70, 10)))
     monkeypatch.setenv(summarize.BACKLOG_SHARE_ENV, str(round(0.4 / 70, 10)))
-    assert summarize.allowances(MONTH) == (1.23, 0.4, None)
-    assert summarize.allowances("2026-10") == (0.7, 0.22, None)
+    assert summarize.allowances(MONTH)[:2] == pytest.approx((1.23, 0.4)) and summarize.allowances(MONTH)[2] is None
+    # 40 a month: neither is rounded to the cent (0.7029, 0.2286).
+    assert summarize.allowances("2026-10")[:2] == pytest.approx((1.23 * 40 / 70, 0.4 * 40 / 70))
+    # A share that isn't a number (an exponent's "e" taken for a digit): nothing summarized, and the log says why.
+    monkeypatch.setenv(summarize.BACKLOG_SHARE_ENV, "1.484-05")
+    allowance, backlog, warning = summarize.allowances("2026-10")
+    assert (allowance, backlog) == (0.0, 0.0) and "isn't a number" in warning
     # A share without the budget: nothing but the town's own text is drafted, and the log says why.
     monkeypatch.delenv("SUMMARY_BUDGET")
     monkeypatch.delenv("SUMMARY_BUDGET_MONTH")
@@ -631,7 +637,10 @@ def test_the_shares_make_the_budgets_allowances(tmp_path, monkeypatch):
     monkeypatch.setenv("SUMMARY_BUDGET", "7")
     monkeypatch.setenv(summarize.ALLOWANCE_SHARE_ENV, str(budget["allowance_share"]))
     monkeypatch.setenv(summarize.BACKLOG_SHARE_ENV, str(budget["backlog_share"]))
-    assert summarize.allowances(MONTH)[:2] == (budget["allowance"], budget["backlog_allowance"])
+    allowance, backlog, _ = summarize.allowances(MONTH)
+    # The amounts the network shows are the same, rounded down to the cent.
+    assert (math.floor(allowance * 100 + 1e-6) / 100, math.floor(backlog * 100 + 1e-6) / 100) == (
+        budget["allowance"], budget["backlog_allowance"])
     assert budget["used_share"] == round(3 * REQUEST / 7, 4) and budget["within_budget"]
 
 
@@ -646,7 +655,7 @@ def test_the_budget_command_prints_no_amount(tmp_path):
                           env={**env, "SUMMARY_BUDGET": "137", "SUMMARY_BUDGET_MONTH": ""})
     assert done.returncode == 0, done.stderr
     printed = json.loads(done.stdout)
-    assert sorted(printed) == sorted(network.SHARE_FIELDS) and 0 < printed["allowance_share"] < 1
+    assert sorted(printed) == sorted(network.SHARE_FIELDS) and 0 < float(printed["allowance_share"]) < 1
     assert "137" not in done.stdout + done.stderr and "$" not in done.stdout + done.stderr
     assert "of the month's summary budget used" in done.stderr
     # Without a budget, it stops rather than guess.
@@ -740,7 +749,7 @@ def test_a_total_that_cant_be_written_doesnt_stop_the_run(tmp_path, bucket, caps
     assert "the network's total couldn't be written" in capsys.readouterr().out
 
 
-def test_a_total_that_failed_is_tried_again_at_the_next_line(tmp_path, bucket, capsys):
+def test_a_total_that_failed_is_tried_again_by_the_run(tmp_path, bucket, capsys):
     config = with_minutes(tmp_path)
     bucket.failing = 0
     real, refused = bucket.put_object, []
@@ -757,6 +766,26 @@ def test_a_total_that_failed_is_tried_again_at_the_next_line(tmp_path, bucket, c
     assert total["towns"][cost_log.town_prefix(config)] == round(summarize.month_cost(stored_ledger(bucket, config), MONTH), 6)
     assert capsys.readouterr().out.count("the network's total couldn't be written") == 1
 
+
+
+def test_a_throttled_total_isnt_tried_again_by_every_line(tmp_path, bucket, capsys, monkeypatch):
+    """A total the store keeps refusing (SlowDown) is tried TOTAL_TRIES times at the log's open and again at its
+    close, not at each line between: the lines' own writes still go through."""
+    config = with_minutes(tmp_path)
+    real, tries = bucket.put_object, []
+
+    def throttled(**kwargs):
+        if kwargs["Key"].startswith("costs/_network/"):
+            tries.append(1)
+            raise bucket.Conflict(429)
+        return real(**kwargs)
+
+    bucket.put_object = throttled
+    monkeypatch.setattr(cost_log.random, "uniform", lambda a, b: 0)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=3, now=FETCHED_AT)
+    assert stored_ledger(bucket, config)[MONTH]["cost"] == 3 * REQUEST
+    assert len(tries) == 2 * cost_log.TOTAL_TRIES
+    assert capsys.readouterr().out.count("the network's total kept changing") == 1
 
 @pytest.mark.parametrize("private_store", [False, True])
 def test_a_months_runs_are_merged_once_there_are_many(tmp_path, monkeypatch, private_store):

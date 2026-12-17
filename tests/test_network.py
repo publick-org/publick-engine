@@ -983,6 +983,23 @@ def test_the_floors_dont_hold_back_more_than_is_left(tmp_path):
     assert network.summary_budget(root, 50.0, towns_in_run=3, today=date(2026, 10, 30))["allowance"] == 0.03
 
 
+def test_a_share_under_a_cent_isnt_lost(tmp_path):
+    """The shares are made from the unrounded amounts: a backlog share worth less than a cent a town stays
+    above 0, and the amounts shown are rounded down to the cent."""
+    from datetime import date
+    towns = tuple(f"town-{i:03}-ma" for i in range(200))
+    root = make_root(tmp_path, towns)
+    write_ledger(root, towns[0], "2026-10", 9.0)
+    budget = network.summary_budget(root, 50.0, towns_in_run=200, today=date(2026, 10, 11))
+    # (41 - 10 kept for new documents) over 21 days left and 200 towns: 0.0074 a town.
+    backlog = (41.0 - 50.0 * network.NEW_DOCUMENTS_RESERVE) / 21 / 200
+    assert budget["backlog_allowance"] == 0.0
+    assert budget["backlog_share"] == round(backlog / 50.0, 10) > 0
+    assert budget["allowance_share"] * 50.0 >= budget["allowance"]
+    # Printed in fixed point, never as "7.4e-06", for the network's workflow to pass on.
+    printed = network.printed_shares(budget)
+    assert "e" not in printed["backlog_share"] and float(printed["backlog_share"]) == budget["backlog_share"]
+
 def test_ledgers_checks_each_towns_cost_log_without_keys(tmp_path, steps, monkeypatch):
     calls, failing = steps
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
