@@ -176,7 +176,7 @@ def readers_health(data_dir: Path, meetings: dict, today: date) -> tuple[dict[st
     """Each reader's failed downloads and errors, from its status file under data/meetings/, by the file's name
     ("page_status"): ({name: {"given_up": files given up that no saved document of meetings has, "failing": its
     downloads_failing}}, {name: {"errors": its last run's, "since": its errors_since}}), each only for a reader with
-    some, and whose status was saved within STATUS_DAYS of today. A status file that can't be read counts nothing."""
+    some, and whose status was saved within STATUS_DAYS of today (its run_at, or else its updated_at). A status file that can't be read counts nothing."""
     recent = (today - timedelta(days=STATUS_DAYS)).isoformat()
     saved = {str(d.get("source_url") or "") for m in meetings.values() for f in ("agendas", "minutes")
              for d in m.get(f) or [] if isinstance(d, dict)}
@@ -186,7 +186,10 @@ def readers_health(data_dir: Path, meetings: dict, today: date) -> tuple[dict[st
             status = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(status, dict) or not isinstance(status.get("updated_at"), str) or status["updated_at"][:10] < recent:
+        # The run's own time where the status keeps it apart (meetings/status.json's run_at: its updated_at is its
+        # calendar read longest ago, so a calendar failing for a week would hide the run's errors).
+        saved_at = (status.get("run_at") or status.get("updated_at")) if isinstance(status, dict) else None
+        if not isinstance(saved_at, str) or saved_at[:10] < recent:
             continue
         name = path.name.removesuffix(".json")
         given_up = [u for u in revize.given_up_files(status.get("failed_files")) if u not in saved]

@@ -2947,3 +2947,79 @@ def test_only_a_release_is_a_version_to_compare():
     assert network.release("v1.150.3") == (1, 150, 3) and network.release("v1.150.10") > network.release("v1.150.9")
     for other in ("", "v", "1234567", "V1.2.3", "v1.150.3-rc1", "v1.²", "my-branch", None):
         assert network.release(other) is None
+
+
+def write_calendars(data, **calendars):
+    (data / "meetings").mkdir(parents=True, exist_ok=True)
+    (data / "meetings" / "status.json").write_text(json.dumps({"calendars": calendars}))
+
+
+def test_the_run_record_keeps_each_calendars_links_left_out_and_past_agendas_waiting(tmp_path):
+    data = tmp_path / "data"
+    assert network.calendar_feeds(data, {}, "2026-12-01T07:00:00-05:00") is None
+    feed = {"updated_at": "2026-12-01T07:00:00-05:00", "listed": 40}
+    write_calendars(data, **{"School feed": {**feed, "rejected_links": {"other_date": ["a", "b"]}},
+                             "Agenda Center": {**feed, "past_waiting": 30}})
+    first = network.calendar_feeds(data, {}, "2026-12-01T07:00:00-05:00")
+    # A calendar's first count is its own baseline; a calendar with nothing left out is kept, to count from 0.
+    assert first == {
+        "Agenda Center": {"checked_at": feed["updated_at"], "listed": 40, "rejected": {}, "past_waiting": 30,
+                          "past_low": 30, "past_low_since": "2026-12-01T07:00:00-05:00"},
+        "School feed": {"checked_at": feed["updated_at"], "listed": 40,
+                        "rejected": {"other_date": {"count": 2, "baseline": 2}}}}
+    # A new reason, jumping from 0; more waiting than the fewest so far keeps that and its day.
+    feed["updated_at"] = "2026-12-02T07:00:00-05:00"
+    write_calendars(data, **{"School feed": {**feed, "rejected_links": {"other_date": ["a", "b", "c"],
+                                                                        "unavailable": list("abcdef")}},
+                             "Agenda Center": {**feed, "past_waiting": 34}})
+    second = network.calendar_feeds(data, {"calendar_feeds": first}, "2026-12-02T07:00:00-05:00")
+    assert second["School feed"]["rejected"] == {"other_date": {"count": 3, "baseline": 3},
+                                                 "unavailable": {"count": 6, "baseline": 0}}
+    assert (second["Agenda Center"]["past_low"], second["Agenda Center"]["past_low_since"]) == (
+        30, "2026-12-01T07:00:00-05:00")
+    # A calendar whose read failed keeps its status, and its counts are the last run's.
+    assert network.calendar_feeds(data, {"calendar_feeds": second}, "2026-12-03T07:00:00-05:00") == second
+    # Fewer waiting starts the day again; none waiting drops it.
+    feed["updated_at"] = "2026-12-03T07:00:00-05:00"
+    write_calendars(data, **{"Agenda Center": {**feed, "past_waiting": 12}})
+    third = network.calendar_feeds(data, {"calendar_feeds": second}, "2026-12-03T07:00:00-05:00")
+    assert (third["Agenda Center"]["past_low"], third["Agenda Center"]["past_low_since"]) == (
+        12, "2026-12-03T07:00:00-05:00")
+    feed["updated_at"] = "2026-12-04T07:00:00-05:00"
+    write_calendars(data, **{"Agenda Center": {**feed, "past_waiting": 0}})
+    assert network.calendar_feeds(data, {"calendar_feeds": third}, "2026-12-04T07:00:00-05:00") == {
+        "Agenda Center": {"checked_at": feed["updated_at"], "listed": 40, "rejected": {}, "past_waiting": 0}}
+    (data / "meetings" / "status.json").write_text("{")
+    assert network.calendar_feeds(data, {}, "2026-12-04T07:00:00-05:00") is None
+
+
+def test_behind_lists_a_town_with_a_good_update_for_what_only_its_record_says_with_each_cause(tmp_path):
+    from datetime import datetime, timezone
+    root = make_root(tmp_path)
+    at = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    good = dict(finished_at="2026-12-08T09:00:00+00:00", last_good_at="2026-12-08T09:00:00+00:00", deployed=True,
+                stale=False, fetched=True, steps=[])
+    missing = {"name": "Fetch meetings", "ok": False, "error": "exited with status 1", "error_kind": "documents_missing"}
+    write_record(root, "gloucester-ma", **good, update={"steps": [missing]})
+    write_record(root, "manchester-nh", **good, documents={"reader_errors": {"status": {"errors": 2, "since": "2026-12-01"}}},
+                 calendar_feeds={"School feed": {"listed": 40, "rejected": {"unavailable": {"count": 9, "baseline": 0}},
+                                                 "past_waiting": 25, "past_low": 20,
+                                                 "past_low_since": "2026-12-04T09:00:00+00:00"}})
+    # Errors for less than a week, and no jump: a good town, not listed.
+    write_record(root, "salem-ma", **good, documents={"reader_errors": {"status": {"errors": 1, "since": "2026-12-07"}}},
+                 calendar_feeds={"School feed": {"listed": 40, "rejected": {"other_date": {"count": 3, "baseline": 3}}}})
+    rows = {r["folder"]: r["problems"] for r in network.behind(root, 30, at)}
+    assert rows == {
+        "gloucester-ma": ["Fetch meetings: lists meetings but none of their documents (has the page changed?)"],
+        "manchester-nh": ["reader errors: status: 2 errors in its last run, and errors on every run since 2026-12-01",
+                          "School feed: links left out, by reason: unavailable 0 to 9, of 40 listings",
+                          "School feed: 25 past agendas waiting to be read, none fewer than 20 since 2026-12-04"]}
+    causes = {c["key"]: c["towns"] for c in network.alert_causes(root, network.behind(root, 30, at), at)}
+    assert causes == {"step:Fetch meetings|documents_missing": ["gloucester-ma"],
+                      "reader_errors|reader_errors": ["manchester-nh"],
+                      "rejected_links|rejected_links": ["manchester-nh"],
+                      "past_waiting|past_waiting": ["manchester-nh"]}
+    # A town not updating comes before those listed only for what their records say, so the table's first rows
+    # are the towns behind.
+    write_record(root, "salem-ma", **{**good, "last_good_at": "2026-12-01T09:00:00+00:00", "stale": True})
+    assert [r["folder"] for r in network.behind(root, 30, at)] == ["salem-ma", "gloucester-ma", "manchester-nh"]

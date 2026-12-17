@@ -521,3 +521,53 @@ def test_a_readers_errors_on_every_run_for_a_week_are_a_check_to_make():
          "page_status: 2 errors in its last run, and errors on every run since 2026-12-01")]
     assert alerts.town_problems({**record, "finished_at": "2026-12-07T09:00:00+00:00"}, PAGE_CONFIG) == []
     assert alerts.town_problems({**record, "finished_at": None}, PAGE_CONFIG) == []
+
+
+def feeds(**calendar) -> dict:
+    return {"finished_at": "2026-12-08T09:00:00+00:00", "calendar_feeds": {"Beverly Public Schools": calendar}}
+
+
+def test_a_jump_in_a_calendar_feeds_links_left_out_is_a_check_to_make():
+    # pipeline/network.py calendar_feeds() keeps a reason's baseline below its count while the jump lasts.
+    record = feeds(listed=40, rejected={"unavailable": {"count": 9, "baseline": 1}, "other_date": {"count": 3, "baseline": 3}})
+    found = alerts.town_problems(record, {})
+    assert [(p["key"], p["kind"], p["severity"], p["detail"]) for p in found] == [
+        ("rejected_links|rejected_links", "rejected_links", alerts.REVIEW,
+         "Beverly Public Schools: links left out, by reason: unavailable 1 to 9, of 40 listings")]
+    assert alerts.listed_alone(record) == [found[0]["detail"]]
+    # No jump, or an odd count: nothing.
+    for rejected in ({"unavailable": {"count": 9, "baseline": 9}}, {"unavailable": {"count": "9", "baseline": 1}}, None):
+        assert alerts.town_problems(feeds(listed=40, rejected=rejected), {}) == []
+
+
+def test_past_agendas_waiting_that_dont_go_down_for_days_are_a_source_falling_behind():
+    record = feeds(past_waiting=35, past_low=30, past_low_since="2026-12-05T04:00:00-05:00")
+    found = alerts.town_problems(record, {})
+    assert [(p["key"], p["subject"], p["severity"], p["detail"]) for p in found] == [
+        ("past_waiting|past_waiting", "Past agendas", alerts.DOCUMENT,
+         "Beverly Public Schools: 35 past agendas waiting to be read, none fewer than 30 since 2026-12-05")]
+    assert not found[0]["failure"] and not found[0]["not_good"]
+    # Fewer within PAST_WAITING_DAYS, none waiting, or a record without a time: nothing.
+    assert alerts.town_problems({**record, "finished_at": "2026-12-08T08:59:00+00:00"}, {}) == []
+    assert alerts.town_problems(feeds(past_waiting=0), {}) == []
+    assert alerts.town_problems({**record, "finished_at": None}, {}) == []
+    assert alerts.town_problems({"calendar_feeds": ["x"]}, {}) == []
+
+
+def test_a_town_is_listed_alone_for_its_sources_documents_downloads_and_errors_not_for_other_failures():
+    missing = {"name": "Fetch meetings", "ok": False, "error": "exited with status 1", "error_kind": "documents_missing",
+               "failed_sources": [{"table": "meetings.civicplus", "name": "CivicPlus", "kind": "documents_missing"}]}
+    downloads = {"name": "Fetch school board documents", "ok": False, "error_kind": "downloads_failing"}
+    timeout = {"name": "Fetch minutes", "ok": False, "error": "stopped after 3000 seconds", "error_kind": "timeout"}
+    record = {"finished_at": "2026-12-08T09:00:00+00:00", "update": {"steps": [missing, downloads, timeout]},
+              "documents": {"downloads": {"page_status": {"given_up": 4, "failing": FAILING}},
+                            "reader_errors": {"status": {"errors": 2, "since": "2026-12-01"}}}}
+    assert alerts.listed_alone(record) == [
+        "Fetch meetings: CivicPlus: lists meetings but none of their documents (has the page changed?)",
+        "Fetch school board documents: its files stopped downloading (a sign-in page, or files moved or gone?)",
+        "reader errors: status: 2 errors in its last run, and errors on every run since 2026-12-01"]
+    # A reader's finding with no step failing for it is named from the record's documents.
+    assert alerts.listed_alone({"documents": record["documents"]})[0] == "page_status: 4 files given up since 2026-12-05"
+    # A timeout, or a step that's ok, lists no town alone: its source going stale does.
+    assert alerts.listed_alone({"update": {"steps": [timeout, {**missing, "ok": True}]}}) == []
+    assert alerts.listed_alone({}) == []
