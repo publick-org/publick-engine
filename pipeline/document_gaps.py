@@ -39,6 +39,17 @@ the last WINDOW_DAYS days (not today's, and not cancelled ones):
   waiting       each document reader's meetings still waiting for their
                 documents, from its status file under data/meetings/ (a reader
                 saves only so many documents a run, newest first)
+  failed_downloads  the files each document reader gave up on, failed on every
+                try (pipeline/revize.py given_up_files(), its status's
+                failed_files), that no saved document has: a link the meeting
+                keeps, with no saved copy. Each reader's count, and its finding
+                where its files have stopped downloading (its status's
+                downloads_failing, documents_missing.downloads_failing()), are
+                kept by its status file's name under "downloads"
+  reader_errors each reader whose last run had errors (its status's errors),
+                with how many and since when its runs have had them one after
+                another (errors_since, pipeline/meeting_reader.py), by its status
+                file's name: the daily alert (pipeline/alerts.py) reads both
 
 Many towns' boards don't post minutes, or post them late, and a board can meet
 the same day as another of a like name: these are leads to look at, not
@@ -54,7 +65,7 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
-from pipeline import identity, listings, summarize
+from pipeline import identity, listings, revize, summarize
 from pipeline.absences import NOT_HELD
 from pipeline.meeting_names import distinct_words
 from pipeline.waiting import readers
@@ -156,6 +167,37 @@ def waiting(data_dir: Path, since: str = "") -> tuple[dict[str, dict], dict[str,
     return window, older
 
 
+# Days a reader's status may be old and still be counted by readers_health(): one older is a reader that no longer
+# runs (its table taken out of the config), or one whose step fails before it saves (which freshness reports).
+STATUS_DAYS = 7
+
+
+def readers_health(data_dir: Path, meetings: dict, today: date) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Each reader's failed downloads and errors, from its status file under data/meetings/, by the file's name
+    ("page_status"): ({name: {"given_up": files given up that no saved document of meetings has, "failing": its
+    downloads_failing}}, {name: {"errors": its last run's, "since": its errors_since}}), each only for a reader with
+    some, and whose status was saved within STATUS_DAYS of today. A status file that can't be read counts nothing."""
+    recent = (today - timedelta(days=STATUS_DAYS)).isoformat()
+    saved = {str(d.get("source_url") or "") for m in meetings.values() for f in ("agendas", "minutes")
+             for d in m.get(f) or [] if isinstance(d, dict)}
+    downloads, errors = {}, {}
+    for path in sorted((data_dir / "meetings").glob("*status.json")):
+        try:
+            status = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(status, dict) or not isinstance(status.get("updated_at"), str) or status["updated_at"][:10] < recent:
+            continue
+        name = path.name.removesuffix(".json")
+        given_up = [u for u in revize.given_up_files(status.get("failed_files")) if u not in saved]
+        failing = status.get("downloads_failing") if isinstance(status.get("downloads_failing"), dict) else None
+        if given_up or failing:
+            downloads[name] = {"given_up": len(given_up), **({"failing": failing} if failing else {})}
+        if isinstance(status.get("errors"), list) and status["errors"]:
+            errors[name] = {"errors": len(status["errors"]), "since": status.get("errors_since")}
+    return downloads, errors
+
+
 def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
     # The runner's day where the caller gives none, as network.document_coverage() does.
     today = today or date.today()  # noqa: DTZ011
@@ -204,6 +246,7 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
     notes = [n for c in calendars for n in c.get("status_notes", []) if n.get("date", "") >= since]
     notes_found = sum(c.get("status_notes_count", len(c.get("status_notes", []))) for c in calendars)
     notices = cancel_notices(data_dir, meetings, since)
+    downloads, reader_errors = readers_health(data_dir, meetings, today)
 
     no_documents.sort(key=lambda b: (-b["meetings"], b["board"]))
     no_minutes.sort(key=lambda b: (-b["meetings"], b["board"]))
@@ -213,12 +256,15 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
         "held": len(held),
         "boards": len(by_board),
         "counts": {"no_documents": len(no_documents), "no_minutes": len(no_minutes), "pairs": len(pairs),
-                   "beside": len(beside), "status_notes": notes_found, "cancel_notices": len(notices)},
+                   "beside": len(beside), "status_notes": notes_found, "cancel_notices": len(notices),
+                   "failed_downloads": sum(d["given_up"] for d in downloads.values())},
         "no_documents": no_documents[:MAX_LISTED],
         "no_minutes": no_minutes[:MAX_LISTED],
         "pairs": pairs[:MAX_LISTED],
         "beside": beside[:MAX_LISTED],
         "status_notes": [{k: n[k] for k in ("date", "board", "note", "more") if k in n} for n in notes[:MAX_LISTED]],
         "cancel_notices": notices[:MAX_LISTED],
+        "downloads": downloads,
+        "reader_errors": reader_errors,
         **dict(zip(("waiting", "backlog"), waiting(data_dir, since), strict=True)),
     }

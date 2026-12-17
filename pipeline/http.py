@@ -84,6 +84,9 @@ FAILED_SOURCES_ENV = "PUBLICK_FAILED_SOURCES"
 # A source's kind of error when it still lists meetings but its documents can no longer be read: links it can't
 # read, or none at all where its own history says there would be (pipeline/documents_missing.py).
 DOCUMENTS_MISSING = "documents_missing"
+# A source whose files stopped downloading: those it gave up on since it last saved one are more than its own
+# history of failures makes likely (pipeline/documents_missing.py downloads_failing()).
+DOWNLOADS_FAILING = "downloads_failing"
 
 # Set by pipeline.update --dry-run for each step it runs: the step reads its sources as usual, but saves
 # nothing to the document bucket (pipeline/documents.py, pipeline/bucket_data.py). Its data folder is a
@@ -529,7 +532,7 @@ def note_platform(host: str, response) -> None:
 
 def note_failed_source(table: str, name: str, error: Exception | None = None, kind: str | None = None) -> None:
     """Note a source the step couldn't read (FAILED_SOURCES_ENV), when the environment names a file: its kind of
-    error is kind if given (DOCUMENTS_MISSING), else a failed request's (FetchError.kind), else reader_error (a page
+    error is kind if given (DOCUMENTS_MISSING, DOWNLOADS_FAILING), else a failed request's (FetchError.kind), else reader_error (a page
     it couldn't parse, or one that lists nothing after listing meetings)."""
     path = os.environ.get(FAILED_SOURCES_ENV)
     if not path or not table:

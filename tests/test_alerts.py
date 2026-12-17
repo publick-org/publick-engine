@@ -486,3 +486,38 @@ def test_a_browser_check_on_a_host_no_table_names_is_the_noted_calendars():
     other = failed_meetings_step(error_kind="browser_check", error_status=403, browser_check=[url],
                                  failed_sources=[{**noted, "table": "meetings.civicplus", "kind": "reader_error"}])
     assert sorted(keys(other, town_config)) == ["platform:civicplus|reader_error", "step:Fetch meetings|browser_check"]
+
+
+PAGE_CONFIG = {"page_meetings": {"page_url": "https://www.district.org/school-committee/meetings",
+                                 "source_name": "district.org", "body": "School Committee"}}
+FAILING = {"files": 4, "since": "2026-12-05", "saved_last": "2026-11-30", "rate": 0.09, "chance": 6.8e-05}
+
+
+def test_a_reader_whose_files_stopped_downloading_is_one_cause_with_its_failed_step():
+    """The step that judged it fails noting its source with the kind (pipeline/meeting_reader.py), and the run
+    record's documents keep the finding (pipeline/document_gaps.py): one cause, the reader's, failing."""
+    step = {"name": "Fetch school board documents", "ok": False, "error": "exited with status 1",
+            "error_kind": "downloads_failing",
+            "failed_sources": [{"table": "page_meetings", "name": "district.org", "kind": "downloads_failing"}]}
+    documents = {"downloads": {"page_status": {"given_up": 4, "failing": FAILING}}}
+    for record in ({"update": {"steps": [step]}, "documents": documents}, {"documents": documents}):
+        found = alerts.town_problems(record, PAGE_CONFIG)
+        assert [(p["key"], p["kind"], p["severity"], p["failure"]) for p in found] == [
+            ("reader:page_meetings|downloads_failing", "downloads_failing", alerts.DOCUMENT, True)]
+    assert alerts.town_problems({"documents": documents}, PAGE_CONFIG)[0]["detail"] == (
+        "page_status: 4 files given up since 2026-12-05")
+    # Files given up with no finding are counted, not a cause; nor is a record without documents, or an odd one.
+    for documents in ({"downloads": {"page_status": {"given_up": 2}}}, None, {"downloads": ["x"], "reader_errors": 3}):
+        assert alerts.town_problems({"documents": documents}, PAGE_CONFIG) == []
+
+
+def test_a_readers_errors_on_every_run_for_a_week_are_a_check_to_make():
+    record = {"finished_at": "2026-12-08T09:00:00+00:00", "documents": {"reader_errors": {
+        "page_status": {"errors": 2, "since": "2026-12-01"}, "revize_status": {"errors": 1, "since": "2026-12-05"},
+        "odd_status": {"errors": 1, "since": "soon"}}}}
+    found = alerts.town_problems(record, PAGE_CONFIG)
+    assert [(p["key"], p["severity"], p["detail"]) for p in found] == [
+        ("reader_errors|reader_errors", alerts.REVIEW,
+         "page_status: 2 errors in its last run, and errors on every run since 2026-12-01")]
+    assert alerts.town_problems({**record, "finished_at": "2026-12-07T09:00:00+00:00"}, PAGE_CONFIG) == []
+    assert alerts.town_problems({**record, "finished_at": None}, PAGE_CONFIG) == []

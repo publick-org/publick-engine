@@ -97,7 +97,7 @@ def test_each_kind_of_gap_is_found(data_dir):
     assert gaps["cancel_notices"] == [{"date": "2026-11-17", "board": "Planning Board",
                                        "headline": "Public hearings on a zoning change."}]
     assert gaps["counts"] == {"no_documents": 1, "no_minutes": 1, "pairs": 1, "beside": 1, "status_notes": 2,
-                              "cancel_notices": 1}
+                              "cancel_notices": 1, "failed_downloads": 0}
 
 
 @pytest.mark.parametrize("summary, cancelled", [
@@ -136,6 +136,31 @@ def test_a_readers_backlog_older_than_the_window_is_counted_apart_by_its_unit(da
     gaps = document_gaps.gaps(data_dir, "Beverly", TODAY)
     assert gaps["waiting"] == {"page_status": {"count": 94, "unit": "documents"}}
     assert gaps["backlog"] == {"opengov_status": {"count": 198, "unit": "meetings", "newest": "2026-06-30"}}
+
+
+def test_each_readers_failed_downloads_and_errors_are_counted(data_dir):
+    day = {"last": "2026-10-30", "seen": "2026-10-30", "gone": False, "first": "2026-10-28", "kind": "reader_error"}
+    failing = {"files": 4, "since": "2026-10-28", "saved_last": "2026-10-20", "rate": 0.09, "chance": 6.8e-05}
+    (data_dir / "meetings" / "page_status.json").write_text(json.dumps({
+        "updated_at": "2026-11-02T07:00:00-05:00",
+        "errors": ["https://x.gov/b.pdf: not a PDF"], "errors_since": "2026-10-25", "downloads_failing": failing,
+        "failed_files": {"https://x.gov/b.pdf": {**day, "tries": 3}, "https://x.gov/c.pdf": {**day, "tries": 3},
+                         # Not yet given up; a page; and a file a saved document has.
+                         "https://x.gov/d.pdf": {**day, "tries": 1}, "https://x.gov/p.php": {**day, "tries": 3, "file": False},
+                         "https://x.gov/a.pdf": {**day, "tries": 3}}}))
+    store = json.loads((data_dir / "meetings" / "meetings.json").read_text())
+    store["pb-1"]["agendas"] = [{**AGENDA[0], "source_url": "https://x.gov/a.pdf"}]
+    (data_dir / "meetings" / "meetings.json").write_text(json.dumps(store))
+    gaps = document_gaps.gaps(data_dir, today=TODAY)
+    assert gaps["downloads"] == {"page_status": {"given_up": 2, "failing": failing}}
+    assert gaps["counts"]["failed_downloads"] == 2
+    assert gaps["reader_errors"] == {"page_status": {"errors": 1, "since": "2026-10-25"}}
+    # A reader whose status wasn't saved this week (its table taken out of the config) isn't counted.
+    (data_dir / "meetings" / "revize_status.json").write_text(json.dumps({
+        "updated_at": "2026-10-20T07:00:00-05:00", "errors": ["x"], "errors_since": "2026-10-01",
+        "failed_files": {"https://x.gov/e.pdf": {**day, "tries": 3}}}))
+    later = document_gaps.gaps(data_dir, today=TODAY)
+    assert list(later["downloads"]) == list(later["reader_errors"]) == ["page_status"]
 
 
 def test_one_meeting_listed_twice_is_no_gap_once_it_is_listed_once(data_dir):

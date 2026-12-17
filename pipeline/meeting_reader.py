@@ -7,7 +7,13 @@ for every platform: read the town's config, skip a town without the table, make 
 run's status, warn about what it couldn't place (new_names()) and its errors, and fail the step when the
 platform can't be read, when one of its listings answers short (pipeline/listing_guard.py), or when it still lists meetings but its documents have stopped coming
 (pipeline/documents_missing.py quiet_stretch(), judged from the store once the run is done: the status's
-documents_missing, the step's own kind of error).
+documents_missing, the step's own kind of error), or, for a reader that keeps its failed downloads (the status's
+failed_files, pipeline/revize.py Tries), when its files have stopped downloading (documents_missing.
+downloads_failing(): the status's downloads_failing, its own kind of error too).
+
+A run with errors keeps the day its runs started having them, one after another, in its status (errors_since): the
+network's daily alert reads it from the run record (pipeline/document_gaps.py, pipeline/alerts.py) and asks a
+person to look at a reader that has had errors on every run for a week.
 
 Usage, for any reader:
     python -m pipeline.fetch_<platform>_meetings [--town gloucester] [--data data]
@@ -24,11 +30,11 @@ from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import documents_missing, listing_guard, meeting_sources
+from pipeline import documents_missing, listing_guard, meeting_sources, revize
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import DOCUMENTS_MISSING, FetchError, HostLimiter, note_failed_source, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, DOWNLOADS_FAILING, FetchError, HostLimiter, note_failed_source, vendor_client
 from pipeline.meeting_store import load_store, meetings_dir, save_store
 
 
@@ -104,6 +110,18 @@ def run(reader: Reader, read: Callable[[Run], dict], config: dict, client, data_
             missing = None
         if missing:
             status["documents_missing"] = missing
+    today = job.now.date().isoformat()
+    if "failed_files" in status and "downloads_failing" not in status:
+        try:
+            failing = downloads(reader, job.store, status, today)
+        except Exception as e:  # a record it can't judge never costs the run what it read
+            print(f"::warning::Couldn't judge whether {reader.table}'s files have stopped downloading: {e!r}")
+            failing = None
+        if failing:
+            status["downloads_failing"] = failing
+    since = errors_since(status, job.previous, today)
+    if since:
+        status["errors_since"] = since
     job.save_store()
     save_json(meetings_dir(data_dir) / reader.status_file, status)
     return status
@@ -118,6 +136,23 @@ def quiet(reader: Reader, store: dict, today: str) -> dict | None:
     name = meeting_sources.source_of_table(reader.table)
     return documents_missing.quiet_stretch([m for m in store.values() if m.get("source") == name], today,
                                            documents_missing.documented_days(store))
+
+
+def downloads(reader: Reader, store: dict, status: dict, today: str) -> dict | None:
+    """Whether the reader's files have stopped downloading, from the files its status gave up on and its own
+    meetings in the store (documents_missing.downloads_failing())."""
+    name = meeting_sources.source_of_table(reader.table)
+    return documents_missing.downloads_failing(revize.given_up_files(status.get("failed_files")),
+                                               [m for m in store.values() if m.get("source") == name], today)
+
+
+def errors_since(status: dict, previous: dict, today: str) -> str | None:
+    """The day the reader's runs started having errors, one after another, up to this one: the last run's, where it
+    had errors too, else today; None for a run without."""
+    if not status.get("errors"):
+        return None
+    kept = previous.get("errors_since")
+    return kept if isinstance(kept, str) and documents_missing.DAY.fullmatch(kept) and kept <= today else today
 
 
 def previous_status(data_dir: Path, status_file: str) -> dict:
@@ -183,9 +218,13 @@ def main(reader: Reader, run: Callable[[dict, object, Path], dict], doc: str | N
     # A listing that answered short (pipeline/listing_guard.py) took none of its meetings off: the step fails.
     failed = max(failed, listing_guard.checks(reader.table, config[reader.table].get("source_name") or reader.table,
                                               status))
+    name = config[reader.table].get("source_name") or reader.table
     if not reader.judges_documents and status.get("documents_missing"):
-        note_failed_source(reader.table, config[reader.table].get("source_name") or reader.table,
-                           kind=DOCUMENTS_MISSING)
+        note_failed_source(reader.table, name, kind=DOCUMENTS_MISSING)
         print(f"::error::{reader.unreadable}: {documents_missing.describe(status['documents_missing'])}")
-        return 1
+        failed = 1
+    if status.get("downloads_failing"):
+        note_failed_source(reader.table, name, kind=DOWNLOADS_FAILING)
+        print(f"::error::{reader.unreadable}: {documents_missing.describe_downloads(status['downloads_failing'])}")
+        failed = 1
     return failed

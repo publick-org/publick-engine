@@ -1140,6 +1140,22 @@ def test_entries_with_dates_that_cant_be_read_are_dropped():
     assert not tries.entries and len(tries.notes) == 2
 
 
+def test_a_failed_address_keeps_the_day_it_first_failed_and_whether_its_a_file():
+    error = FetchError("https://x.gov/a.pdf: not a PDF")
+    tries = revize.Tries({"https://x.gov/old.pdf": {"tries": 1, "last": "2026-12-01", "seen": "2026-12-01"},
+                          "https://x.gov/odd.pdf": {"tries": 1, "first": "soon"}}, "2026-12-11")
+    tries.failed("https://x.gov/a.pdf", error)
+    tries.failed("https://x.gov/board.php", error, file=False)
+    tries.failed("https://x.gov/old.pdf", error)
+    later = revize.Tries(tries.kept(), "2026-12-12")
+    later.failed("https://x.gov/a.pdf", error)
+    kept = later.kept()
+    assert (kept["https://x.gov/a.pdf"]["first"], kept["https://x.gov/a.pdf"]["tries"]) == ("2026-12-11", 2)
+    assert kept["https://x.gov/board.php"]["file"] is False and kept["https://x.gov/a.pdf"]["file"] is True
+    # An entry kept before first days were, or with one that can't be read, has none: it's never dated by a guess.
+    assert kept["https://x.gov/old.pdf"]["first"] is None and kept["https://x.gov/odd.pdf"]["first"] is None
+
+
 def test_an_earlier_list_of_rows_skipped_is_read_or_dropped(config, tmp_path):
     (tmp_path / "meetings").mkdir(parents=True)
     (tmp_path / "meetings" / meeting_sources.status_file("revize")).write_text(
