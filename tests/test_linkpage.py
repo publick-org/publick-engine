@@ -8,7 +8,7 @@ import copy
 import json
 import re
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
 import pytest
@@ -16,6 +16,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeLinkPage
 
 from pipeline import agenda_minutes, apptegy, build_site, fetch_page_meetings, finalsite, htmlfile, linkpage, pdftext
+from pipeline.http import FetchError
 from pipeline.meeting_store import load_store
 
 NOW = datetime(2026, 10, 12, 7, 0, tzinfo=TZ)
@@ -705,6 +706,113 @@ def test_a_document_that_isnt_a_pdf(district, tmp_path):
     assert store["page-2026-10-13-business-meeting"]["agendas"]
 
 
+BUSINESS_AGENDA = "1TYN0ZAMOqQXosXkcS60BwkoNu1gI5fb1"
+MOVED = "1MovedAgendaFileId00000000"
+
+
+class MovedFile(FakeLinkPage):
+    """The Methuen page with the business meeting's agenda at a new Drive address, serving the same file."""
+    def __init__(self):
+        page = (FIXTURES / "linkpage_methuen.html").read_text(encoding="utf-8")
+        super().__init__(page=page.replace(BUSINESS_AGENDA, MOVED))
+
+    def get(self, url):
+        if url.endswith(f"id={MOVED}"):
+            response = super().get(url.replace(MOVED, BUSINESS_AGENDA))
+            self.urls[-1] = url
+            return response
+        return super().get(url)
+
+
+def test_the_same_file_at_a_new_address_is_downloaded_once(district, tmp_path):
+    run(district, tmp_path)
+    status, store, client = run(district, tmp_path, MovedFile())
+    assert [u for u in client.urls if MOVED in u] == [f"https://drive.google.com/uc?export=download&id={MOVED}"]
+    assert status["documents_added"] == status["documents_changed"] == 0 and status["downloads"] == 1
+    agendas = store["page-2026-10-13-business-meeting"]["agendas"]
+    assert len(agendas) == 1 and agendas[0]["source_url"] == DRIVE.format(MOVED)
+    # Its new address is the saved file's: it isn't downloaded again.
+    status, _, client = run(district, tmp_path, MovedFile())
+    assert client.urls == [FakeLinkPage.METHUEN] and status["downloads"] == 0
+
+
+def test_a_file_that_keeps_failing_is_given_up_for_a_week(district, tmp_path):
+    run(district, tmp_path)
+    store = load_store(tmp_path)
+    del store["page-2026-10-13-business-meeting"]["agendas"]
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store), encoding="utf-8")
+    download = f"https://drive.google.com/uc?export=download&id={BUSINESS_AGENDA}"
+    for day in range(3):
+        status, _, client = run(district, tmp_path, FakeLinkPage(missing=(BUSINESS_AGENDA,)), now=NOW + timedelta(days=day))
+        assert client.urls == [FakeLinkPage.METHUEN, download]
+        assert status["failed_files"][DRIVE.format(BUSINESS_AGENDA)]["tries"] == day + 1
+    # Three tries: not asked for again, or counted as waiting, until a week after the last.
+    status, _, client = run(district, tmp_path, FakeLinkPage(missing=(BUSINESS_AGENDA,)), now=NOW + timedelta(days=3))
+    assert client.urls == [FakeLinkPage.METHUEN] and status["errors"] == [] and status["downloads"] == 0
+    status, store, client = run(district, tmp_path, now=NOW + timedelta(days=9))
+    assert client.urls == [FakeLinkPage.METHUEN, download]
+    assert store["page-2026-10-13-business-meeting"]["agendas"] and status["failed_files"] == {}
+
+
+def test_failed_downloads_count_toward_the_runs_limit(district, tmp_path):
+    district["page_meetings"]["max_documents_per_run"] = 2
+    # Every file on the page answers with a sign-in page.
+    missing = tuple(set(re.findall(r"drive\.google\.com/file/d/([\w-]+)",
+                                   (FIXTURES / "linkpage_methuen.html").read_text(encoding="utf-8"))))
+    status, store, client = run(district, tmp_path, FakeLinkPage(missing=missing))
+    # A meeting's agenda and minutes are read together, so a run can go one over.
+    assert status["downloads"] in (2, 3) and len(client.urls) == 1 + status["downloads"]
+    assert status["documents_added"] == 0 and len(status["errors"]) == status["downloads"]
+    assert status["documents_waiting"] > 0
+
+
+class Down(FakeLinkPage):
+    """The Methuen page, its files' host not answering."""
+    def get(self, url):
+        if "drive.google.com/uc" in url:
+            self.urls.append(url)
+            raise FetchError(f"{url}: timed out", kind="timeout")
+        return super().get(url)
+
+
+def test_a_host_that_doesnt_answer_leaves_the_rest_for_the_next_run(district, tmp_path):
+    status, _, client = run(district, tmp_path, Down())
+    assert status["downloads"] == len(client.urls) - 1 == 3 and len(status["failed_files"]) == 3
+    assert status["errors"][-1].startswith("3 downloads in a row had no answer")
+    # The files not asked for keep their tries, and wait.
+    assert status["documents_waiting"] > 0
+    status, store, _ = run(district, tmp_path, now=NOW + timedelta(days=1))
+    assert status["failed_files"] == {} and store["page-2026-10-13-business-meeting"]["agendas"]
+
+
+def test_retries_of_files_given_up_dont_stop_the_run(district, tmp_path):
+    """Files given up and retried a week on that time out say nothing new of the host: they pause the other retries,
+    and the run's new files are still read."""
+    run(district, tmp_path)
+    store = load_store(tmp_path)
+    old = sorted((m for m in store.values() if m.get("agendas")), key=lambda m: m["date"])[:4]
+    for m in old:
+        del m["agendas"]
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store), encoding="utf-8")
+    status = json.loads((tmp_path / "meetings" / "page_status.json").read_text(encoding="utf-8"))
+    status["failed_files"] = {m["agenda_url"]: {"tries": 3, "last": "2026-10-01", "gone": False, "seen": "2026-10-01"}
+                              for m in old}
+    (tmp_path / "meetings" / "page_status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    class OldDown(FakeLinkPage):
+        def get(self, url):
+            if any(m["agenda_url"].split("/d/")[1].split("/")[0] in url for m in old):
+                self.urls.append(url)
+                raise FetchError(f"{url}: timed out", kind="timeout")
+            return super().get(url)
+
+    page = (FIXTURES / "linkpage_methuen.html").read_text(encoding="utf-8")
+    status, store, client = run(district, tmp_path, OldDown(page=page.replace(BUSINESS_AGENDA, MOVED)))
+    # The new address is read; three retries fail, and the fourth waits for another day.
+    assert any(MOVED in u for u in client.urls) and status["downloads"] == 4
+    assert not any(e.startswith("3 downloads in a row") for e in status["errors"])
+
+
 def test_a_meeting_that_leaves_the_page(district, tmp_path):
     run(district, tmp_path)
     page = (FIXTURES / "linkpage_methuen.html").read_text(encoding="utf-8")
@@ -838,6 +946,21 @@ def test_winooski(config, tmp_path):
     assert meeting["agendas"][0]["posted_on"] == "Google Docs"
     # A PDF on the district's own site.
     assert store["page-2026-03-11-regular-meeting"]["agendas"][0]["posted_on"] == "the Winooski School District website"
+
+
+def test_rechecked_docs_dont_hold_up_the_backlog(config, tmp_path):
+    """Google Docs read again while they can change don't count toward max_documents_per_run: a page with more of
+    them than the limit still saves its older meetings' documents."""
+    town = copy.deepcopy(config)
+    town["page_meetings"] = winooski()
+    run(town, tmp_path)
+    store = load_store(tmp_path)
+    del store["page-2026-03-11-regular-meeting"]["agendas"]
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store), encoding="utf-8")
+    town["page_meetings"]["max_documents_per_run"] = 1
+    status, store, _ = run(town, tmp_path)
+    assert status["documents_rechecked"] > 1 and status["documents_added"] == 1
+    assert status["documents_waiting"] == 0 and store["page-2026-03-11-regular-meeting"]["agendas"]
 
 
 # ---- South Burlington: Apptegy short links ---------------------------------------------------------

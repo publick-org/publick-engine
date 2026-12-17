@@ -20,7 +20,12 @@ agenda until its meeting, minutes while the meeting is recent. A changed Doc
 is saved as a new version and the change recorded in the meeting's history;
 an unchanged one isn't saved again. Backup folders, presentations, and other
 documents (Wallingford's "Motions") are kept as links, never downloaded. A
-cancelled meeting's agenda is linked, not saved.
+cancelled meeting's agenda is linked, not saved. A file the latest saved
+already has, found at a new address, keeps the new address, so it isn't
+downloaded again. A file that fails is tried on the next runs, three in all,
+then once a week (pipeline/revize.py Tries, kept in the status's failed_files);
+three downloads in a row with no answer (the host down) leave the rest of the
+run's files for the next run.
 
 Titles that name no listed board, or no date, are listed in the run's
 summary, not guessed at.
@@ -47,7 +52,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import dates, finalsite, htmlfile, linkpage, meeting_reader, wordfile
+from pipeline import dates, finalsite, htmlfile, linkpage, meeting_reader, revize, wordfile
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -154,33 +159,69 @@ def download(client, url: str, settings: dict) -> tuple[bytes, str, str, dict]:
     }
 
 
+# Downloads failing one after another for want of an answer (host_down) before a run leaves the rest of its files
+# for the next: the host is down, and each file not asked for keeps its tries.
+DOWN_AFTER = revize.FAILURES_IN_A_ROW
+
+
+def host_down(error: FetchError) -> bool:
+    """Whether a failed download says the file's host is down (no answer, a timeout, a server error), not that the
+    file itself can't be had (a 404, a sign-in page where a Doc isn't shared)."""
+    return error.kind in ("timeout", "connection") or (error.status or 0) >= 500
+
+
 def update_documents(client, meeting: dict, storage, settings: dict, today: str, recent: str, stamp: str,
-                     counts: dict, errors: list) -> None:
-    """Save a meeting's agenda and minutes if they are new or have changed, adding to `counts`."""
+                     counts: dict, errors: list, tries: revize.Tries) -> None:
+    """Save a meeting's agenda and minutes if they are new or have changed, adding to `counts` ("downloads" counts
+    each file asked for, saved or not; "down" the downloads that failed in a row for want of an answer). A file that
+    is the latest saved, fetched from a new address, keeps that address, so it isn't downloaded again. A file that
+    fails is tried on the next runs, up to revize.TRIES in all, then once a week (`tries`, revize.Tries). Once
+    DOWN_AFTER downloads in a row have had no answer, nothing more is asked for this run."""
     for kind, field in (("agenda", "agendas"), ("minutes", "minutes")):
+        if counts["down"] >= DOWN_AFTER:
+            return
         url = meeting.get(f"{kind}_url")
         docs = meeting.get(field, [])
         if not url or (kind == "agenda" and meeting["status"] == "cancelled" and not docs):
             continue
         latest = docs[-1] if docs else None
-        if latest and latest["source_url"] == url:
+        same = bool(latest) and latest["source_url"] == url
+        if same:
             # The same document: only a Google Doc or a web page can change, while its meeting is upcoming
             # (an agenda) or recent (minutes).
             editable = finalsite.is_google_doc(url) or linkpage.is_page_document(url, settings)
             if not editable or meeting["date"] < (today if kind == "agenda" else recent):
                 continue
+        tries.seen(url)
+        if tries.given_up(url):
+            continue
+        if same:
             counts["checked"] += 1
+        counts["downloads"] += 1
         try:
             content, sha, doc_id, fields = download(client, url, settings)
         except FetchError as e:
             errors.append(str(e))
+            if tries.retrying(url):
+                # The weekly retry of a file given up says nothing new of its host; retries failing so one after
+                # another pause the run's other retries (revize.Tries.paused), not its new files.
+                counts["down_retries"] = counts["down_retries"] + 1 if host_down(e) else 0
+                tries.paused = tries.paused or counts["down_retries"] >= DOWN_AFTER
+            else:
+                counts["down"] = counts["down"] + 1 if host_down(e) else 0
+                if counts["down"] >= DOWN_AFTER:
+                    errors.append(f"{DOWN_AFTER} downloads in a row had no answer: the rest wait for the next run")
+            tries.failed(url, e)
             continue
-        # The same bytes, or a page's same text (pipeline/wordfile.py).
+        counts["down"] = counts["down_retries"] = 0
+        tries.worked(url)
+        # The same bytes, or a page's same text (pipeline/wordfile.py), at this address or a new one.
         if wordfile.unchanged(latest, content, fields.get("converted_from"), storage, field):
+            latest["source_url"] = url
             continue
         doc = save_document(storage, field, doc_id, content, stamp, sha, **fields)
         add_document(meeting, field, kind, doc, stamp)
-        counts["changed" if latest and latest["source_url"] == url else "added"] += 1
+        counts["changed" if same else "added"] += 1
 
 
 def read(job: Run) -> dict:
@@ -224,7 +265,9 @@ def read(job: Run) -> dict:
     # Newest first: the first run of a long year reads the rest on later runs.
     to_read.sort(key=lambda pm: pm[1]["date"], reverse=True)
     batch = to_read[:settings.get("max_posts_per_run", 40)]
-    errors, counts = [], {"added": 0, "changed": 0, "checked": 0}
+    errors, counts = [], {"added": 0, "changed": 0, "checked": 0, "downloads": 0, "down": 0, "down_retries": 0}
+    tries = revize.Tries(job.previous.get("failed_files"), today)
+    errors += tries.notes
     for post, meeting in batch:
         try:
             fragment = client.get(finalsite.post_url(settings["page_url"], post["element"], post["post_id"])).text
@@ -243,7 +286,7 @@ def read(job: Run) -> dict:
         # An upcoming meeting whose post is gone was most likely called off or moved.
         if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
             merge(meeting, {"listed": False}, stamp, track=True)
-        update_documents(client, meeting, storage, settings, today, recent, stamp, counts, errors)
+        update_documents(client, meeting, storage, settings, today, recent, stamp, counts, errors, tries)
 
     reported = job.previous.get("unrecognized_titles", [])
     status = {
@@ -258,12 +301,15 @@ def read(job: Run) -> dict:
         "documents_added": counts["added"],
         "documents_changed": counts["changed"],
         "documents_rechecked": counts["checked"],
+        "downloads": counts["downloads"],
         "requests": getattr(client, "request_count", None),
         # Titles without a date or a listed board: add the board to [finalsite_meetings.bodies] if it's one.
         "unrecognized_titles": sorted(unrecognized),
         "new_unrecognized_titles": sorted(set(unrecognized) - set(reported)),
         "more_pages": finalsite.more_pages(page),
         "errors": errors,
+        # Each file that failed, with its tries (revize.Tries): one given up isn't asked for again until a week on.
+        "failed_files": tries.kept(),
     }
     return status
 

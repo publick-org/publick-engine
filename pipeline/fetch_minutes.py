@@ -42,7 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import civicplus, wordfile
+from pipeline import civicplus, meeting_status, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import fetch_agenda, normalize_body
@@ -59,14 +59,22 @@ def body_for(collection_name: str, config: dict) -> str:
     return normalize_body(body, config["meetings"].get("aliases", {}))
 
 
-def find_meeting(store: dict, body: str, date: str, title: str) -> dict | None:
+def find_meeting(store: dict, body: str, date: str, title: str, ambiguous: list | None = None) -> dict | None:
     """The recorded meeting of this body on this date. A subcommittee's minutes
-    match a subcommittee meeting when there is one."""
+    match a subcommittee meeting when there is one; of several, minutes go with one
+    that may have taken place (meeting_status.still_on) rather than one called off,
+    taken off its listing, or doubtful.
+    Several still left are noted in `ambiguous`, and the first is taken."""
     candidates = [m for m in store.values() if m["date"] == date and slugify(m["body"]) == slugify(body)]
     if len(candidates) > 1:
         sub = "subcommittee" in title.lower()
         preferred = [m for m in candidates if ("subcommittee" in m.get("title", "").lower()) == sub]
         candidates = preferred or candidates
+    if len(candidates) > 1:
+        candidates = [m for m in candidates if meeting_status.still_on(m)] or candidates
+        if len(candidates) > 1 and ambiguous is not None:
+            ambiguous.append(f"{title!r} ({body}, {date}): {len(candidates)} meetings that day could be its; "
+                             f"attached to {candidates[0]['id']}, not {', '.join(m['id'] for m in candidates[1:])}")
     return candidates[0] if candidates else None
 
 
@@ -129,7 +137,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     # Retitled items first, so new minutes posted with them find their meetings on the right days.
     redated = sum(redate(store, item, stamp) for c in minutes for item in c["items"]
                   if item["id"] in known and item["date"] and item["date"] >= since)
-    added, created = 0, 0
+    added, created, ambiguous = 0, 0, []
     for collection in minutes:
         body = body_for(collection["name"], config)
         for item in collection["items"]:
@@ -140,7 +148,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             except FetchError as e:
                 errors.append(str(e))
                 continue
-            meeting = find_meeting(store, body, item["date"], item["title"])
+            meeting = find_meeting(store, body, item["date"], item["title"], ambiguous)
             if meeting is None:
                 meeting = new_meeting_from_archive(store, item, body, stamp)
                 created += 1
@@ -151,7 +159,8 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     agendas = save_agendas(config, client, collections, store, storage, stamp, errors) if settings.get("agendas_since") else {}
     save_store(data_dir, store, config)
     return {"minutes_added": added, "meetings_created": created, "meetings_redated": redated, **agendas, **read,
-            "errors": errors}
+            # Minutes that more than one meeting of their board that day could go with: check these by hand.
+            "ambiguous_minutes": ambiguous, "errors": errors}
 
 
 # How many collections a run reads in full ([archive] max_collections_per_run): none in a daily run, whose window
@@ -451,6 +460,8 @@ def main() -> int:
     write_status(args.data, summaries)
     for summary in summaries:
         print(json.dumps(summary, indent=2))
+        for note in summary.get("ambiguous_minutes", []):
+            print(f"::warning::Minutes that more than one meeting could go with: {note}")
         for error in summary["errors"]:
             print(f"::warning::{error}")
     return 1 if failed else 0
@@ -473,6 +484,7 @@ def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = N
                               default=None),
         # False when a source couldn't be read at all: its count is the last run's, not this one's.
         "complete": not any(s.get("incomplete") for s in summaries),
+        "ambiguous_minutes": [a for s in summaries for a in s.get("ambiguous_minutes", [])],
         "errors": [e for s in summaries for e in s["errors"]],
     }
     save_json(meetings_dir(data_dir) / STATUS_FILE, status)

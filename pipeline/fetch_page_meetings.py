@@ -11,9 +11,15 @@ name to ("Policy Subcommittee" -> "School Committee Policy Subcommittee").
 Each run reads the page once, and each of [page_meetings.pages], a page of one
 board's meetings (Nashua's Board of Education has one for each committee). Agendas and minutes are saved as PDFs (a Drive
 file as Google gives it for download, a Google Doc as exported), newest
-meetings first, until a run has saved max_documents_per_run (default 60; a
-meeting's agenda and minutes are saved together, so it can go one over): the
-first run of a long year reads the rest on later runs. A Google Doc is edited in
+meetings first, until a run has downloaded max_documents_per_run files not
+saved before (default 60), saved or not: one that failed, or that was the file
+saved already at a new address, counts as one saved does; a saved Google Doc
+read again to see whether it changed doesn't (a meeting's agenda and minutes
+are read together, so a run can go one over). The first run of a long year
+reads the rest on later runs. A file that fails is tried on the next runs,
+three in all, then once a week (pipeline/revize.py Tries, kept in
+meetings/page_status.json as failed_files); three downloads in a row with no
+answer (the host down) leave the rest for the next run. A Google Doc is edited in
 place, so it is exported again while it can still change, as for a Finalsite
 board (pipeline/fetch_finalsite_meetings.py); a Drive file's address names
 one file, which isn't read again. An agenda or minutes posted as a web page,
@@ -72,8 +78,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pipeline import agenda_minutes, apptegy, linkpage, meeting_reader
-from pipeline.fetch_finalsite_meetings import update_documents
+from pipeline import agenda_minutes, apptegy, linkpage, meeting_reader, revize
+from pipeline.fetch_finalsite_meetings import DOWN_AFTER, update_documents
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import merge, slugify, unique_slug
 from pipeline.filelist import title_for
@@ -190,22 +196,26 @@ def read(job: Run) -> dict:
         meeting["last_seen"] = stamp
         listed.add(meeting["id"])
 
-    counts = {"added": 0, "changed": 0, "checked": 0}
+    counts = {"added": 0, "changed": 0, "checked": 0, "downloads": 0, "down": 0, "down_retries": 0}
     limit, waiting = settings.get("max_documents_per_run", 60), Waiting()
+    tries = revize.Tries(previous.get("failed_files"), today)
+    errors += tries.notes
     for meeting in sorted(store.values(), key=lambda m: (m["date"], m["id"]), reverse=True):
         if meeting.get("source") != linkpage.SOURCE or meeting["date"] < since:
             continue
         # An upcoming meeting no longer on the page was most likely called off or moved.
         if meeting["id"] not in listed and meeting["date"] >= today and meeting.get("listed", True):
             merge(meeting, {"listed": False}, stamp, track=True)
-        if counts["added"] + counts["changed"] >= limit:
+        # Rechecks of saved Docs don't count: they are bounded by recheck_days, and would hold up the backlog.
+        if counts["downloads"] - counts["checked"] >= limit or counts["down"] >= DOWN_AFTER:
             waiting.add(meeting["date"], sum(1 for kind, field in (("agenda", "agendas"), ("minutes", "minutes"))
                                              if meeting.get(f"{kind}_url") and not meeting.get(field)
-                                             and not (kind == "agenda" and meeting["status"] == "cancelled")))
+                                             and not (kind == "agenda" and meeting["status"] == "cancelled")
+                                             and not tries.given_up(meeting[f"{kind}_url"])))
             continue
         # Saved as posted by whoever posts its page ("the Manchester School District website").
         update_documents(client, meeting, storage, {**settings, "source_name": meeting.get("source_name") or settings["source_name"]},
-                         today, recent, stamp, counts, errors)
+                         today, recent, stamp, counts, errors, tries)
 
     status = {
         "updated_at": stamp,
@@ -214,12 +224,15 @@ def read(job: Run) -> dict:
         "documents_added": counts["added"],
         "documents_changed": counts["changed"],
         "documents_rechecked": counts["checked"],
+        "downloads": counts["downloads"],
         **waiting.status("documents"),
         "requests": getattr(client, "request_count", None),
         # Entries with a document but no date, or no board, or another body's name: add the board to
         # [page_meetings.bodies] if it's one.
         **new_names("unrecognized", unrecognized, previous),
         "errors": errors,
+        # Each file that failed, with its tries (revize.Tries): one given up isn't asked for again until a week on.
+        "failed_files": tries.kept(),
         # Where each short link on the pages leads, so it isn't asked again.
         "short_links": dict(sorted(short_links.used.items())),
         # The minutes each agenda links ([page_meetings] minutes_in_agenda), so a packet isn't read again.

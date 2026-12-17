@@ -99,6 +99,37 @@ def test_minutes_attach_to_recorded_meeting(config, tmp_path):
     assert not any(m.get("source") == "archive" and m["date"] == "2026-09-28" for m in load(tmp_path).values())
 
 
+def test_minutes_go_with_the_meeting_that_took_place():
+    """Of a board's meetings on the minutes' day, one called off or taken off its listing is passed over, wherever it
+    is in the store; two that could both be its are reported, and the first taken."""
+    def meeting(meeting_id, **fields):
+        return {"id": meeting_id, "date": "2026-09-28", "body": "Planning Board", "title": "Planning Board",
+                "status": "scheduled", "listed": True, **fields}
+
+    store = {"cancelled": meeting("cancelled", status="cancelled"), "postponed": meeting("postponed", status="postponed"),
+             "removed": meeting("removed", listed=False), "doubtful": meeting("doubtful", correction={"doubtful": True}),
+             "held": meeting("held")}
+    ambiguous = []
+    assert fetch_minutes.find_meeting(store, "Planning Board", "2026-09-28", "September 28, 2026", ambiguous)["id"] == "held"
+    assert ambiguous == []
+    # None held: the first is still its meeting, as before, and reported.
+    del store["held"]
+    assert fetch_minutes.find_meeting(store, "Planning Board", "2026-09-28", "September 28, 2026", ambiguous)["id"] == "cancelled"
+    assert len(ambiguous) == 1
+    ambiguous = []
+    store["second"], store["third"] = meeting("second"), meeting("third")
+    assert fetch_minutes.find_meeting(store, "Planning Board", "2026-09-28", "September 28, 2026", ambiguous)["id"] == "second"
+    assert len(ambiguous) == 1 and "second" in ambiguous[0] and "third" in ambiguous[0]
+    # A listing says "rescheduled" of the meeting on its new day too: that one isn't passed over for a cancelled one.
+    moved = {"cancelled": meeting("cancelled", status="cancelled"), "moved": meeting("moved", status="rescheduled")}
+    ambiguous = []
+    assert fetch_minutes.find_meeting(moved, "Planning Board", "2026-09-28", "September 28, 2026", ambiguous)["id"] == "moved"
+    assert ambiguous == []
+    # A subcommittee's minutes still go with its subcommittee's meeting first.
+    store["sub"] = meeting("sub", title="Planning Board Subcommittee", status="cancelled")
+    assert fetch_minutes.find_meeting(store, "Planning Board", "2026-09-28", "Subcommittee September 28", [])["id"] == "sub"
+
+
 def test_minutes_summary_records_decisions(config, tmp_path):
     fetch_minutes.run(config, FakeCityClient(), tmp_path, now=FETCHED_AT)
     client = FakeAnthropic()
