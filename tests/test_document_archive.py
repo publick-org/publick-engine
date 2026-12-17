@@ -468,6 +468,78 @@ def test_main_writes_its_summary_where_asked(tmp_path, bucket, monkeypatch):
     assert written["more_now"] is False and "errors" in written
 
 
+def test_a_run_sent_sigterm_saves_what_it_archived_and_exits_143(tmp_path, bucket, monkeypatch):
+    """A worker stops the run with SIGTERM (a Spot instance taken back): Python's own would end it without saving."""
+    import os
+    import signal
+    monkeypatch.setattr(archive, "SAVE_EVERY", 2)
+    files, store = five_agendas()
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    monkeypatch.setattr(archive.archive_listing, "due", lambda *a: False)
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: None)
+    monkeypatch.setattr(archive, "load_config", lambda name: town())
+    stopping = Client(files)
+    real_get = stopping.get
+
+    def get(url):
+        if url.endswith("a2"):
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_get(url)
+    stopping.get = get
+    monkeypatch.setattr(archive, "vendor_client", lambda *a, **k: stopping)
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            archive.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert stopped.value.code == 143
+    # What it archived before the signal is saved as it stops, the last since the last save included.
+    assert len(bucket.manifest("2026")["documents"]) == 3
+
+
+def test_an_archive_only_towns_listing_is_read_again_weekly_and_kept_as_it_goes(tmp_path, bucket, monkeypatch):
+    config = town(since="2025-01-01")
+    monkeypatch.setattr(archive, "load_config", lambda name: config)
+    earlier = {"format": archive.archive_listing.FORMAT, "listed_from": "2025-01-01", "steps": {}, "links": []}
+    monkeypatch.setattr(archive.ArchiveStore, "read_listing", lambda self: earlier)
+    asked, given = [], {}
+
+    def due(listing, since, now, config_, relist_days=None):
+        asked.append(relist_days)
+        return True
+
+    def list_documents(*args, **kwargs):
+        given.update(kwargs)
+        return {**earlier, "complete": True}
+    monkeypatch.setattr(archive.archive_listing, "due", due)
+    monkeypatch.setattr(archive.archive_listing, "list_documents", list_documents)
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text("{}")   # no meetings of its own: no daily run
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
+    assert archive.main() == 0
+    assert asked == [archive.archive_listing.RELIST_DAYS] and given["relist_days"] == asked[0]
+    assert given["write"].__func__ is archive.ArchiveStore.write_listing
+    # A town with a daily run of its own: never again once done, unless its config says.
+    files, store = five_agendas()
+    monkeypatch.setattr(archive, "vendor_client", lambda *a, **k: Client(files))
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps(store))
+    assert archive.main() == 0 and asked[-1] is None
+    config["document_archive"]["relist_days"] = 14
+    assert archive.main() == 0 and asked[-1] == 14
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, "7", True])
+def test_relist_days_must_be_a_whole_number_of_days(value):
+    with pytest.raises(ValueError, match="relist_days"):
+        archive.relist_days({"relist_days": value}, {})
+    assert archive.relist_days({}, {}) == archive.archive_listing.RELIST_DAYS
+    assert archive.relist_days({}, {"1": {}}) is None
+    assert archive.relist_days({"relist_days": 3}, {"1": {}}) == 3
+
+
 def test_no_backfill_without_hours(tmp_path, bucket):
     # A run by hand, without --hours: max_documents.
     files, store = five_agendas()

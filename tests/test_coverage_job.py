@@ -223,11 +223,41 @@ def test_unreadable_holdings_stop_the_night_past_a_share(tmp_path):
 
 def test_a_night_runs_once(tmp_path):
     client = bucket(**{"switches.json": b"{}"})
-    run(client, tmp_path)
+    first, _ = run(client, tmp_path)
     state = client.objects[("coverage", "state/ma.json")]
     summary, problems = run(client, tmp_path)       # a retry after the state was written: nothing done
-    assert summary == {"done_already": True} and "today already" in problems[0]
+    # But the search files: the run before may have stopped while building them, after the state was saved.
+    assert summary == {"done_already": True, "search_towns": first["search_towns"]} and "today already" in problems[0]
+    assert first["search_towns"] == {"gloucester-ma": "https://files.example/g/archive/"}
     assert client.objects[("coverage", "state/ma.json")] == state
+
+
+def test_a_retried_night_still_builds_the_state_search(tmp_path, monkeypatch):
+    import boto3
+
+    from pipeline import state_search_job
+    client = bucket(**{"switches.json": b"{}"})
+    places = {"2526150": {"site_town": "gloucester-ma", "site": "https://g.org",
+                          "archive": "https://files.example/g/archive/"}}
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: client)
+    monkeypatch.setattr(job, "sites", lambda *a, **k: places)
+    monkeypatch.setattr(job, "network_archive", lambda network: ("https://files.example", "2025-01-01"))
+    monkeypatch.setattr(job, "http_json", lambda url: (holdings(), None))
+    built = []
+
+    def night(state, towns, staging, work, now, problems, allow_remove=0):
+        built.append(towns)
+        return {"kind": "delta"}
+    monkeypatch.setattr(state_search_job, "night", night)
+    rows = tmp_path / "municipalities.csv"
+    rows.write_text("state,name,kind,geoid,geo_type,population\n"
+                    + "".join(f"{r['state']},{r['name']},{r['kind']},{r['geoid']},{r['geo_type']},{r['population']}\n"
+                              for r in ROWS))
+    argv = ["MA", "--municipalities", str(rows), "--network", str(tmp_path), "--bucket", "coverage",
+            "--documents-bucket", "documents", "--today", TODAY.isoformat(), "--state-search"]
+    assert job.main(argv) == 0
+    assert job.main(argv) == 0                      # the retry: the state isn't merged again, the search is built
+    assert built == [{"gloucester-ma": "https://files.example/g/archive/"}] * 2
 
 
 def test_a_night_that_stops_part_way_runs_again_from_the_same_state(tmp_path):

@@ -126,6 +126,7 @@ import shlex
 import html
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -976,6 +977,29 @@ def backfill_per_run(settings: dict) -> int:
     return ceiling
 
 
+def relist_days(settings: dict, store: dict) -> int | None:
+    """The days after which the listing pass reads a town's listings again once each step has ended ok
+    (archive_listing.step_due): [document_archive] relist_days, a whole number of days from 1; without it,
+    archive_listing.RELIST_DAYS for a town whose data holds no meetings (an archive-only town, whose new documents
+    only the listing pass finds), and None (never) for one whose daily run brings them. Anything else is a
+    ValueError, raised before the night's work starts."""
+    days = settings.get("relist_days")
+    if days is None:
+        return None if store else archive_listing.RELIST_DAYS
+    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+        raise ValueError(f"[{TABLE}] relist_days is a whole number of days from 1, not {days!r}.")
+    return days
+
+
+def stopped(signum, frame) -> None:
+    """SIGTERM (a worker stopping the run: a Spot instance taken back, its hours run over) as SystemExit, so what's
+    archived since the last save is saved (run()) and the listing pass keeps what it read (archive_listing.
+    list_documents()) on the way out; Python's own SIGTERM ends the process without either. A second one ends it
+    at once."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    raise SystemExit(128 + signum)
+
+
 def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime, max_documents: int,
         deadline: float | None = None, skip_vendors: tuple[str, ...] = (), listing: dict | None = None,
         records=None, max_texts: int | None = None, recordings: dict | None = None, site: dict | None = None,
@@ -1547,6 +1571,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.archive_only and not (args.verify and args.municipalities):
         parser.error("--archive-only needs --verify and --municipalities")
+    signal.signal(signal.SIGTERM, stopped)
     try:
         archive_only = json.loads(args.archive_only.read_text(encoding="utf-8")) if args.archive_only else None
     except (OSError, ValueError) as e:
@@ -1576,18 +1601,19 @@ def main() -> int:
     try:
         skip_vendors = tuple(gate_slug(v) for v in args.skip_vendors.split(",") if v.strip())
         archive = ArchiveStore(storage, config["site"]["user_agent"])
+        store, since = load_store(args.data), str(config[TABLE]["since"])
         try:
             withheld = withheld_shas(config)
             backfill_per_run(config[TABLE])
+            relist = relist_days(config[TABLE], store)
         except ValueError as e:
             print(f"::error::{config['slug']}: {e}")
             return 1
         # A document's text withheld, or given again, at the start of the night and in the search file at once: not
         # after the listing pass and the night's downloads.
         took_down = take_down(archive, config, withheld, now)
-        store, since = load_store(args.data), str(config[TABLE]["since"])
         listing = archive.read_listing()
-        if archive_listing.due(listing, since, now, config):
+        if archive_listing.due(listing, since, now, config, relist):
             # The town's listings read back to since (pipeline/archive_listing.py), within a share of the job's hours
             # (a first pass too: a step out of time keeps what it read, and goes on the next night), the rest being
             # tonight's downloads' and held documents' texts. The hosts the daily run holds back aren't asked, and a
@@ -1598,8 +1624,9 @@ def main() -> int:
                   flush=True)
             listing = archive_listing.list_documents(
                 args.town, CONFIG_DIR, args.data, config, store, since, now, listing, timeout, skip_vendors, held,
-                kept=archive.read_listing_kept(now), gate=gate,
-                keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now))
+                kept=archive.read_listing_kept(now), gate=gate, relist_days=relist,
+                keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now),
+                write=archive.write_listing)
             print("::endgroup::", flush=True)
             for name, step in listing["steps"].items():
                 if not step["ok"]:

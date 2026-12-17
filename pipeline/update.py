@@ -270,6 +270,12 @@ def pidfd_signal(fd: int, sig: int) -> None:
         pass
 
 
+# The most of its grace a step is given to save what it has when the run itself is stopped (an exception while it
+# runs: Ctrl-C, or a worker's SIGTERM as pipeline/document_archive.py raises it), not at its own time: a stopped
+# worker is killed soon after, and the run has its own saving to do after the step's.
+STOPPED_GRACE = 30
+
+
 def run_alone(cmd: list[str], env: dict, timeout: float | None, grace: float = 0.0) -> tuple[int | None, bool]:
     """Run a step's command: (its exit status, whether it was stopped at `timeout`). A step stopped is stopped with
     every process it started, so no child of it (a vendor gate's acquire still waiting for a turn, pipeline/http.py
@@ -285,15 +291,27 @@ def run_alone(cmd: list[str], env: dict, timeout: float | None, grace: float = 0
             # Its children held where they are (none takes a turn while it saves), by pidfd, so none is signalled
             # under an id freed and given to another process while the step unwinds; and the step asked to stop.
             held = hold_children(process.pid)
-            process.terminate()
             try:
-                process.wait(timeout=grace)
-                ended = True
-            except subprocess.TimeoutExpired:
-                pass
-            for fd in held:
-                pidfd_signal(fd, signal.SIGKILL)
-                os.close(fd)
+                process.terminate()
+                try:
+                    process.wait(timeout=grace)
+                    ended = True
+                except subprocess.TimeoutExpired:
+                    pass
+            except BaseException:
+                # The run itself stopped while the step saves: up to STOPPED_GRACE more to finish, then it's killed,
+                # and its held children with it (below), before the stop goes on.
+                try:
+                    process.wait(timeout=STOPPED_GRACE)
+                except subprocess.TimeoutExpired:
+                    pass
+                process.kill()
+                process.wait()
+                raise
+            finally:
+                for fd in held:
+                    pidfd_signal(fd, signal.SIGKILL)
+                    os.close(fd)
         if ended:
             # Gone, and its id may be another's by now. A child it started after its children were held and left
             # running isn't found: a step given a grace (a listing step, a dry run) starts none of its own.
@@ -312,7 +330,15 @@ def run_alone(cmd: list[str], env: dict, timeout: float | None, grace: float = 0
         process.wait()
         return None, True
     except BaseException:
-        # As subprocess.run: a step interrupted (Ctrl-C) is stopped, not left running.
+        # As subprocess.run: a step interrupted (Ctrl-C, the run's own stop) is stopped, not left running. One with a
+        # grace is asked to stop first, as at its time, and given up to STOPPED_GRACE of it to save what it has: a
+        # worker's stop reaches the whole process group, so it's most likely saving already.
+        if grace > 0 and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=min(grace, STOPPED_GRACE))
+            except subprocess.TimeoutExpired:
+                pass
         process.kill()
         process.wait()
         raise

@@ -13,7 +13,7 @@
   as does that of a town whose site is gone; more than
   HOLDINGS_FAILURE_SHARE of them stops the night.
 - From the coverage bucket (private): the previous state (state/<st>.json), refused where it isn't this version's,
-  ran today already (then it does nothing, and says so), or names towns the municipalities drop (coverage_state.check_previous()); the switches
+  ran today already (then it does nothing but build the state's search files again, and says so), or names towns the municipalities drop (coverage_state.check_previous()); the switches
   (switches.json, which must be there: without it every switched-off town would be switched on); and the
   observations not yet read (observations/<st>/..., each key not in the state's observations_read, the keys read
   that are still there). A file of observations that can't be read is named and passed over; so is a bad line.
@@ -363,11 +363,16 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
     previous_body = coverage.get(f"{STATE}/{st}.json")
     previous = json.loads(previous_body) if previous_body else None
     coverage_state.check_previous(previous, rows, allow_drop)
-    if previous and previous.get("generated_at") == today.isoformat():
-        # A night runs once: a second run (a retry after the state was written) would count it twice.
-        problems.append(f"{STATE}/{st}.json was written today already: nothing done")
-        return {"done_already": True}
     off = (switches or {}).get("off") or {}
+    if previous and previous.get("generated_at") == today.isoformat():
+        # A night runs once: a second run (a retry after the state was written) would count it twice. Its search
+        # files are built all the same (main()): the run before may have been stopped while building them, after
+        # the state was saved, and a build from the same towns is the same files. The towns are tonight's: the
+        # state written today is the one they were listed from.
+        problems.append(f"{STATE}/{st}.json was written today already: nothing done but the state's search")
+        towns_list = archive_only_mod.towns(previous, rows, since or "", today)
+        return {"done_already": True,
+                "search_towns": state_search_job.towns_of(places, towns_list, public_url, off)}
     holdings, failed = fetch_holdings({g: p for g, p in places.items() if g not in off}, get, problems)
     if len(failed) > max(1, (len(holdings) + len(failed)) * HOLDINGS_FAILURE_SHARE):
         raise coverage_state.InputError(f"{len(failed)} of {len(holdings) + len(failed)} towns' holdings can't be read")
