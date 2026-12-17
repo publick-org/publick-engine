@@ -1179,6 +1179,40 @@ def test_a_translation_that_cant_be_read_counts_as_a_try(tmp_path, monkeypatch):
                               translate.glossary.entries(config))
 
 
+def test_a_translation_that_times_out_every_run_counts_as_a_try(tmp_path, monkeypatch):
+    """A request that timed out, or lost its connection while waiting, may have been answered and paid for: it counts
+    against ATTEMPTS, so one that times out every run isn't sent again on every run. One the API refused (a 5xx)
+    wasn't paid for, and doesn't count."""
+    import anthropic
+    import httpx2
+    config = spanish_town(tmp_path)
+    summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)
+    sha, record = next(iter(translations(tmp_path).items()))
+    english = english_of(tmp_path, sha)
+    (tmp_path / "summaries" / "es" / f"{sha}.json").unlink()
+    kind, meeting, doc, _ = next(d for d in summarize.summarized_documents(tmp_path) if d[2]["sha256"] == sha)
+    terms = translate.glossary.entries(config)
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    overloaded = anthropic.InternalServerError("Overloaded", response=httpx2.Response(529, request=request), body=None)
+
+    def failing(error):
+        def create(client, **params):
+            raise error
+        return create
+
+    monkeypatch.setattr(translate, "create", failing(overloaded))
+    with pytest.raises(anthropic.InternalServerError):
+        translate.make(FakeAnthropic(), config, tmp_path, "es", kind, meeting, doc, english, FETCHED_AT,
+                       lambda usage, prices: 0.0)
+    assert translate.failed_tries(tmp_path, "es", sha, english, kind, terms) == 0
+    monkeypatch.setattr(translate, "create", failing(anthropic.APITimeoutError(request=request)))
+    for _ in range(translate.ATTEMPTS):
+        assert not translate.done(tmp_path, "es", sha, english, kind, terms)
+        with pytest.raises(anthropic.APITimeoutError):
+            translate.make(FakeAnthropic(), config, tmp_path, "es", kind, meeting, doc, english, FETCHED_AT,
+                           lambda usage, prices: 0.0)
+    assert translate.done(tmp_path, "es", sha, english, kind, terms)
+
 def test_translations_failed_for_good_are_tried_with_a_new_glossary_over_several_days(tmp_path):
     """A glossary change gives every translation that failed for good its tries again: each on a day of its own
     out of GLOSSARY_RETRY_DAYS, the same day however often the runs ask, so a network's runs don't send them all

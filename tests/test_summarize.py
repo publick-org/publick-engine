@@ -1629,6 +1629,14 @@ def test_a_summarys_usage_keeps_its_cached_input():
     assert summarize.cost(usage, HAIKU) == pytest.approx(((1000 + summarize.CACHE_READ * 5000) * 0.1 + 400 * 0.5) / 1e6)
 
 
+def test_a_cache_read_is_priced_at_its_models_share():
+    """Claude Sonnet 5.5's and Opus 5.5's cache reads are 0.05 of the input price; any other model's, 0.1."""
+    usage = {"input_tokens": 1000, "output_tokens": 0, "cache_read_input_tokens": 100_000}
+    for model, share in (("claude-sonnet-5-5", 0.05), ("claude-opus-5-5", 0.05), ("claude-haiku-5-5", 0.1),
+                         ("claude-sonnet-5", 0.1), (None, 0.1)):
+        settings = {"input_price": 2.0, "output_price": 10.0, **({"model": model} if model else {})}
+        assert summarize.cost(usage, settings) == pytest.approx((1000 + share * 100_000) * 2.0 / 1e6), model
+
 def test_the_note_for_a_document_given_up_on():
     assert summarize.not_tried_again(summarize.MAX_TRIES - 1) == ""
     assert summarize.not_tried_again(summarize.MAX_TRIES) == f"; not tried again after {summarize.MAX_TRIES} tries"

@@ -109,7 +109,7 @@ def test_a_cut_off_summary_is_counted_and_paid_for():
     fake = client({"low": 1}, {"low": {"doc-0": succeeded(minutes(RIGHT[:1]), stop_reason="max_tokens"),
                                        "doc-1": succeeded(minutes(RIGHT[4:5]))}})
     batches = evaluate_batch.send_and_wait(fake, DOCUMENTS, PDFS, "claude-sonnet-5", ["low"], 600, sleep=lambda s: None)
-    t = evaluate_batch.totals(evaluate_batch.collect(fake, DOCUMENTS, PDFS, batches, evaluate.DEFAULT_PRICES)[0]["results"])
+    t = evaluate_batch.totals(evaluate_batch.collect(fake, DOCUMENTS, PDFS, batches, evaluate.PRICES["claude-sonnet-5"])[0]["results"])
     assert t["stopped"] == 1 and t["cost"] > 0
 
 
@@ -121,7 +121,7 @@ def test_a_batch_not_ended_in_time_is_cancelled_and_what_it_finished_counted():
                                            clock=lambda: next(clock), sleep=lambda s: None)
     assert fake.messages.batches.cancelled == ["batch-low"]
     assert batches["low"] == {"id": "batch-low", "seconds": None, "cancelled": True}
-    runs = evaluate_batch.collect(fake, DOCUMENTS, PDFS, batches, evaluate.DEFAULT_PRICES)
+    runs = evaluate_batch.collect(fake, DOCUMENTS, PDFS, batches, evaluate.PRICES["claude-sonnet-5"])
     t = evaluate_batch.totals(runs[0]["results"])
     assert t["failed"] == 1 and t["cost"] > 0
     assert "not ended after 5 min (cancelled)" in evaluate_batch.report(runs, DOCUMENTS, "claude-sonnet-5", 300)

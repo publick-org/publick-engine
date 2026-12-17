@@ -225,8 +225,9 @@ def seconds_text(side: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     import json
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--effort", choices=evaluate.EFFORTS, help="default: none sent (the model's own), as a run sends it")
+    parser.add_argument("--model", default=evaluate.default_model(), help="default: the network's, else " + DEFAULT_MODEL)
+    parser.add_argument("--effort", choices=evaluate.EFFORTS, default=evaluate.default_effort(),
+                        help="default: the network's, as a run sends it, else none sent (the model's own)")
     parser.add_argument("--input-price", type=float, help="dollars per million tokens (default: the model's in "
                         "pipeline/evaluate.py's PRICES)")
     parser.add_argument("--output-price", type=float)

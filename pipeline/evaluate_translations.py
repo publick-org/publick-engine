@@ -18,8 +18,8 @@ The run fails (exit status 1) when it misses one of the set's thresholds: the sh
 that pass after the correction (passed), the share of gold terms kept (gold_terms), and the most
 summaries cut off or refused (stopped).
 
-The models are the town's (its [summaries] translation_model and translation_review_model, or
-translate.py's defaults) unless --model (the translator) and --review-model (the reviewer) say
+The models are the town's (its [summaries] translation_model and translation_review_model, the
+network's defaults file's when PUBLICK_NETWORK_DEFAULTS names it, or translate.py's defaults) unless --model (the translator) and --review-model (the reviewer) say
 otherwise, each with its effort (--effort, --review-effort) and, for a model not in
 pipeline/evaluate.py's PRICES, its prices.
 
@@ -121,7 +121,10 @@ def towns_of(the_set: dict) -> dict:
 
 
 def network_summaries(the_set: dict) -> dict:
-    return the_set.get("summaries") or the_set.get("config", {}).get("summaries", {})
+    """The set's [summaries] table, with the network's as it is now over it when PUBLICK_NETWORK_DEFAULTS names
+    its defaults file (pipeline/evaluate.py's network_settings()): the models the network's towns run."""
+    return {**(the_set.get("summaries") or the_set.get("config", {}).get("summaries", {})),
+            **minutes_set.network_settings()}
 
 
 def models(the_set: dict, model: str | None = None, effort: str | None = None, prices: dict | None = None,

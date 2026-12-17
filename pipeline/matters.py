@@ -806,8 +806,9 @@ TOKENS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache
 
 
 def prices_of(model: str | None) -> dict:
-    """A model's list prices (pipeline/evaluate.py PRICES), or HIGHEST_PRICES for one the engine doesn't know."""
-    return evaluate.PRICES.get(model or "") or HIGHEST_PRICES
+    """A model's list prices (pipeline/evaluate.py PRICES), or HIGHEST_PRICES for one the engine doesn't know; with
+    the model, whose share of the input price a cache read costs (summarize.cost())."""
+    return {**(evaluate.PRICES.get(model or "") or HIGHEST_PRICES), "model": model}
 
 
 def paid(response) -> tuple[dict, float, str]:

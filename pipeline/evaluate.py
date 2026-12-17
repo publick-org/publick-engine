@@ -36,8 +36,10 @@ Everything else is for a person to weigh.
     ANTHROPIC_API_KEY=... python -m pipeline.evaluate --set batch [--efforts low,medium,high] [--json FILE]   # as a batch, by effort
     ANTHROPIC_API_KEY=... python -m pipeline.evaluate --set shadow [--model MODEL] [--effort EFFORT] [--json FILE]   # real summaries made again
 
-A model in PRICES needs no prices; another needs --input-price and --output-price. Without --effort,
-the model's default, as a town's run sends it. The JSON (--json) has the model, the effort, the
+Without --model and --effort, the network's: its defaults/network.toml [summaries] model and effort, at its
+prices, when PUBLICK_NETWORK_DEFAULTS names that file (network_settings()); else DEFAULT_MODEL, with no
+effort sent (the model's own). A model in PRICES needs no prices; another needs --input-price and
+--output-price. The JSON (--json) has the model, the effort, the
 prices, the totals, and each document's result, so two runs can be compared. With PUBLICK_HIDE_COSTS
 set (a run whose log is public), the report and the JSON leave out what the run cost.
 """
@@ -56,7 +58,11 @@ from pathlib import Path
 from pipeline import evaluate_short_headlines as short_headlines, factcheck, summarize
 
 SET = Path(__file__).resolve().parent.parent / "evals" / "minutes.json"
-DEFAULT_MODEL = "claude-sonnet-5"
+# The model a run uses when neither --model nor the network's settings (NETWORK_DEFAULTS_ENV) name one.
+DEFAULT_MODEL = "claude-haiku-5-5"
+# The network's defaults/network.toml, whose [summaries] give the model, effort and prices a run uses where they
+# aren't given: those the network's towns run with (network_settings()).
+NETWORK_DEFAULTS_ENV = "PUBLICK_NETWORK_DEFAULTS"
 # Set for a run whose report goes to a public log (the network's Evaluate workflow): the reports and their
 # JSON (this module's and the other sets') leave out what the run cost. Tokens and the models' list prices,
 # which this code gives anyway, stay.
@@ -86,13 +92,11 @@ def without_costs(data):
         return [without_costs(v) for v in data]
     return data
 
-# Dollars per million tokens, as the towns' [summaries] give them for the default model.
-DEFAULT_PRICES = {"input_price": 2.0, "output_price": 10.0}
 # The models' list prices, dollars per million tokens, for a run that doesn't give them. Claude Haiku
 # 5.5 is priced higher for a request whose prompt is over 100,000 tokens (summarize.cost()): a long
 # document's summary, whose every page is read as text and as an image, can be.
 PRICES = {
-    "claude-sonnet-5": DEFAULT_PRICES,
+    "claude-sonnet-5": {"input_price": 2.0, "output_price": 10.0},
     "claude-sonnet-5-5": {"input_price": 2.0, "output_price": 10.0},
     "claude-opus-5-5": {"input_price": 4.0, "output_price": 20.0},
     "claude-haiku-5-5": {"input_price": 0.1, "output_price": 0.5,
@@ -202,15 +206,41 @@ def planted(record: dict, pages: list[str] | None, passed: list[int]) -> tuple[i
     return count, caught
 
 
+def network_settings() -> dict:
+    """The [summaries] table of the network's defaults/network.toml, as NETWORK_DEFAULTS_ENV names it; {} when
+    it names none."""
+    path = os.environ.get(NETWORK_DEFAULTS_ENV)
+    if not path:
+        return {}
+    import tomllib
+    try:
+        return tomllib.loads(Path(path).read_text(encoding="utf-8")).get("summaries", {})
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"{NETWORK_DEFAULTS_ENV} names {path}, which can't be read: {e}") from e
+
+
+def default_model() -> str:
+    """The model a run uses when it isn't given one: the network's (network_settings()), else DEFAULT_MODEL."""
+    return network_settings().get("model") or DEFAULT_MODEL
+
+
+def default_effort() -> str | None:
+    """The effort a run uses when it isn't given one: the network's, else None (none sent: the model's own)."""
+    return network_settings().get("effort")
+
+
 def prices_for(model: str, input_price: float | None = None, output_price: float | None = None) -> dict:
-    """The model's prices: those given, else its list prices (PRICES), with its long-prompt prices if it has
-    them."""
-    listed = PRICES.get(model, {})
+    """The model's prices: those given, else the network's for the model it runs (network_settings()), else its
+    list prices (PRICES), with its long-prompt prices if it has them; and the model, whose share of the input
+    price a cache read costs (summarize.cost())."""
+    network = network_settings()
+    listed = {**PRICES.get(model, {}), **({k: network[k] for k in summarize.PRICES + ("long_prompt_tokens",)
+                                           if k in network} if network.get("model") == model else {})}
     prices = {**listed, **{k: v for k, v in (("input_price", input_price), ("output_price", output_price))
                            if v is not None}}
     if "input_price" not in prices or "output_price" not in prices:
         raise SystemExit(f"No list prices for {model}: give --input-price and --output-price")
-    return prices
+    return {**prices, "model": model}
 
 
 class Recorder:
@@ -575,9 +605,10 @@ def main() -> int:
         sys.argv[1:] = rest
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", help="the one document of the set to run (its name)")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--effort", choices=EFFORTS, help="for the summaries and the scan's transcription "
-                        "(default: none sent, the model's own, as a town's run sends them)")
+    parser.add_argument("--model", default=default_model(), help="default: the network's, else " + DEFAULT_MODEL)
+    parser.add_argument("--effort", choices=EFFORTS, default=default_effort(),
+                        help="for the summaries and the scan's transcription (default: the network's, else none "
+                        "sent, the model's own)")
     parser.add_argument("--input-price", type=float, help="dollars per million tokens (default: the model's in PRICES)")
     parser.add_argument("--output-price", type=float)
     parser.add_argument("--json", type=Path, help="also save every result here")
