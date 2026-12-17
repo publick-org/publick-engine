@@ -95,6 +95,12 @@ CAP_KEYS = ("max_documents_per_run", "max_pages_per_run", "max_minutes_per_run",
 NOT_CAPS = ("max_per_run", "backfill_per_run", "max_cost_per_run", "max_days", "max_age_days", "max_texts_per_run", "max_days_per_request",
             "max_run_minutes", "max_history_requests")
 CAP = 100_000
+# A reader that adds what it read to its store only at its run's end, and is read holding a vendor's one turn (its
+# step stopped after TURN_STEP_SECONDS, and saving nothing, since it holds nothing yet): its caps are set to what fits
+# a turn instead of lifted, so the step ends within it and saves what it read. The pass's kept store carries those
+# meetings to the next pass, which goes on from them. Rhode Island's Open Meetings portal (pipeline/
+# fetch_opengov_meetings.py: a page a meeting, 5 seconds apart, after its whole history's feeds).
+TURN_CAPS = {"opengov_meetings": 25}
 # The tables meeting readers read: the city's listings, the Archive Center's minutes, and each meeting source's own
 # (pipeline/meeting_sources.py, the one place sources are named).
 READER_TABLES = ("meetings", "archive", *(s.table for s in meeting_sources.SOURCES))
@@ -179,6 +185,8 @@ def open_window(config: dict, since: str) -> dict:
     for name in READER_TABLES:
         if isinstance(opened.get(name), dict):
             walk(opened[name], True)
+            if name in TURN_CAPS:
+                opened[name].update({key: TURN_CAPS[name] for key in CAP_KEYS})
     return opened
 
 
@@ -270,6 +278,21 @@ def scratch_copy(config_dir: Path, data_dir: Path, into: Path) -> Path:
         if blocked:
             (meetings_dir(copied / "data") / path.name).write_text(json.dumps(blocked), encoding="utf-8")
     return copied
+
+
+def left_more(folder: Path, before: dict[str, float], cap: int) -> bool:
+    """Whether a capped reader's status (written since before, their times) left meetings unread (unread) or used its
+    whole cap of documents (documents_added)."""
+    for path in folder.glob("*status.json"):
+        if before.get(path.name) == path.stat().st_mtime:
+            continue
+        try:
+            status = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(status, dict) and (status.get("unread") or (status.get("documents_added") or 0) >= cap):
+            return True
+    return False
 
 
 def status_errors(folder: Path, before: dict[str, float]) -> list[str]:
@@ -424,7 +447,8 @@ def ran_days_ago(step: dict, now: datetime, days: int) -> bool:
 def step_due(step: dict | None, now: datetime, version: int = 1, relist_days: int | None = None) -> bool:
     """Whether a step of the pass is to run: never run, run at an earlier version than its reader's now (version,
     step_version()), stopped for time or with the run (it runs again the next night, going on from what it read,
-    unless MAX_TIMEOUTS nights running listed nothing new), failed RELIST_DAYS or more ago (a host that refused it
+    unless MAX_TIMEOUTS nights running listed nothing new), ended with more to read (a reader capped to its turn),
+    failed RELIST_DAYS or more ago (a host that refused it
     isn't asked nightly), or, with relist_days (a town with no daily run of its own), ended ok relist_days or more
     ago."""
     if not step:
@@ -434,7 +458,7 @@ def step_due(step: dict | None, now: datetime, version: int = 1, relist_days: in
         if not isinstance(ran, int) or ran < version:
             return True
         return relist_days is not None and ran_days_ago(step, now, relist_days)
-    if step.get("not_run") or step.get("stopped") or (step.get("timed_out")
+    if step.get("not_run") or step.get("stopped") or step.get("more") or (step.get("timed_out")
                                                       and step.get("timeouts", 1) < MAX_TIMEOUTS):
         return True
     return ran_days_ago(step, now, RELIST_DAYS)
@@ -579,7 +603,7 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                 counted = {"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}
                 # The step's turns first: a wait for one is the pass's time too.
                 if (taken := turns(gate, [vendor] if vendor else sorted(step_hosts(source, config)))) is None:
-                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **counted,
+                    steps[source.name] = {"ok": False, "not_run": True, "more": True, "at": stamp, **counted,
                                           "error": f"not run: no turn free at {vendor or 'its hosts'} tonight"}
                     continue
                 try:
@@ -617,11 +641,18 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                                                                         else ", listing nothing more")
                     if timeouts >= MAX_TIMEOUTS:
                         error = f"{error}; {timeouts} nights running, so tried weekly from now"
+                # A reader capped to its turn (TURN_CAPS) that left meetings unread, or documents to save, ends with
+                # more to read: not done, so the next pass runs it again.
+                capped_out = error is None and source.table in TURN_CAPS and left_more(folder_now, before,
+                                                                                       TURN_CAPS[source.table])
+                if capped_out:
+                    error = "read what fits its turn; more to read, on the next pass"
                 version = step_version(source.name, config)
                 for item in links(listed, store, since, today):
                     found.setdefault(item["key"], item)
                 steps[source.name] = {"ok": error is None, "at": stamp, **({"version": version} if version > 1 else {}),
                                       **({"error": error} if error else {}),
+                                      **({"more": True} if capped_out or (timed_out and new) else {}),
                                       **({"timed_out": True, "timeouts": timeouts, "listed": new} if timed_out else {}),
                                       **({"warnings": len(warnings), "first_warnings": warnings[:3]} if warnings else {})}
                 running = None

@@ -1851,7 +1851,10 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         agendas = any(civicplus.collection_body(col["name"])[1] == "agendas" for col in site["archive"])
         c.table("archive", "Minutes from the city's Archive Center. Minutes for meetings on or after minutes_since are "
                 "collected" + (", and the agenda collections' agendas on or after agendas_since." if agendas else "."),
-                index="Archive.aspx", minutes_since=since.isoformat(), **({"agendas_since": since.isoformat()} if agendas else {}))
+                index="Archive.aspx", minutes_since=since.isoformat(), **({"agendas_since": since.isoformat()} if agendas else {}),
+                # [meetings] names no CivicPlus site where a portal is the town's only reader: the Archive Center's is
+                # given here (pipeline/fetch_minutes.py).
+                **({"base_url": base} if portal_only else {}))
         c.fill_in(5, "[archive.aliases], the Archive Center's collection names for boards the calendar names otherwise.")
 
     board = school_board(town)

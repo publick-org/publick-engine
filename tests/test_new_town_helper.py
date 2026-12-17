@@ -1205,6 +1205,18 @@ def test_the_portals_table_needs_no_person():
     assert new_town.town_readers(town) == {"opengov"}
 
 
+def test_an_archive_center_beside_the_portal_alone_names_its_own_site():
+    # The portal is the town's only meeting reader, so [meetings] names no CivicPlus site: [archive] names it.
+    town = rhode_island_town("Bristol", opengov_pages("Bristol", "opengov_town_completed.xml"))
+    town.codes["kind"] = "town"
+    town.site["archive"] = [{"name": "Town Council Minutes", "id": 1}]
+    c = new_town.Config({})
+    new_town.config_meetings(c, town, "Town Council", date(2026, 1, 1), short=False)
+    config = tomllib.loads("\n".join(c.lines))
+    assert "base_url" not in config["meetings"]
+    assert config["archive"]["base_url"] == town.site["base_url"] == "https://www.bristolri.gov"
+
+
 def test_a_town_outside_rhode_island_isnt_asked_of_the_portal():
     pages = opengov_pages("Warren")
     town = new_town.NewTown("Warren", "VT", "https://www.warrenri.gov", today=OPENGOV_TODAY)

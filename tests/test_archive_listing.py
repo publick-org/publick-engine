@@ -39,10 +39,74 @@ def test_each_readers_since_is_opened_back(table):
                       "max_minutes_per_run": 20}}
     opened = listing.open_window(config, "2025-01-01")[table]
     assert (opened["since"], opened["minutes_since"], opened["agendas_since"]) == ("2025-01-01",) * 3
-    # Every cap a reader reads is lifted, whether the town set it or the reader's own default applies.
-    assert all(opened[key] == listing.CAP for key in listing.CAP_KEYS)
+    # Every cap a reader reads is lifted, whether the town set it or the reader's own default applies; a reader read
+    # holding a vendor's turn gets what fits the turn.
+    assert all(opened[key] == listing.TURN_CAPS.get(table, listing.CAP) for key in listing.CAP_KEYS)
     assert config[table] == {"since": "2026-07-01", "minutes_since": "2026-06-28", "agendas_since": "2026-08-01",
                              "max_minutes_per_run": 20}   # the town's own config is left as it was
+
+
+def test_the_portals_caps_fit_its_turn():
+    # Its pages and documents, each a request the reader's delay apart, and its feeds (three, each a quarter at a
+    # time for a whole history), within a turn less the time to save.
+    from pipeline import fetch_opengov_meetings, opengov
+    delay = fetch_opengov_meetings.READER.delay
+    feeds = 1 + 2 * len(opengov.quarters(date(2026, 12, 15)))
+    cap = listing.TURN_CAPS["opengov_meetings"]
+    assert (2 * cap + feeds) * delay * 1.5 <= listing.TURN_STEP_SECONDS - listing.STOP_GRACE
+
+
+def test_a_portal_step_capped_to_its_turn_ends_with_more_and_runs_again(tmp_path):
+    town = make_town(tmp_path)
+    portal = {"opengov_meetings": {"page_url": "https://opengov.sos.ri.gov", "prefix": "Warren", "every_body": True,
+                                   "since": "2025-01-01"}}
+    left = {"unread": {"7": {"date": "2025-03-04"}}}
+    plain = fake_steps({}, {})
+
+    def run_step(source, name, timeout, env, held, grace=0.0):
+        result = plain(source, name, timeout, env, held, grace)
+        if source.name == "Fetch Open Meetings portal meetings":
+            with open(f"{env['PUBLICK_TOWN_DIR']}/data/meetings/opengov_status.json", "w") as f:
+                json.dump(left, f)
+        return result
+    found = listing.list_documents("warren-ri", town / "config", town / "data", {"slug": "warren-ri", **portal}, {},
+                                   "2025-01-01", NOW, run_step=run_step)
+    step = found["steps"]["Fetch Open Meetings portal meetings"]
+    assert step["ok"] is False and step["more"] is True and "more to read" in step["error"]
+    assert found["complete"] is False and listing.step_due(step, NOW + timedelta(hours=1))
+    # Nothing left unread: it ends ok.
+    left = {"unread": {}, "documents_added": 2}
+    found = listing.list_documents("warren-ri", town / "config", town / "data", {"slug": "warren-ri", **portal}, {},
+                                   "2025-01-01", NOW, run_step=run_step)
+    assert found["steps"]["Fetch Open Meetings portal meetings"]["ok"] is True
+
+
+def test_a_step_with_more_to_read_is_due_the_next_pass():
+    step = {"ok": False, "more": True, "at": NOW.isoformat(), "error": "read what fits its turn"}
+    assert listing.step_due(step, NOW + timedelta(hours=1))
+    # A failure is not: it waits RELIST_DAYS.
+    assert not listing.step_due({"ok": False, "at": NOW.isoformat(), "error": "HTTP 500"}, NOW + timedelta(hours=1))
+
+
+def test_a_capped_reader_that_left_meetings_unread_has_more(tmp_path):
+    import json
+    folder = tmp_path / "meetings"
+    folder.mkdir()
+    (folder / "opengov_status.json").write_text(json.dumps({"unread": {}, "documents_added": 3}))
+    before = {p.name: p.stat().st_mtime for p in folder.glob("*status.json")}
+    # Not written by the step: not its.
+    (folder / "opengov_status.json").write_text(json.dumps({"unread": {"7": {}}}))
+    import os
+    os.utime(folder / "opengov_status.json", (1, 1))
+    assert listing.left_more(folder, before, 25) is True
+    (folder / "opengov_status.json").write_text(json.dumps({"unread": {}, "documents_added": 3}))
+    os.utime(folder / "opengov_status.json", (2, 2))
+    assert listing.left_more(folder, before, 25) is False
+    (folder / "opengov_status.json").write_text(json.dumps({"unread": {}, "documents_added": 25}))
+    os.utime(folder / "opengov_status.json", (3, 3))
+    assert listing.left_more(folder, before, 25) is True
+    # A status the step didn't write isn't read.
+    assert listing.left_more(folder, {"opengov_status.json": 3}, 25) is False
 
 
 def test_every_cap_the_pipeline_reads_is_known():
@@ -1056,6 +1120,8 @@ def test_a_listing_step_runs_holding_its_turn_or_waits_for_one(tmp_path):
     errors = [step["error"] for step in found["steps"].values()]
     assert seen == [] and any("no turn free" in e for e in errors)
     assert all("no turn free" in e or "wasn't run" in e for e in errors)
+    # Put off for a turn: more to read on the next pass.
+    assert all(step.get("more") for step in found["steps"].values() if "no turn free" in step["error"])
     assert all(listing.step_due(step, NOW + timedelta(days=1)) for step in found["steps"].values())
 
 

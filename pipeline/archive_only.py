@@ -25,7 +25,10 @@ that source switched off. Such a town has no folder in the network: what the arc
   where they name any. A portal the helper only guessed from the town's name (a CivicClerk, Legistar or PrimeGov
   name its homepage doesn't link) is dropped for a namesake, whose guess is as much the other's. A site the helper
   stops at (a browser check, a network block, a platform it doesn't set up), or that leaves no reader, gives no
-  config: NoConfig says why.
+  config: NoConfig says why. A Rhode Island town is the exception: every public body there files its meetings with
+  the state's Open Meetings portal, read by the town's name (pipeline/opengov.py), so where its website gives no
+  config (none known, a browser check, no reader), the portal alone does (from_portal()), if it lists the town's
+  bodies and the town's listed sources don't leave it out.
 
 The config holds what the helper could read: where the helper asks a person to check something (the boards a
 portal lists, a governing body it couldn't tell, committees posted under another's category), the archive takes it
@@ -251,13 +254,57 @@ def _keep_readers(found, town: dict) -> list[str]:
 
 def detect(town: dict, client, network: Path | None, today: date | None = None):
     """The helper's reading of the town's website (pipeline/new_town.py NewTown, after find_platform), with the
-    network's layers for its state; NoConfig where the helper stops or finds no meeting reader."""
+    network's layers for its state; NoConfig where the helper stops or finds no meeting reader, unless the state's
+    portal gives the town's meetings (from_portal())."""
     from pipeline import new_town as nt
-    from pipeline.http import FetchError, NetworkBlock
 
     if town["state"] not in nt.STATES:
         raise NoConfig(f"the helper doesn't know {town['state']}: it has no package in pipeline/states/")
-    found = nt.NewTown(town["name"], town["state"], website(town), today=today or datetime.now(timezone.utc).date())
+    today = today or datetime.now(timezone.utc).date()
+    try:
+        found = from_website(town, client, today)
+    except NoConfig as e:
+        found = from_portal(town, client, today)
+        if found is None:
+            raise
+        found.note(1, f"Its website gave no config ({e}): its meetings are read from the state's portal alone.")
+    if network is not None:
+        found.network, found.inherited = network, nt.inherited(network, found.state)
+    return found
+
+
+def from_portal(town: dict, client, today: date):
+    """A Rhode Island town's meetings from the state's Open Meetings portal alone, by its name, as the helper finds
+    them on a town's website (new_town.find_opengov): None for a town of another state, one the portal lists no body
+    of, or one whose listed sources name readers but not the portal's."""
+    from pipeline import new_town as nt
+    from pipeline import opengov
+
+    if town["state"] != "RI":
+        return None
+    named = {READERS.get(str(s.get("reader"))) for s in town.get("sources") or [] if s.get("reader")} - {None}
+    if named and "opengov" not in named:
+        return None
+    try:
+        url = website(town)
+    except NoConfig:
+        url = opengov.DASHBOARD
+    found = nt.NewTown(town["name"], town["state"], url, today=today)
+    found.codes["kind"] = town["kind"] if town.get("kind") in PLACE_KINDS else "town"
+    found.governing = None
+    # No website of its own read: the portal is the meetings' only address.
+    found.site.update(base_url=opengov.BASE, home="", platforms=[])
+    nt.find_opengov(found, client)
+    return found if "opengov" in found.site else None
+
+
+def from_website(town: dict, client, today: date):
+    """The helper's reading of the town's website alone: NoConfig where it stops or finds no reader its listed
+    sources name."""
+    from pipeline import new_town as nt
+    from pipeline.http import FetchError, NetworkBlock
+
+    found = nt.NewTown(town["name"], town["state"], website(town), today=today)
     found.codes["kind"] = town["kind"] if town.get("kind") in PLACE_KINDS else "town"
     found.governing = None
     try:
@@ -276,8 +323,6 @@ def detect(town: dict, client, network: Path | None, today: date | None = None):
     dropped = _keep_readers(found, town)
     if not nt.town_readers(found):
         raise NoConfig("no reader the helper found is one its listed sources name: " + "; ".join(dropped))
-    if network is not None:
-        found.network, found.inherited = network, nt.inherited(network, found.state)
     return found
 
 
