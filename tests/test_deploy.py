@@ -460,7 +460,7 @@ def test_a_site_s_prune_spares_new_files_and_the_live_build(bucket, tmp_path):
         make_site(tmp_path, {"index.html": f"<h1>Day {day}</h1>"})
         names.append(deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(days=day), layout="site")["build"])
     deploy.rollback(bucket, "b", "t.publick.org", names[0])
-    bucket.clock = NOW + timedelta(days=2, hours=1)
+    bucket.clock = NOW + timedelta(days=10)
     bucket.put_object(Bucket="b", Key="sites/t.publick.org/blobs/" + "0" * 64, Body=b"uploading")
     result = deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=bucket.clock)
     # The newest build and the live one (rolled back to) are kept; the file being uploaded is too new to go.
@@ -861,6 +861,57 @@ def test_a_site_s_prune_with_no_more_builds_than_it_keeps_reads_no_manifest(buck
     assert result["builds_deleted"] == 0 and reads == []
     assert deploy.prune_site(bucket, "b", "t.publick.org", keep=2, now=NOW + timedelta(days=10))["builds_deleted"] == 1
 
+
+
+def test_prune_keeps_two_days_of_builds_and_the_newest_of_each_day_for_a_week(bucket, tmp_path):
+    """A site published every six hours for ten days keeps all of the last two days' builds and one a day before
+    them for a week, however many it has: a rollback reaches back a week, not a count of publishes."""
+    site = make_site(tmp_path, {})
+    names = []
+    for n in range(40):
+        make_site(tmp_path, {"index.html": f"<h1>{n}</h1>"})
+        names.append(deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(hours=6 * n),
+                                    layout="site")["build"])
+    now = NOW + timedelta(hours=6 * 39, minutes=30)
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=now)
+    left = deploy.builds(bucket, "b", "t.publick.org")
+    recent = [b for b in names if now - deploy.build_time(b) <= timedelta(days=2)]
+    assert len(recent) == 8 and set(recent) <= set(left)
+    # Besides those, the newest build of each of the last seven days (UTC, today's included), and nothing else.
+    week = {(now - timedelta(days=i)).date() for i in range(7)}
+    newest = {max(b for b in names if deploy.build_time(b).date() == day) for day in week}
+    assert set(left) == set(recent) | newest and len(left) == 12
+    assert result["builds_deleted"] == 40 - len(left)
+    for build in left:
+        for entry in bucket.json(f"sites/t.publick.org/builds/{build}.json")["files"].values():
+            assert f"sites/t.publick.org/blobs/{entry['blob']}" in bucket.objects
+
+
+def test_kept_builds_by_their_names():
+    history = ["20260901T000000Z-a", "20260920T000000Z-b", "20260930T000000Z-c", "20260930T120000Z-d",
+               "20261001T090000Z-e", "20261002T100000Z-f", "unnamed"]
+    # The newest two whatever their age (one with no time among them), the last two days', the newest of each day.
+    assert deploy.kept(history, 2, NOW) == {"20261002T100000Z-f", "unnamed", "20261001T090000Z-e",
+                                            "20260930T120000Z-d"}
+    # A seldom-published site keeps its newest --keep, however old; none with keep 0.
+    assert deploy.kept(history, 3, NOW + timedelta(days=60)) == {"20261001T090000Z-e", "20261002T100000Z-f",
+                                                                 "unnamed"}
+    assert deploy.kept(history, 0, NOW + timedelta(days=60)) == set()
+    assert deploy.build_time("unnamed") is None
+
+
+def test_a_site_s_prune_with_only_recent_builds_reads_no_manifest(bucket, tmp_path):
+    """Many publishes in a day, beyond --keep, are all kept, and a site's prune leaves them unread."""
+    site = make_site(tmp_path, {})
+    for n in range(12):
+        make_site(tmp_path, {"index.html": f"<h1>{n}</h1>"})
+        deploy.publish(bucket, "b", site, "t.publick.org", now=NOW + timedelta(hours=n), layout="site")
+    reads = []
+    get = bucket.get_object
+    bucket.get_object = lambda Bucket, Key: reads.append(Key) or get(Bucket=Bucket, Key=Key)
+    result = deploy.prune_site(bucket, "b", "t.publick.org", keep=1, now=NOW + timedelta(hours=12))
+    assert result["builds_deleted"] == 0 and reads == []
+    assert len(deploy.builds(bucket, "b", "t.publick.org")) == 12
 
 class FakeQueue:
     """SQS's send_message_batch: turns down the messages whose site is in refuse, that many times each."""

@@ -744,8 +744,8 @@ MIRROR_KEYS = MIRROR_SETTINGS
 # How long each of its steps may take: far less than a town's own, so a second bucket that hangs can't keep the
 # towns after it from their turn.
 MIRROR_TIMEOUT = 600
-# How many more builds than it keeps a site has on the second bucket before it's pruned: a prune reads every kept
-# build's manifest, so it runs once every few publishes rather than after each.
+# How many builds a site has to delete on the second bucket before it's pruned (pipeline/deploy.py kept()): a prune
+# reads every kept build's manifest, so it runs once every few publishes rather than after each.
 MIRROR_PRUNE_SLACK = 5
 # A note that the second bucket failed earlier in this job: if so, it isn't tried again for the towns after. In a
 # file, since a job runs each town, and each collect pass, in a process of its own. RUNNER_TEMP is the job's own and
