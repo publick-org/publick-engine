@@ -32,6 +32,10 @@ waiting for a person (CALM) is slow by nature: never escalated or worse, and its
 network but the run records themselves: one pass over them, no requests, and the text is capped
 (MAX_CAUSES lines, NAMED_TOWNS towns a line) with the rest counted.
 
+A vendor that refuses the reader for every town on its platform is a known block, kept in the network's own file
+(read_blocks()): its causes, and the towns they alone hold up, are listed apart ("Blocked by a vendor, waiting",
+blocked_text()), so "What broke" and the table are what's newly or still broken, and reach none when nothing is.
+
 Standard library only, as pipeline/network.py: the network's alert job runs without the engine's packages.
 """
 
@@ -39,7 +43,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from pipeline import meeting_sources
@@ -373,12 +377,23 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
             add(problem(f"step:{step['name']}|site_failed", step["name"], "site_failed", MEETINGS, step["name"]))
         elif not step.get("ok", True) and step["name"] == "Fetch new data" and not failed_steps:
             add(problem("step:Fetch new data|reader_error", "Fetch new data", "reader_error", MEETINGS, step["name"]))
+    refused_hosts = {urlsplit(u).netloc.lower() for s in failed_steps for k in REFUSALS for u in s.get(k) or []
+                     if isinstance(u, str)}
     for row in record.get("sources") or []:
         if not row.get("stale"):
             continue
         label = row.get("label") or row.get("file") or "a source"
         tables = row_tables(config, row)
         file = row.get("file") or ""
+        refusal = next((k for k in REFUSALS if isinstance(row.get(k), dict)), None)
+        if refusal and not tables and file != MEETINGS_FILE:
+            # A row pipeline/browser_checks.py added for a refused host no source's own row stands for ("What this
+            # site reads from <host>", its file a step's folder, "meetings/", or none): the refusal, by the tables
+            # on its hosts, not a figure due or nothing new.
+            refused = refusal_problem(config, row, refusal, label, failed_tables, refused_hosts, seen)
+            if refused:
+                add(refused)
+            continue
         if file == "summaries":
             add(problem("summaries|summaries_waiting", "Meeting summaries", "summaries_waiting", MEETINGS,
                         f"{label} behind"))
@@ -434,6 +449,27 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
                 "read_failures" if text.startswith("documents read") else "filed_by_title")
         add(problem(f"{kind}|{kind}", REVIEWED[kind], kind, REVIEW, text))
     return list(found.values())
+
+
+def refusal_problem(config: dict, row: dict, refusal: str, label: str, failed_tables: set[str],
+                    refused_hosts: set[str], seen: dict) -> dict | None:
+    """The problem of a freshness row added for a refused host (pipeline/browser_checks.py annotate()), or None when a
+    failed step already accounts for it: its hosts are a failed source's, or a failed step was refused there. Else
+    it's grouped as a failure would be: by the platform of the tables on its hosts, or that the hosts were last seen
+    on, else by the hosts themselves."""
+    on = sorted({h.lower() for h in (row[refusal].get("hosts") or []) if isinstance(h, str) and h})
+    by_host = hosts(config)
+    tables = list(dict.fromkeys(t for h in on for t in by_host.get(h, [])))
+    if failed_tables.intersection(tables) or refused_hosts.intersection(on):
+        return None
+    if tables:
+        key, words = subject(config, tables, label, seen)
+    else:
+        names = {seen[h] for h in on if h in (seen or {})}
+        key, words = ((f"platform:{next(iter(names)).lower()}", next(iter(names))) if len(names) == 1
+                      else (f"host:{','.join(on) or '?'}", label))
+    meetings = any(t.startswith("meetings.") for t in tables)
+    return problem(f"{key}|{refusal}", words, refusal, MEETINGS if meetings else DOCUMENT, f"{label} behind")
 
 
 def reader_findings(readers, field: str) -> list[tuple[str, dict]]:
@@ -707,4 +743,147 @@ def new_causes_text(found: list[dict], previous: str, limit: int = MAX_CAUSES) -
         lines.append(f"- **{c['subject']}**: {c['kind_text']}, {change}; {who}")
     if len(news) > limit:
         lines.append(f"- and {len(news) - limit} more")
+    return "\n".join(lines) + "\n"
+
+
+# Known vendor blocks: a vendor that refuses Publick's reader for every town on its platform (a bot manager put in
+# front of all its sites) isn't broken at any one town, and nothing in a town's config fixes it. The network's
+# repository keeps them in one file (pipeline/network.py VENDOR_BLOCKS), an entry a vendor however many towns are on
+# it:
+#
+#   [[block]]
+#   platform = "Legistar"             # as the alert names it: a cause's platform (platform:legistar|...)
+#   kinds = ["network_block"]         # optional: the kinds of failure it covers (default: BLOCK_KINDS)
+#   since = 2026-12-06                # when the vendor began refusing
+#   reason = "Legistar's sites refuse automated readers."
+#   asked = 2026-12-18                # optional: when access was asked for
+#
+# A cause of one of those kinds on that platform is "blocked by a vendor, waiting": split_blocked() takes it out of
+# "What broke", and a town that has no other cause out of the table (waiting_towns()), into a short section of its
+# own, a line a vendor with its count of towns (blocked_text()). A town blocked there that has another cause too
+# stays in the table for it. A host the alert can't put on a platform isn't covered: its town stays listed, for a
+# `platform` key on its source's table, or the block to be fixed.
+BLOCK_KINDS = REFUSALS
+BLOCK_FIELDS = {"platform", "kinds", "since", "reason", "asked"}
+
+
+def block_date(value) -> str | None:
+    """An entry's date as YYYY-MM-DD: a TOML date or an ISO date string; None for anything else."""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.strip()[:10]).date().isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def read_blocks(text: str) -> tuple[list[dict], list[str]]:
+    """The known vendor blocks in the network's file (TOML, [[block]] entries), and what's wrong with any entry left
+    out: an entry that can't say what it covers is skipped, never guessed at, so its towns stay in the alert."""
+    import tomllib
+    try:
+        entries = tomllib.loads(text).get("block", [])
+    except tomllib.TOMLDecodeError as e:
+        return [], [f"not read: {e}"]
+    if not isinstance(entries, list):
+        return [], ["block must be a list of [[block]] tables"]
+    blocks, problems = [], []
+    for n, entry in enumerate(entries, 1):
+        where = f"block {n}"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: not a table")
+            continue
+        platform_name = entry.get("platform")
+        kinds = entry.get("kinds", list(BLOCK_KINDS))
+        since, asked = block_date(entry.get("since")), block_date(entry.get("asked")) if "asked" in entry else None
+        reason = entry.get("reason")
+        wrong = [f"unknown key {k!r}" for k in sorted(set(entry) - BLOCK_FIELDS)]
+        if not isinstance(platform_name, str) or not platform_name.strip():
+            wrong.append("platform must name a platform, such as \"Legistar\"")
+        if not isinstance(kinds, list) or not kinds or not all(isinstance(k, str) and k in FAILURES for k in kinds):
+            wrong.append(f"kinds must be a list of {', '.join(sorted(FAILURES))}")
+        if since is None:
+            wrong.append("since must be a date, such as 2026-12-06")
+        if "asked" in entry and asked is None:
+            wrong.append("asked must be a date, such as 2026-12-18")
+        if not isinstance(reason, str) or not reason.strip():
+            wrong.append("reason must say why, in a sentence")
+        if wrong:
+            problems.append(f"{where}: {'; '.join(wrong)}")
+            continue
+        blocks.append({"platform": platform_name.strip(), "kinds": sorted(set(kinds)), "since": since,
+                       "reason": reason.strip(), "asked": asked})
+    return blocks, problems
+
+
+def blocked_by(cause: dict, blocks: list[dict]) -> dict | None:
+    """The known vendor block a cause is (its platform's, of a kind the block covers), or None."""
+    subject_key, _, kind = cause["key"].partition("|")
+    if not subject_key.startswith("platform:"):
+        return None
+    name = subject_key.removeprefix("platform:")
+    return next((b for b in blocks if b["platform"].lower() == name and kind in b["kinds"]), None)
+
+
+def split_blocked(found: list[dict], blocks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The causes that are newly or still broken, and those a known vendor block accounts for, each of those with its
+    block (vendor_block)."""
+    still, blocked = [], []
+    for cause in found:
+        block = blocked_by(cause, blocks) if cause["towns"] else None
+        if block:
+            blocked.append({**cause, "vendor_block": block})
+        else:
+            still.append(cause)
+    return still, blocked
+
+
+def waiting_towns(still: list[dict], blocked: list[dict]) -> set[str]:
+    """The towns held up by known vendor blocks alone: in a blocked cause, and in no other."""
+    other = {t for c in still for t in c["towns"]}
+    return {t for c in blocked for t in c["towns"]} - other
+
+
+BLOCKED_HEADING = "## Blocked by a vendor, waiting"
+
+
+def blocked_text(blocked: list[dict], limit: int = MAX_CAUSES) -> str:
+    """The alert's section for the known vendor blocks: a line a vendor, most towns first, with its kinds of refusal,
+    since when, its towns (NAMED_TOWNS named, the rest counted), its reason, and when access was asked for; at most
+    limit lines, the rest counted. Nothing when there are none."""
+    if not blocked:
+        return ""
+    vendors: dict[str, dict] = {}
+    for cause in blocked:
+        block = cause["vendor_block"]
+        vendor = vendors.setdefault(block["platform"].lower(), {"name": block["platform"], "kinds": [], "towns": set(),
+                                                                "blocks": []})
+        if cause["kind_text"] not in vendor["kinds"]:
+            vendor["kinds"].append(cause["kind_text"])
+        vendor["towns"].update(cause["towns"])
+        if block not in vendor["blocks"]:
+            vendor["blocks"].append(block)
+    ordered = sorted(vendors.values(), key=lambda v: (-len(v["towns"]), v["name"].lower()))
+    towns = {t for v in ordered for t in v["towns"]}
+    lines = ["", BLOCKED_HEADING, "",
+             f"{len(towns)} town{'s' if len(towns) != 1 else ''} with a source on a vendor that refuses Publick's reader "
+             f"for every town on it: not broken here, and not fixed by a town's config. A town listed here alone isn't "
+             f"in the table above; one with another problem too is, for that.", ""]
+    for vendor in ordered[:limit]:
+        since = min(b["since"] for b in vendor["blocks"])
+        asked = [b["asked"] for b in vendor["blocks"] if b.get("asked")]
+        names = sorted(vendor["towns"])
+        lines.append(f"- **{vendor['name']}**: {'; '.join(vendor['kinds'])}, since {day(since)}; {len(names)} "
+                     f"town{'s' if len(names) != 1 else ''} ({named(names)}). "
+                     + " ".join(dict.fromkeys(b["reason"] for b in vendor["blocks"]))
+                     + (f" Access asked for {day(max(asked))}." if asked else ""))
+    rest = ordered[limit:]
+    if rest:
+        lines += ["", f"And {len(rest)} more vendor{'s' if len(rest) != 1 else ''}, in "
+                      f"{len({t for v in rest for t in v['towns']})} towns: `python -m pipeline.network alerts --json` "
+                      f"lists every one."]
     return "\n".join(lines) + "\n"
