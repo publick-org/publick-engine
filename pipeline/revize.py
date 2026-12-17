@@ -595,10 +595,11 @@ class Tries:
     """The addresses that failed (files, boards' pages, detail pages), each with its tries, from one run's status
     (failed_files) to the next's: {"tries", "last" (the day of the last try), "gone" (for good: a file of a kind that
     isn't read, at once, or one that answered 404 or 410 once it has failed its tries), "seen" (the last day a page
-    read listed it), "kind" and "status" (of its last failure)}. One that has failed TRIES times is given up: for
-    good where it's gone, else until RETRY_GIVEN_UP_DAYS after its last try, so a site down for days only delays it.
-    An entry not listed for FORGET_AFTER_DAYS is forgotten. An entry kept as a bare count (an earlier version's) is
-    read as its tries, tried last today; one that can't be read is dropped, and noted."""
+    read listed it), "kind" and "status" (of its last failure), "first" (the day it first failed, None for an entry
+    kept before that was), "file" (False for a page)}. One that has failed TRIES times is given up: for good where
+    it's gone, else until RETRY_GIVEN_UP_DAYS after its last try, so a site down for days only delays it. An entry
+    not listed for FORGET_AFTER_DAYS is forgotten. An entry kept as a bare count (an earlier version's) is read as
+    its tries, tried last today; one that can't be read is dropped, and noted."""
 
     def __init__(self, kept: dict | None, today: str):
         self.today = today
@@ -617,8 +618,14 @@ class Tries:
             except (AttributeError, TypeError, ValueError):
                 self.notes.append(f"failed_files: an entry for {url} that can't be read was dropped")
                 continue
+            first = entry.get("first")
+            try:
+                first = date.fromisoformat(first).isoformat() if isinstance(first, str) else None
+            except ValueError:
+                first = None
             self.entries[url] = {"tries": entry["tries"], "last": last, "gone": bool(entry.get("gone")), "seen": seen,
-                                 "kind": entry.get("kind"), "status": entry.get("status")}
+                                 "kind": entry.get("kind"), "status": entry.get("status"), "first": first,
+                                 "file": entry.get("file") is not False}
 
     def seen(self, url: str) -> None:
         if url in self.entries:
@@ -643,11 +650,13 @@ class Tries:
         read at once, one that answered 404 or 410 once it has failed its tries. A board's page or a detail page,
         given up, is always tried again a week on (the calendar's one request isn't counted here: it fails its run
         every day it fails)."""
-        tries = (self.entries.get(url) or {"tries": 0})["tries"] + 1
+        before = self.entries.get(url)
+        tries = (before or {"tries": 0})["tries"] + 1
         gone = file and (isinstance(error, wordfile.Unreadable)
                          or (error.status in (404, 410) and tries >= TRIES))
         self.entries[url] = {"tries": TRIES if gone else tries, "last": self.today, "gone": gone, "seen": self.today,
-                             "kind": error.kind or "reader_error", "status": error.status}
+                             "kind": error.kind or "reader_error", "status": error.status,
+                             "first": before["first"] if before else self.today, "file": file}
 
     def worked(self, url: str) -> None:
         self.entries.pop(url, None)
@@ -665,6 +674,25 @@ class Tries:
         """The entries for the status file: those listed within FORGET_AFTER_DAYS."""
         oldest = (date.fromisoformat(self.today) - timedelta(days=FORGET_AFTER_DAYS)).isoformat()
         return {url: entry for url, entry in self.entries.items() if entry["seen"] >= oldest}
+
+
+def given_up_files(kept) -> dict[str, dict]:
+    """The files a status's failed_files (Tries) gave up on, each failed on TRIES runs, by address, whose last
+    failure says the file isn't there to be had: a page where the file should be (a sign-in page, a page the file
+    moved from) or an HTTP error short of a server's. Not a page; not a file gone at once for its kind
+    (wordfile.Unreadable), which no change at its host explains; and not one that last had no answer, a timeout or
+    a server error (a site down, which stops the run, Streak) or a refusal, each its own cause. An entry that can't
+    be read is left out."""
+    found = {}
+    for url, entry in (kept or {}).items() if isinstance(kept, dict) else ():
+        if not isinstance(entry, dict) or not isinstance(entry.get("tries"), int) or entry["tries"] < TRIES:
+            continue
+        if entry.get("file") is False or (entry.get("gone") and entry.get("status") not in (404, 410)):
+            continue
+        status = entry.get("status") if isinstance(entry.get("status"), int) else None
+        if entry.get("kind") == "reader_error" or (entry.get("kind") == "http" and status is not None and status < 500):
+            found[url] = entry
+    return found
 
 
 class Streak:

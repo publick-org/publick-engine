@@ -166,6 +166,8 @@ def test_a_failed_step_says_what_kind_of_error_stopped_it(fake_steps):
     assert update.error_kind(True, [], []) == ("timeout", None)
     assert update.error_kind(False, ["https://x.org"], [{"kind": "browser_check", "status": 403, "url": ""}]) == (
         "browser_check", 403)
+    noted = [{"table": "page_meetings", "kind": "downloads_failing"}]
+    assert update.error_kind(False, [], [], sources=noted) == ("downloads_failing", None)
 
 
 def test_a_failed_step_names_the_sources_it_couldnt_read(fake_steps):

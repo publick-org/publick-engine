@@ -73,6 +73,7 @@ KINDS = {
     "gate_error": "not asked: the vendor gate failed (pipeline/http.py VENDOR_GATE_ENV)",
     "reader_error": "failed without an HTTP error (a reader or parse error)",
     "documents_missing": "lists meetings but none of their documents (has the page changed?)",
+    "downloads_failing": "its files stopped downloading (a sign-in page, or files moved or gone?)",
     "no_new_items": "nothing new within its allowed age",
     "summaries_waiting": "new documents waiting for a summary",
     "checks_failing": "figure checks keep failing",
@@ -86,6 +87,7 @@ KINDS = {
     "library_names": "names not read, pages without a library, boards failing, or folders not read, to check",
     "count_error": "couldn't be counted",
     "read_failures": "a jump in documents that couldn't be read, to check",
+    "reader_errors": "errors on every run for a week or more, to check",
     "statewide": "statewide checks failing",
     "refused": "refused",
     "no_run": "no run yet",
@@ -102,16 +104,22 @@ KINDS = {
 # How a line of the alert's table begins for a data file in a format newer than the engine's (network.newer_formats()).
 NEWER_FORMAT_PREFIX = "data format: "
 # Kinds that are a source failing: they can be a platform's failure.
-FAILURES = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error", "no_new_items",
-            "vendor_busy", "gate_error"}
+FAILURES = {"browser_check", "network_block", "documents_missing", "downloads_failing", "http", "timeout", "connection",
+            "reader_error", "no_new_items", "vendor_busy", "gate_error"}
 # Kinds that, for PLATFORM_TOWNS towns of one platform or reader at once, are that reader failing (severity 1).
-PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "http", "timeout", "connection", "reader_error"}
+PLATFORM_KINDS = {"browser_check", "network_block", "documents_missing", "downloads_failing", "http", "timeout", "connection",
+                  "reader_error"}
 # Kinds that keep a town from a good update, so they're taken to have started at its last one when its
 # record doesn't say (since_map()); the rest (checks to make) at the run that found them.
 NOT_GOOD = FAILURES | {"summaries_waiting", "figure_due", "officials_due", "site_failed", "no_good_update"}
 # How a line names what a check to make is about.
 REVIEWED = {"correction": "Corrections", "agenda_actions": "Agenda item actions", "filed_by_title": "Listings",
-            "count_error": "Watched counts", "library_names": "Document libraries", "read_failures": "Documents read"}
+            "count_error": "Watched counts", "library_names": "Document libraries", "read_failures": "Documents read",
+            "reader_errors": "Readers' errors"}
+# Days a reader's runs have had errors, one after another (its status's errors_since, kept in the run record's
+# documents, pipeline/document_gaps.py), before the alert asks a person to look: past a week, a file or page that
+# fails on every run, not one that failed once and is tried again (pipeline/revize.py RETRY_GIVEN_UP_DAYS).
+ERROR_DAYS = 7
 # The kinds of refusal a step's result lists the addresses of, each under its own name (pipeline/browser_checks.py).
 REFUSALS = ("browser_check", "network_block")
 # The steps that put the site up.
@@ -377,6 +385,17 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
                         f"{label}: {row.get('behind') or 'behind'}"))
         else:
             add(problem(f"file:{file}|no_new_items", label, "no_new_items", DOCUMENT, f"{label} behind"))
+    documents = record.get("documents") if isinstance(record.get("documents"), dict) else {}
+    for name, finding in reader_findings(documents.get("downloads"), "failing"):
+        # The step that judged it failed with this kind too, noting its source: that's the same cause, added above.
+        file = f"meetings/{name}.json"
+        tables = row_tables(config, {"file": file})
+        key, words = subject(config, tables, name, seen) if tables else (f"file:{file}", name)
+        add(problem(f"{key}|downloads_failing", words, "downloads_failing", MEETINGS if file == MEETINGS_FILE else DOCUMENT,
+                    f"{name}: {finding.get('files')} files given up since {finding.get('since')}"))
+    errors = reader_errors(documents.get("reader_errors"), (record.get("finished_at") or "")[:10])
+    if errors:
+        add(problem("reader_errors|reader_errors", REVIEWED["reader_errors"], "reader_errors", REVIEW, "; ".join(errors)))
     for label in record.get("failing") or []:
         add(problem(f"figure:{label}|checks_failing", label, "checks_failing", DOCUMENT, f"{label}: checks failing"))
     corrections = record.get("corrections") or []
@@ -394,6 +413,33 @@ def town_problems(record: dict, config: dict, watched: list[str] | None = None) 
                 "read_failures" if text.startswith("documents read") else "filed_by_title")
         add(problem(f"{kind}|{kind}", REVIEWED[kind], kind, REVIEW, text))
     return list(found.values())
+
+
+def reader_findings(readers, field: str) -> list[tuple[str, dict]]:
+    """(status file's name, its finding) for each reader in the run record's documents (pipeline/document_gaps.py
+    readers_health()) whose field holds one; none from a record without them."""
+    if not isinstance(readers, dict):
+        return []
+    return [(name, r[field]) for name, r in sorted(readers.items()) if isinstance(r, dict) and isinstance(r.get(field), dict)]
+
+
+def reader_errors(readers, day: str) -> list[str]:
+    """What the alert says of the readers whose runs have had errors on every run for ERROR_DAYS or more by day (the
+    record's), from the run record's documents' reader_errors: none from a record without them, or without a day."""
+    try:
+        today = datetime.fromisoformat(day).date()
+    except ValueError:
+        return []
+    found = []
+    for name, r in sorted(readers.items()) if isinstance(readers, dict) else ():
+        since = r.get("since") if isinstance(r, dict) else None
+        try:
+            days = (today - datetime.fromisoformat(since).date()).days if isinstance(since, str) else -1
+        except ValueError:
+            continue
+        if days >= ERROR_DAYS:
+            found.append(f"{name}: {r.get('errors')} errors in its last run, and errors on every run since {since}")
+    return found
 
 
 def governing_text(result: dict | None) -> str | None:

@@ -23,13 +23,19 @@ Two forms of the rule:
 
 A source with fewer than MIN_HISTORY past meetings to judge by is never reported (a new source, or one that lists
 little), nor is one whose history has no document at all (a source that only dates meetings).
+
+A link is a document to both, so a source whose file host starts answering a sign-in page, a 404 or a page where
+the file was, still lists every meeting's link, and neither rule sees it. downloads_failing() does: a reader that
+keeps its failed downloads by address (pipeline/revize.py Tries, the status's failed_files) is reported once the
+files it gave up on since it last saved one are, by its own history of saves and failures, less likely than
+QUIET_CHANCE by chance.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from datetime import date
+from datetime import date, timedelta
 
 # A run whose listed past meetings have no document at all is taken for a page the reader no longer reads, not a
 # quiet stretch, once the source's own history makes that less likely than this by chance.
@@ -199,3 +205,54 @@ def describe(found: dict) -> str:
     return (f"no document for its last {found['meetings']} past meetings (since {found['since']}), where its own "
             f"history ({found['rate']:.0%} of meetings with one) makes that a {found['chance']:.2%} chance: has the "
             "page changed?")
+
+
+# How far back before the newest saved document downloads_failing() counts a source's saves and failures: no
+# further than a reader remembers a failed file (pipeline/revize.py FORGET_AFTER_DAYS).
+DOWNLOADS_HISTORY_DAYS = 60
+
+
+def saved_documents(meetings: list[dict]) -> list[tuple[str, str]]:
+    """Each saved agenda or minutes of the meetings: (the day it was saved, its address)."""
+    return [(str(d.get("fetched_at") or "")[:10], str(d.get("source_url") or "")) for m in meetings
+            for f in SAVED_FIELDS for d in m.get(f) or [] if isinstance(d, dict)]
+
+
+def downloads_failing(given_up: dict[str, dict], meetings: list[dict], today: str) -> dict | None:
+    """Whether a source's files have stopped downloading: the files it gave up on (given_up: by address, each with
+    the day it first failed, pipeline/revize.py given_up_files()) since the last day it saved one, from its
+    meetings (none saved at all: every one), where its own history makes that less likely than QUIET_CHANCE by
+    chance. A file whose address a saved document has (a saved Google Doc read again) isn't missing; one with no
+    first day (kept before that was) is history, never the stretch.
+
+    Its history is its saves and the rest of its given-up files, over the DOWNLOADS_HISTORY_DAYS before its last
+    save: with f failed and s saved, a file fails with chance r = (f + 1) / (f + s + 2), so a short history never
+    reads as certain, and n in a row with r^n. Reported from MISSING_MIN_EVENTS files on, first failing on two days
+    or more. Else {"files": n, "since":
+    the first's first failure, "saved_last": the last day one was saved or None, "rate": r, "chance": r^n}."""
+    saved = [(day, url) for day, url in saved_documents(meetings) if DAY.fullmatch(day)]
+    urls = {url for _, url in saved}
+    last = max((day for day, _ in saved), default=None)
+    failed = [e for url, e in given_up.items() if url not in urls]
+    stretch = sorted(str(e["first"]) for e in failed
+                     if isinstance(e.get("first"), str) and DAY.fullmatch(e["first"]) and (last is None or e["first"] > last)
+                     and e["first"] <= today)
+    # Files that first failed all on one day are one posting's broken links, not a host that changed.
+    if len(stretch) < MISSING_MIN_EVENTS or len(set(stretch)) < 2:
+        return None
+    oldest = (date.fromisoformat(last) - timedelta(days=DOWNLOADS_HISTORY_DAYS)).isoformat() if last else ""
+    saves = sum(1 for day, _ in saved if day >= oldest)
+    rate = (len(failed) - len(stretch) + 1) / (len(failed) - len(stretch) + saves + 2)
+    chance = rate ** len(stretch)
+    if chance >= QUIET_CHANCE:
+        return None
+    return {"files": len(stretch), "since": stretch[0], "saved_last": last, "rate": round(rate, 2),
+            "chance": round(chance, 6)}
+
+
+def describe_downloads(found: dict) -> str:
+    """downloads_failing()'s finding, for the step's error."""
+    since = f"none saved since {found['saved_last']}" if found.get("saved_last") else "none saved yet"
+    return (f"{found['files']} files given up after failing on every try since {found['since']}, {since}, where its "
+            f"own history ({found['rate']:.0%} of files failing) makes that a {found['chance']:.4%} chance: does the "
+            "file host now answer a sign-in page, or have its files moved?")

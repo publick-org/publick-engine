@@ -54,8 +54,8 @@ from pipeline import browser_checks, cost_log, meeting_sources, rhythms, source_
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, NETWORK_ENV, TOWN_DIR, load_config, network_dir
 from pipeline.deploy import MIRROR_SETTINGS, SETTINGS as SITES_SETTINGS
 from pipeline.http import (
-    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DRY_RUN_ENV, FAILED_SOURCES_ENV, FETCH_ERRORS_ENV,
-    PLATFORMS_ENV, RATE_LIMITED_KIND, REFUSED_AS, parse_note,
+    ANSWERED_ENV, BROWSER_CHECK_HOLD_ENV, BROWSER_CHECKS_ENV, DOCUMENTS_MISSING, DOWNLOADS_FAILING, DRY_RUN_ENV, FAILED_SOURCES_ENV,
+    FETCH_ERRORS_ENV, PLATFORMS_ENV, RATE_LIMITED_KIND, REFUSED_AS, parse_note,
 )
 from pipeline.network import FOLLOW_ON_STEPS, STATE_DIR_ENV, STATES
 from pipeline.request_log import STEP_ENV
@@ -206,7 +206,7 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
     """A failed step's kind of error, for the daily alert's causes (pipeline/alerts.py KINDS), and its HTTP
     status if any: a browser check it met, else a network block, else a host that asked for no requests for longer
     than a reader waits (pipeline/http.py RATE_LIMITED_KIND), else its timeout, else the last request that
-    failed, else the kind a source it couldn't read noted (sources: documents_missing), else reader_error (it
+    failed, else the kind a source it couldn't read noted (sources: documents_missing, downloads_failing), else reader_error (it
     stopped without a failed request: most often a page it couldn't parse)."""
     for kind, met in ((browser_checks.FIELD, checked), (browser_checks.BLOCK_FIELD, blocked),
                       (RATE_LIMITED_KIND, rate_limited)):
@@ -217,10 +217,11 @@ def error_kind(timed_out: bool, checked: list[str], failed: list[dict],
         return "timeout", None
     if failed:
         return failed[-1]["kind"], failed[-1]["status"]
-    # A source whose documents went missing (it still lists meetings) has that kind of its own; any other noted
-    # source's kind is its failed request's, said above.
-    if any(n.get("kind") == DOCUMENTS_MISSING for n in sources):
-        return DOCUMENTS_MISSING, None
+    # A source whose documents went missing (it still lists meetings), or whose files stopped downloading, has that
+    # kind of its own; any other noted source's kind is its failed request's, said above.
+    for kind in (DOCUMENTS_MISSING, DOWNLOADS_FAILING):
+        if any(n.get("kind") == kind for n in sources):
+            return kind, None
     return "reader_error", None
 
 

@@ -195,3 +195,104 @@ def test_each_city_calendar_is_judged_by_its_own_meetings(tmp_path, monkeypatch)
     assert list(found) == ["CivicClerk"] and found["CivicClerk"]["meetings"] == 6
     assert noted.read_text() == "meetings.civicclerk\tCivicClerk\tdocuments_missing\t\n"
     assert documents_missing.describe(found["CivicClerk"]).startswith("no document for its last 6 past meetings")
+
+
+# ---- A reader whose files stop downloading: judged from its failed_files (pipeline/revize.py Tries) ----------
+
+def given_up(day: str, n: int, start: int = 0, **entry) -> dict:
+    """n files given up, first failing on day and the day after by turns: as revize.Tries keeps them in
+    failed_files, the last failure a page where the file should be."""
+    def first(i: int) -> str:
+        return (date.fromisoformat(day) + timedelta(days=i % 2)).isoformat()
+    return {f"https://files.example/{start + i}.pdf": {"tries": 3, "last": day, "gone": False, "seen": day,
+                                                         "kind": "reader_error", "status": None, "first": first(i),
+                                                         "file": True, **entry} for i in range(n)}
+
+
+def saving(count: int, last: str = "2026-11-30") -> list[dict]:
+    """A source's weekly meetings, each with an agenda saved, the last on day last."""
+    first = date.fromisoformat(last) - timedelta(weeks=count - 1)
+    return [{**m, "agendas": [{**m["agendas"][0], "source_url": f"https://files.example/saved-{i}.pdf"}]}
+            for i, m in enumerate(weekly((first + timedelta(days=1)).isoformat(), count))]
+
+
+def test_files_given_up_since_the_last_save_are_reported_by_the_sources_own_history():
+    history = saving(9)
+    # 9 saved in the history, none failed: a file fails with chance 1/11, and three in a row 0.00075 > 1e-4.
+    assert documents_missing.downloads_failing(given_up("2026-12-05", 3), history, TODAY) is None
+    found = documents_missing.downloads_failing(given_up("2026-12-05", 4), history, TODAY)
+    assert found == {"files": 4, "since": "2026-12-05", "saved_last": "2026-11-30", "rate": 0.09, "chance": 6.8e-05}
+    assert documents_missing.describe_downloads(found).startswith(
+        "4 files given up after failing on every try since 2026-12-05, none saved since 2026-11-30")
+    # Files that first failed all on one day are one posting's broken links.
+    assert documents_missing.downloads_failing(given_up("2026-12-05", 6, first="2026-12-05"), history, TODAY) is None
+    # A file saved after them: the host works.
+    assert documents_missing.downloads_failing(given_up("2026-12-05", 6), saving(9, last="2026-12-08"), TODAY) is None
+
+
+def test_a_source_that_often_fails_needs_more_files_given_up():
+    history = saving(9)
+    # Three older files given up beside nine saved: 4/14 a file, so five in a row aren't enough, and eight are.
+    old = given_up("2026-10-01", 3, start=100)
+    assert documents_missing.downloads_failing({**old, **given_up("2026-12-05", 5)}, history, TODAY) is None
+    assert documents_missing.downloads_failing({**old, **given_up("2026-12-05", 8)}, history, TODAY)["files"] == 8
+    # Saves from before the history's DOWNLOADS_HISTORY_DAYS aren't counted: the same rate from a longer one.
+    assert documents_missing.downloads_failing({**old, **given_up("2026-12-05", 8)}, saving(20), TODAY)["rate"] == 0.29
+
+
+def test_whats_saved_kept_before_first_failures_or_not_yet_given_up_isnt_a_stretch():
+    history = saving(9)
+    failed = given_up("2026-12-05", 5)
+    # A saved document at the same address (a Google Doc read again) isn't missing.
+    saved = [{**history[-1], "agendas": [{**history[-1]["agendas"][0], "source_url": u}]} for u in list(failed)[:2]]
+    assert documents_missing.downloads_failing(failed, history + saved, TODAY) is None
+    # An entry kept before first days were is history, never the stretch.
+    assert documents_missing.downloads_failing(given_up("2026-12-05", 5, first=None), history, TODAY) is None
+    # Files not yet failed on every try, pages, a file of a kind that isn't read, and files whose host last didn't
+    # answer, timed out, failed or refused aren't given up for this: a site down stops its run, and a refusal is
+    # its own cause.
+    from pipeline import revize
+    assert revize.given_up_files({**given_up("2026-12-05", 2, tries=2), **given_up("2026-12-05", 2, start=10, file=False),
+                                  **given_up("2026-12-05", 2, start=20, gone=True),
+                                  **given_up("2026-12-05", 1, start=30, kind="timeout"),
+                                  **given_up("2026-12-05", 1, start=40, kind="connection"),
+                                  **given_up("2026-12-05", 1, start=50, kind="http", status=503),
+                                  **given_up("2026-12-05", 1, start=60, kind="browser_check", status=403)}) == {}
+    assert len(revize.given_up_files({**given_up("2026-12-05", 2, gone=True, kind="http", status=404),
+                                      **given_up("2026-12-05", 1, start=10, kind="http", status=401)})) == 3
+
+
+def test_a_source_that_never_saved_a_file_needs_many_given_up():
+    # No history at all: a file fails with chance 1/2, so 14 in a row.
+    assert documents_missing.downloads_failing(given_up("2026-12-05", 13), [], TODAY) is None
+    assert documents_missing.downloads_failing(given_up("2026-12-05", 14), [], TODAY)["saved_last"] is None
+
+
+def test_a_reader_whose_files_stop_downloading_fails_with_its_own_kind(tmp_path, monkeypatch, capsys):
+    def read(job):
+        for m in saving(9):
+            job.store[m["id"]] = m
+        return {"errors": ["https://files.example/0.pdf: not a PDF"], "failed_files": given_up("2026-12-05", 4)}
+    status = meeting_reader.run(READER, read, CONFIG, None, tmp_path, NOW)
+    assert status["downloads_failing"]["files"] == 4 and "documents_missing" not in status
+    noted = tmp_path / "failed"
+    monkeypatch.setenv(http.FAILED_SOURCES_ENV, str(noted))
+    monkeypatch.setattr(meeting_reader, "load_config", lambda town: CONFIG)
+    monkeypatch.setattr("sys.argv", ["fetch", "--data", str(tmp_path)])
+    assert meeting_reader.main(READER, lambda config, client, data_dir: status, None) == 1
+    assert noted.read_text() == "example_meetings\tExample Schools\tdownloads_failing\t\n"
+    assert "::error::The example portal: 4 files given up" in capsys.readouterr().out
+    # A reader without failed_files isn't judged; one it can't judge never costs the run.
+    assert "downloads_failing" not in meeting_reader.run(READER, reads(saving(9)), CONFIG, None, tmp_path, NOW)
+    monkeypatch.setattr(documents_missing, "downloads_failing", lambda *a: 1 / 0)
+    assert "downloads_failing" not in meeting_reader.run(READER, read, CONFIG, None, tmp_path, NOW)
+
+
+def test_a_readers_errors_are_dated_from_the_first_run_of_those_in_a_row(tmp_path):
+    def run(errors, day):
+        when = datetime.fromisoformat(f"{day}T09:00:00").replace(tzinfo=TZ)
+        return meeting_reader.run(READER, lambda job: {"errors": errors}, CONFIG, None, tmp_path, when)
+    assert run(["a"], "2026-12-01")["errors_since"] == "2026-12-01"
+    assert run(["b"], "2026-12-02")["errors_since"] == "2026-12-01"
+    assert "errors_since" not in run([], "2026-12-03")
+    assert run(["c"], "2026-12-04")["errors_since"] == "2026-12-04"
