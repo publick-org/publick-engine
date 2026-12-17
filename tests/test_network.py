@@ -2881,6 +2881,68 @@ def test_a_daily_worker_change_s_publish_takes_the_canaries_alone(tmp_path, caps
     assert planned(["workers/daily-town.sh"], since=since, engine_canaries=True, only=canaries[:1]) == canaries[:1]
 
 
+def test_a_rotating_sample_takes_every_town_within_its_turns():
+    towns = [f"town-{i:03}" for i in range(60)]
+    # The same towns and turn, the same sample, in any order given.
+    assert network.sample(towns, 6, 3) == network.sample(list(reversed(towns)), 6, 3)
+    # 60 // 6 = 10 slices: any 10 turns in a row take every town once, whichever turn they start from.
+    for first in (0, 5, 97):
+        taken = [network.sample(towns, 6, t) for t in range(first, first + 10)]
+        assert sorted(sum(taken, [])) == towns
+    assert network.sample(towns, 6, 3) == network.sample(towns, 6, 13)
+    # Within a number of turns: fewer slices, so larger samples, once the towns are more than size x within.
+    assert sorted(sum((network.sample(towns, 2, t, within=5) for t in range(5)), [])) == towns
+    assert sorted(sum((network.sample(towns, 0, t, within=4) for t in range(4)), [])) == towns
+    # While the number of slices holds, a town added or removed moves no other town.
+    more = towns + ["town-new"]
+    for t in range(5):
+        assert set(network.sample(towns, 2, t, within=5)) == set(network.sample(more, 2, t, within=5)) - {"town-new"}
+    # Fewer towns than a sample: all of them. No size and no within: none.
+    assert network.sample(towns[:3], 6, 7) == towns[:3]
+    assert network.sample(towns, 0, 1) == [] and network.sample([], 6, 1) == []
+
+
+def test_an_engine_move_s_check_takes_the_canaries_and_a_rotating_sample(tmp_path, capsys):
+    names = ("gloucester-ma", "salem-ma", "beverly-ma", "manchester-nh", "keene-nh", "lynn-ma", "peabody-ma")
+    root = make_root(tmp_path, names)
+    for name in names:
+        town = name.split("-")[0]
+        state = "New Hampshire" if name.endswith("-nh") else "Massachusetts"
+        extra = {"gloucester": "[permits]\nfile = \"x\"\n", "manchester": "[seeclickfix]\nplace = 1\n"}.get(town, "")
+        (root / "towns" / name / "config" / f"{town}.toml").write_text(f'[town]\nstate = "{state}"\n{extra}')
+    (root / "engine-version").write_text("v1.9.0\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "first")
+    since = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    (root / "engine-version").write_text("v1.10.0\n")
+    planned = lambda changed, **kw: sorted(sum(batches(network.plan(root, changed=changed, **kw)), []))  # noqa: E731
+    canaries = network.canaries(root)
+    others = [t for t in sorted(names) if t not in canaries]
+    assert len(others) >= 4
+    check = dict(since=since, engine_canaries=True, sample_size=2)
+    # The canaries and two others, the same two for the same turn, and the next two the next turn.
+    first = planned(["engine-version"], turn=0, **check)
+    assert set(canaries) <= set(first) and first == sorted(set(canaries) | set(network.sample(others, 2, 0)))
+    assert planned(["engine-version"], turn=0, **check) == first
+    assert "Turn 0's sample" in capsys.readouterr().err
+    turns = len(others) // 2
+    seen = set().union(*(planned(["engine-version"], turn=t, **check) for t in range(5, 5 + turns)))
+    assert seen == set(names)
+    # Within a number of turns: as many as that takes.
+    assert len(planned(["engine-version"], since=since, engine_canaries=True, sample_within=1)) == len(names)
+    # A rollback, or another input every town reads: every town, as before.
+    assert len(planned(["engine-version", "defaults/network.toml"], turn=0, **check)) == len(names)
+    (root / "engine-version").write_text("v1.8.0\n")
+    assert len(planned(["engine-version"], turn=0, **check)) == len(names)
+    (root / "engine-version").write_text("v1.10.0\n")
+    # Without a sample, the canaries alone (a publish).
+    assert planned(["engine-version"], since=since, engine_canaries=True) == sorted(canaries)
+    # Among the towns asked for alone.
+    assert set(planned(["engine-version"], turn=0, only=others, **check)) <= set(others)
+
+
 def test_only_a_release_is_a_version_to_compare():
     assert network.release("v1.150.3") == (1, 150, 3) and network.release("v1.150.10") > network.release("v1.150.9")
     for other in ("", "v", "1234567", "V1.2.3", "v1.150.3-rc1", "v1.²", "my-branch", None):
