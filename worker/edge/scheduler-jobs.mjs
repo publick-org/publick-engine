@@ -11,7 +11,11 @@
 //   home        the network workflow's home check (WORKFLOW with home_check, never daily): publick.org's homepage
 //               rebuilt if a town launched since its last build. A town goes live in its first fetches on AWS Batch,
 //               which no network run follows, so without it the homepage would list the town only the next morning.
-//               Run every 20 minutes (its schedule's rate); a check with no town new does nothing;
+//               And its status page built again while the daily runs on AWS Batch go on after the network run
+//               that sent them. Its schedule fires every 20 minutes; a start is made only when publick.org's
+//               home-check.json (HOME_CHECK_FILE, which the homepage's build writes) says there's something to do:
+//               a town with a config not yet live, or the status page's refresh due (homeCheckDue). A file that
+//               can't be read starts the check, which decides for itself, as before;
 //   uptime      the uptime check, as at UPTIME_CRON, sent out in batches (below).
 // The "network stopped" watch (scheduler.js watch) isn't here: it checks that this scheduler works, so it runs
 // elsewhere.
@@ -57,6 +61,9 @@ export const QUEUE_BATCH = 10;
 export const STALE_MINUTES = 45;
 // How long a start's claim and an uptime run's results are kept (DynamoDB's TTL removes them after).
 export const MARK_DAYS = 3;
+// The home check's file, beside the network's sitemap index (SITEMAP_URL's site): publick.org's scripts/build_home.py
+// home_check() writes it with each build of the homepage.
+export const HOME_CHECK_FILE = "/home-check.json";
 const API = "https://api.github.com";
 
 const minute = (date) => date.toISOString().slice(0, 16).replace("T", " ");
@@ -184,6 +191,24 @@ export function makeMarks({ db, table, now = () => new Date() }) {
   };
 }
 
+// Whether a home check has something to do, from the home check's file: {due, why}. Due when a town with a config
+// isn't live yet (launch_pending: it may launch in its first fetches), or the status page's refresh_after has come;
+// not when the file says neither. A file that can't be read, or doesn't say, is due: the check decides, as before.
+export async function homeCheckDue(sites, url, now) {
+  try {
+    const response = await sites.fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+    if (!response.ok) return { due: true, why: `its file answered HTTP ${response.status}` };
+    const check = await response.json();
+    if (check?.launch_pending !== false) return { due: true, why: "a town may launch" };
+    if (check.refresh_after === null) return { due: false };
+    const after = new Date(check.refresh_after);
+    if (Number.isNaN(after.getTime()) || after <= now) return { due: true, why: "the status page is due" };
+    return { due: false };
+  } catch (error) {
+    return { due: true, why: `its file couldn't be read (${error?.name || "Error"})` };
+  }
+}
+
 export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Date(), log = console.log,
                                 sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   const live = env.SCHEDULER_MODE === "on";
@@ -228,6 +253,13 @@ export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Da
     if (!live) {
       log(`DRY: would start ${what} (${job} at ${minute(at)} UTC)`);
       return { job, dry: true };
+    }
+    if (job === "home") {
+      const url = new URL(HOME_CHECK_FILE, env.SITEMAP_URL || "https://publick.org/sitemap.xml").href;
+      if (!(await homeCheckDue(sites, url, now())).due) {
+        log(`home at ${minute(at)} UTC: no town waiting to launch and no status page due (${url}): not started`);
+        return { job, started: false, idle: true };
+      }
     }
     const work = await workEnv();
     const key = `start#${job}#${at.toISOString()}`;

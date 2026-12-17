@@ -5,7 +5,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { DOWN_LABEL } from "../scheduler.js";
 import {
-  QUEUE_BATCH, STALE_MINUTES, UPTIME_BATCH, githubToken, hostProblem, makeMarks, makeScheduler, sitemapFailure,
+  QUEUE_BATCH, STALE_MINUTES, UPTIME_BATCH, githubToken, homeCheckDue, hostProblem, makeMarks, makeScheduler, sitemapFailure,
 } from "./scheduler-jobs.mjs";
 
 const AT = "2026-12-11T09:05:00Z";
@@ -380,6 +380,44 @@ test("the home job starts the network workflow's home check, never a daily run, 
   assert.equal(dispatches().length, 2);
   assert.ok(dispatches().every((c) => !("daily" in c.body.inputs)));
   assert.ok(!calls.some((c) => c.url.includes("sitemap")));
+});
+
+test("the home job starts no check when publick.org's home-check.json says there's nothing to do", async () => {
+  const db = fakeDb();
+  const at = "2026-12-15T10:04:00Z";
+  const file = (check) => { sites["publick.org/home-check.json"] = [200, JSON.stringify(check)]; };
+  file({ built: "2026-12-15T09:10:00Z", launch_pending: false, refresh_after: null });
+  const idle = scheduler({ db });
+  assert.deepEqual(await idle.run({ job: "home", at }), { job: "home", started: false, idle: true });
+  assert.equal(dispatches().length, 0);
+  assert.equal(idle.asked.secrets, 0);
+  assert.match(idle.lines[0], /^home at 2026-12-15 10:04 UTC: no town waiting to launch and no status page due/);
+  // A refresh not due yet: nothing either.
+  file({ built: "2026-12-15T09:10:00Z", launch_pending: false, refresh_after: "2026-12-15T10:05:00Z" });
+  assert.equal((await scheduler({ db }).run({ job: "home", at })).started, false);
+  // Its time come, or a town waiting to launch: a check, once.
+  file({ built: "2026-12-15T09:10:00Z", launch_pending: false, refresh_after: "2026-12-15T10:04:00Z" });
+  assert.equal((await scheduler({ db, now: new Date(at) }).run({ job: "home", at })).started, true);
+  file({ built: "2026-12-15T09:10:00Z", launch_pending: true, refresh_after: null });
+  assert.equal((await scheduler({ db }).run({ job: "home", at: "2026-12-15T10:24:00Z" })).started, true);
+  assert.equal(dispatches().length, 2);
+});
+
+test("a home-check.json that can't be read, or doesn't say, starts the check", async () => {
+  const url = "https://publick.org/home-check.json";
+  const due = (answer) => {
+    sites["publick.org/home-check.json"] = answer;
+    return homeCheckDue({ fetch: (u, init) => fetch(u, init) }, url, NOW);
+  };
+  assert.deepEqual(await due([404, "Not found"]), { due: true, why: "its file answered HTTP 404" });
+  assert.equal((await due([200, "<html>"])).due, true);
+  assert.equal((await due([200, "{}"])).due, true);
+  assert.equal((await due([200, JSON.stringify({ launch_pending: false })])).due, true);
+  assert.equal((await due([200, JSON.stringify({ launch_pending: false, refresh_after: "soon" })])).due, true);
+  assert.equal((await due([200, JSON.stringify({ launch_pending: false, refresh_after: null })])).due, false);
+  delete sites["publick.org/home-check.json"];
+  assert.deepEqual(await homeCheckDue({ fetch: (u, init) => fetch(u, init) }, url, NOW),
+    { due: true, why: "its file couldn't be read (TypeError)" });
 });
 
 test("dry: the home job says what it would start", async () => {
