@@ -18,12 +18,19 @@ add nothing to a transcript, and at the model's default level it has
 answered a part full of speech with nothing.
 
 A part the API can't answer for now (HTTP 429 short of the day's limit, or
-5xx: "high demand") is asked again after a wait (RETRY_WAITS), as is a part
-answered with nothing at all: a part with no speech is answered
-"[no speech]". When the day's requests are used up (HTTP 429, "per day"),
-or the API is still busy after the last wait, Unavailable: the parts already
-answered are kept by the caller (done, keep), and the rest are asked for on
-a later run.
+5xx: "high demand") is asked again after a wait (RETRY_WAITS). When the day's
+requests are used up (HTTP 429, "per day"), or the API is still busy after
+the last wait, Unavailable: the parts already answered are kept by the caller
+(done, keep), and the rest are asked for on a later run.
+
+A part answered with nothing at all (a part with no speech is answered
+"[no speech]") was paid for, and the same request, at temperature 0, tends
+to be answered the same: it's asked again once (EMPTY_TRIES), then FALLBACK
+is asked for it once. A part the fallback answers with nothing too, or
+refuses, fails the try (Empty), as any error does: the parts already answered
+are kept, and the part is asked for again on a later try. So a try pays for
+at most three answers of nothing, all for one part (EMPTY_TRIES and the
+fallback's one).
 
 A video Gemini can't open (HTTP 403, "The caller does not have permission")
 isn't public yet: NotPublic, not asked again now. The caller waits a while
@@ -112,6 +119,9 @@ SERVICE_TIER = "flex"
 FLEX_TRIES = 2
 SHED = re.compile(r"high demand|overloaded|capacity|flex", re.I)
 RETRY_STATUS = {429, 500, 502, 503, 504}
+# The most times a request answered with nothing (HTTP 2xx, no text), which is paid for, is sent: once, and once
+# again. Then Empty.
+EMPTY_TRIES = 2
 NO_SPEECH = "[no speech]"
 # Asked for a part the model's filters refuse: its filters refused none of the parts gemini-3.8-flash did, where
 # tried (South Kingstown's 2026-10-26, 0:40:00-1:00:00).
@@ -233,13 +243,19 @@ class Blocked(FetchError):
     """Gemini's filters refused this part of the video (HTTP 400, "blocked"): asking again won't help."""
 
 
-def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> tuple[dict, str]:
-    """One part's interaction and its text, asked again after a wait while the API is busy or answers nothing.
+class Empty(TranscribeError):
+    """Gemini answered this part with nothing, EMPTY_TRIES times (or as many as ask() was given), each one paid for."""
+
+
+def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None,
+        empty_tries: int = EMPTY_TRIES) -> tuple[dict, str]:
+    """One part's interaction and its text, asked again after a wait while the API is busy, or once it's answered
+    with nothing (up to empty_tries answers with nothing, each paid for, then Empty).
     gate() is called before each request is sent, and raises Unavailable to send none; paid(model, interaction)
     after each one answered (HTTP 2xx), which is paid for, even with nothing in it, its "service_tier" the tier that
     answered it. A request of the Flex tier shed FLEX_TRIES times (SERVICE_TIER) is asked of the standard tier at
     once, for the tries left."""
-    shed, was_shed = 0, False
+    shed, was_shed, empties = 0, False, 0
     waits = iter((*RETRY_WAITS, None))
     while True:
         wait = next(waits)
@@ -264,7 +280,10 @@ def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> t
                 text = output_text(data)
                 if text.strip():
                     return data, text
-                error = TranscribeError("Gemini answered a part with nothing")
+                error = Empty("Gemini answered a part with nothing")
+                empties += 1
+                if empties >= empty_tries:
+                    raise error
             else:
                 error = FetchError(f"Gemini: HTTP {response.status_code}: {response.text[:300]}", response.status_code)
                 # The day's requests are used up: asking again before tomorrow won't help.
@@ -292,20 +311,27 @@ def ask(post, body: dict, key: str, sleep=time.sleep, gate=None, paid=None) -> t
 
 def piece(post, video_id: str, start: int, end: int, title: str, date: str, key: str, model: str, sleep,
           usage: dict, gate=None, paid=None, vocabulary: str = "") -> list[str]:
-    """A part's paragraphs, "[h:mm:ss] ..." a line, adding its tokens to usage. A part the model's filters refuse
-    is asked of FALLBACK; one both refuse is asked for in halves, down to MIN_PIECE, and a piece still refused
-    is a GAP at its start."""
+    """A part's paragraphs, "[h:mm:ss] ..." a line, adding its tokens to usage. A part the model's filters refuse,
+    or it answers with nothing (Empty), is asked of FALLBACK, once where it was answered with nothing. One both
+    refuse is asked for in halves, down to MIN_PIECE, and a piece still refused is a GAP at its start; one either
+    answers with nothing raises Empty."""
+    data = empty = None
     try:
         data, text = ask(post, request(video_id, start, end, title, date, model, vocabulary), key, sleep, gate, paid)
     except Blocked:
-        data = None
-        if model != FALLBACK:
-            try:
-                data, text = ask(post, request(video_id, start, end, title, date, FALLBACK, vocabulary), key, sleep,
-                                 gate, paid)
-                usage["fallback_requests"] = usage.get("fallback_requests", 0) + 1
-            except Blocked:
-                pass
+        pass
+    except Empty as e:
+        empty = e
+    if data is None and model != FALLBACK:
+        try:
+            data, text = ask(post, request(video_id, start, end, title, date, FALLBACK, vocabulary), key, sleep,
+                             gate, paid, empty_tries=1 if empty else EMPTY_TRIES)
+            usage["fallback_requests"] = usage.get("fallback_requests", 0) + 1
+        except Blocked:
+            pass
+    if data is None and empty:
+        # Answered with nothing, then refused by the fallback: not asked for in halves, each paid for again.
+        raise empty
     if data is None:
         if end - start <= MIN_PIECE:
             return [f"[{stamp(start)}] {GAP}"]
