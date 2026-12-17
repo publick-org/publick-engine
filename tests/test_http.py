@@ -630,6 +630,24 @@ def test_a_table_that_fails_leaves_the_machines_holds_as_before_said_once(tmp_pa
     assert err.count("shared holds") == 1 and "123456789012" not in err
 
 
+def test_a_table_that_throttles_is_tried_again_at_the_next_read(tmp_path, clock, capsys):
+    throttled = Exception("Rate of requests exceeds the allowed throughput")
+    throttled.response = {"Error": {"Code": "ProvisionedThroughputExceededException"}}
+    table = Table(fail=throttled)
+    c = machine(tmp_path / "a", table, ok)
+    for _ in range(3):
+        assert c.get(ONE_URL).status_code == 200
+    # Read once, not for each request; nothing said, and the table still used.
+    assert table.calls == [("get", "vendor:hold:seeclickfix.com")] and c.limiter.shared.table is table
+    table.fail = None
+    table.items["vendor:hold:seeclickfix.com"] = {"key": "vendor:hold:seeclickfix.com", "past_cap": clock[0] + 9000,
+                                                  "past_cap_status": 503}
+    clock[0] += http.SHARED_READ_EVERY
+    with pytest.raises(http.RateLimited) as e:
+        c.get(ONE_URL)
+    assert e.value.status == 503 and capsys.readouterr().err == ""
+
+
 def test_no_table_without_the_environment_naming_one(monkeypatch):
     monkeypatch.delenv(http.SHARED_HOLDS_ENV, raising=False)
     monkeypatch.setattr(http, "_SHARED", [])

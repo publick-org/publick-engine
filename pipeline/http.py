@@ -252,6 +252,19 @@ SHARED_READ_EVERY = 300
 SHARED_HOLD_PREFIX = "vendor:hold:"
 # How long an item outlives its last hold before the table deletes it (its `expires`, the table's time to live).
 SHARED_HOLD_KEEP = 3600
+# The table's failures that pass (DynamoDB throttling a busy item, a slow answer): that call is skipped, and the next
+# read or write tries again. Any other (no table, no credentials, a role that may not use the item) lasts: the process
+# stops using the table.
+PASSING_ERRORS = {"ProvisionedThroughputExceededException", "ThrottlingException", "RequestLimitExceeded",
+                  "InternalServerError", "ServiceUnavailable", "ReadTimeoutError", "ConnectTimeoutError",
+                  "EndpointConnectionError", "ConnectionClosedError"}
+
+
+def passing(e: Exception) -> bool:
+    """Whether a failure of the table is one that passes (PASSING_ERRORS): by its error code, or its type."""
+    response = getattr(e, "response", None)
+    code = ((response or {}).get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    return (code or type(e).__name__) in PASSING_ERRORS
 
 
 def merge_holds(state: dict, holds: dict) -> dict:
@@ -294,8 +307,9 @@ class SharedHolds:
     least SHARED_HOLD_MIN), for longer than is waited (`past_cap`, with its `past_cap_status`), and its lanes'
     refusals (`refused`, {lane: until}), each a time.time(), and `expires`, the table's time to live. A process reads a
     host's item the first time it asks the host, and again every SHARED_READ_EVERY seconds. The table is a help and
-    never a need: a read or write that fails (no table, no credentials, a role that may not write the item) is said
-    once, and the process keeps its holds on its machine alone from then on."""
+    never a need: a read or write that fails for good (no table, no credentials, a role that may not use the item) is
+    said once, and the process keeps its holds on its machine alone from then on; one that passes (PASSING_ERRORS:
+    throttling, a slow answer) skips that call alone."""
 
     def __init__(self, table, clock=None):
         self.table = table
@@ -307,6 +321,8 @@ class SharedHolds:
         return {"key": SHARED_HOLD_PREFIX + host.lower()}
 
     def _failed(self, e: Exception) -> None:
+        if passing(e):
+            return
         if self.table is not None:
             shared_holds_failed(e)
         self.table = None
@@ -327,9 +343,8 @@ class SharedHolds:
         now = self.clock()
         if (kept := self._read.get(host)) and now - kept[0] < SHARED_READ_EVERY:
             return kept[1]
-        holds = self._get(host)
-        if holds is None:
-            return {}
+        # One that couldn't be read is the machine's alone until the next read is due, not asked for each request.
+        holds = self._get(host) or {}
         self._read[host] = (now, holds)
         return holds
 
