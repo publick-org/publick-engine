@@ -28,6 +28,9 @@ import re
 from pipeline import identity
 
 FIELD = "packet_url"
+# The packet attach() recorded on a meeting, from a listing of packets apart from its meetings': while it's still the
+# meeting's packet, a packet that listing gives for the meeting later replaces it.
+LISTED = "listed_packet_url"
 # A label or file name that says it's a packet ("Agenda Packet", "Board Packet", "December 3, 2026 Packet").
 PACKET = re.compile(r"\bpackets?\b", re.I)
 # Statuses that say a meeting won't take place on its date (pipeline/meeting_status.py CALLED_OFF).
@@ -86,10 +89,12 @@ def attach(store: dict, packets: list[dict], town: str = "") -> dict:
     meeting of its board that day: the first recorded of that meeting's listings (identity.first_recorded, the one
     its page is made from). A packet is skipped, and counted, where its date can't be read ("undated"), no meeting
     matches ("unmatched"), more than one meeting could be its ("ambiguous"), or the meeting already has another
-    packet from its own listing ("has_own"). One already recorded is counted as such ("known"). Returns the counts,
+    packet: from its own listing, or from this one this time ("has_own"). One this function recorded before (LISTED)
+    is replaced: the packet posted again, under a new address. One already recorded is counted as such ("known"). Returns the counts,
     with up to EXAMPLES of the skipped, by why, for the reader's status."""
     counts = {"attached": 0, "known": 0, "undated": 0, "unmatched": 0, "ambiguous": 0, "has_own": 0}
     skipped: dict[str, list[str]] = {}
+    attached: set[str] = set()
     for packet in packets:
         url, day = packet.get("url"), packet.get("date")
         why = None
@@ -102,6 +107,8 @@ def attach(store: dict, packets: list[dict], town: str = "") -> dict:
             if not found:
                 why = "unmatched"
             elif any(m.get(FIELD) == url for m in found):
+                # Recorded from this listing: a second packet for the meeting in it doesn't replace it.
+                attached.update(m["id"] for m in found if m.get(FIELD) == url == m.get(LISTED))
                 counts["known"] += 1
                 continue
             elif any(url in agenda_urls(m) for m in found):
@@ -110,10 +117,12 @@ def attach(store: dict, packets: list[dict], town: str = "") -> dict:
                 why = "ambiguous"
             else:
                 meeting = min(found, key=identity.first_recorded)
-                if meeting.get(FIELD):
+                if meeting.get(FIELD) and (meeting.get(LISTED) != meeting[FIELD] or meeting["id"] in attached):
                     why = "has_own"
                 else:
-                    meeting[FIELD] = url
+                    # A packet this listing gave before, posted again under a new address, is replaced.
+                    meeting[FIELD] = meeting[LISTED] = url
+                    attached.add(meeting["id"])
                     counts["attached"] += 1
                     continue
         counts[why] += 1

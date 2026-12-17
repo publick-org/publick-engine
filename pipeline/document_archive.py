@@ -190,6 +190,8 @@ MIN_TEXT = 200
 OCR_PAGES = 60
 OCR_DPI = 200
 OCR_SECONDS = 300
+# A one-page packet whose images cover at least this share of the page is a scan, not an empty page (fetch_packet()).
+SCANNED = 0.5
 
 
 class TooLarge(FetchError):
@@ -609,6 +611,15 @@ def without_covers(found: list[dict], by_url: dict) -> list[dict]:
     return [w for w in found if not (w["kind"] == "packet" and w["key"] not in by_url and w["url"] in as_agendas)]
 
 
+def after_agendas(found: list[dict]) -> list[dict]:
+    """The links to download tonight but an Agenda Center packet whose agenda is among them: the agenda may be kept as
+    that packet (agendacenter.agenda_packet()), so the packet waits for a later run, which keeps it unless it's the
+    agenda's (without_covers()). An agenda not tried tonight (given up, or not due) holds back no packet."""
+    covers = {(w["meeting"]["id"], agendacenter.packet_url(w["url"])) for w in found
+              if w["kind"] == "agenda" and agendacenter.is_agenda_file(w["url"])}
+    return [w for w in found if not (w["kind"] == "packet" and (w["meeting"]["id"], w["url"]) in covers)]
+
+
 def ocr_available() -> bool:
     return bool(shutil.which("tesseract") and shutil.which("pdftoppm"))
 
@@ -801,24 +812,29 @@ def fetch_file(client, url: str, limit: int | None = None) -> bytes:
         raise NotPublic(f"{url}: not public: Google asks to sign in")
     confirmed = drive_confirmation(content.decode("utf-8", "replace"), where)
     if confirmed:
-        answer = client.get(confirmed)
+        answer = client.get(confirmed) if limit is None else client.get(confirmed, stream=True)
         if urlsplit(getattr(answer, "url", None) or confirmed).hostname == GOOGLE_SIGN_IN:
             raise NotPublic(f"{url}: not public: Google asks to sign in")
-        if not is_page(answer.content):
-            return answer.content
+        body = answer.content if limit is None else read_limited(answer, limit)
+        if body is None:
+            raise TooLarge(f"{url}: longer than {limit // (1024 * 1024)} MB: not archived")
+        if not is_page(body):
+            return body
         raise FetchError(f"{url}: Google's download of a large file, confirmed, still answered with a page")
     raise FetchError(f"{url}: Google answered with a page, not the file")
 
 
 def fetch_packet(client, url: str) -> bytes:
     """A meeting's packet (pipeline/packets.py) from its address, as fetch_file() gives a file, up to MAX_PACKET_BYTES.
-    A PDF of one page with no words on it is an empty packet (an Agenda Center agenda with no files attached offers
-    one), not kept: unsupported, as a file of a kind that isn't read is."""
+    A PDF of one page with next to no words and no image on it is an empty packet (an Agenda Center agenda with no files
+    attached offers one), not kept: unsupported, as a file of a kind that isn't read is. A one-page scan, an image, is
+    kept, to be read by OCR."""
     content = fetch_file(client, url, MAX_PACKET_BYTES)
     if content.startswith(b"%PDF"):
         pdf = pdftext.read(content)
         try:
-            empty = page_count(pdf) == 1 and letters(pdftext.plain_text(pdf)) < MIN_TEXT
+            empty = (page_count(pdf) == 1 and letters(pdftext.plain_text(pdf)) < MIN_TEXT
+                     and not any(m["image_share"] >= SCANNED for m in pdftext.page_marks(pdf)))
         except Exception:  # pypdf's errors reading a PDF are of many types: it's read as any other file is
             empty = False
         if empty:
@@ -1094,8 +1110,9 @@ def run(config: dict, client, store: dict, archive: ArchiveStore, now: datetime,
     covers = check_covers(archive, both, by_url, failed_entry, max_texts, deadline)
     found = [w for w in both if w["key"] not in by_url]
     remaining = [w for w in found if not linked_only(config, w["url"])]
-    # A link that failed and isn't due again (retry_due) waits for a later run.
-    todo = [w for w in remaining if retry_due(failed_entry(w), now)]
+    # A link that failed and isn't due again (retry_due) waits for a later run, as does an Agenda Center packet whose
+    # agenda is tried tonight (after_agendas()).
+    todo = after_agendas([w for w in remaining if retry_due(failed_entry(w), now)])
     due_keys = {w["key"] for w in todo}
     # Due: what a download could be asked for tonight, not a skipped vendor's links.
     max_documents, backfilling, downloads_until = backfill(

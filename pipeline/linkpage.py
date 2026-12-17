@@ -561,9 +561,10 @@ def meeting_fields(links: list[dict], settings: dict) -> dict:
         elif kind and f"{kind}_url" not in fields:
             fields[f"{kind}_url"] = link["url"]
         else:
-            if (not kind and packets.FIELD not in fields and finalsite.is_document(link["url"])
+            if (kind in (None, "agenda") and packets.FIELD not in fields and finalsite.is_document(link["url"])
                     and packets.is_packet(link["text"])):
-                # A packet's file, kept by the document archive (pipeline/packets.py), and as a link as before.
+                # A packet's file ("Agenda Packet" below the meeting's "Agenda" too), kept by the document archive
+                # (pipeline/packets.py), and as a link as before.
                 fields[packets.FIELD] = link["url"]
             if link not in others:
                 others.append(link)

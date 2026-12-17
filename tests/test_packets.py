@@ -3,8 +3,11 @@ kept by the document archive as a document of kind "packet", not summarized (pip
 
 from __future__ import annotations
 
+import json
+
 import pytest
-from test_document_archive import AGENDA, NOW, meeting, store_of, town
+from test_agendacenter import scan_of
+from test_document_archive import AGENDA, DRIVE_FILE, DRIVE_ID, NOW, PREFIX, meeting, store_of, town
 from test_document_archive import bucket, use_buckets  # noqa: F401, F811 (fixtures)
 from test_iqm2 import HOST, PAGE
 
@@ -87,6 +90,23 @@ def test_a_packet_known_or_the_agenda_or_beside_another_isnt_attached_again():
     assert "packet_url" not in store["b"] and store["c"]["packet_url"] == "https://portal.example/own"
 
 
+def test_a_packet_posted_again_under_a_new_address_replaces_the_one_its_listing_gave():
+    store = store_of(record("a", "2026-10-14"))
+    packets.attach(store, [{"board": "Planning Board", "date": "2026-10-14", "url": PACKET}])
+    # Posted again: the new address replaces it; a second packet for the meeting in one listing doesn't.
+    counts = packets.attach(store, [{"board": "Planning Board", "date": "2026-10-14", "url": PACKET + "?v=2"},
+                                    {"board": "Planning Board", "date": "2026-10-14", "url": PACKET + "?part=2"}])
+    assert counts == {**counts, "attached": 1, "has_own": 1} and store["a"]["packet_url"] == PACKET + "?v=2"
+    # Listed again with its second packet, it keeps the one it has.
+    counts = packets.attach(store, [{"board": "Planning Board", "date": "2026-10-14", "url": PACKET + "?v=2"},
+                                    {"board": "Planning Board", "date": "2026-10-14", "url": PACKET + "?part=2"}])
+    assert counts == {**counts, "known": 1, "has_own": 1} and store["a"]["packet_url"] == PACKET + "?v=2"
+    # One the meeting's own listing gave isn't replaced.
+    store["a"]["packet_url"] = "https://portal.example/own"
+    assert packets.attach(store, [{"board": "Planning Board", "date": "2026-10-14", "url": PACKET}])["has_own"] == 1
+    assert store["a"]["packet_url"] == "https://portal.example/own"
+
+
 def test_a_packet_thats_the_agenda_isnt_wanted():
     assert packets.wanted_url({"packet_url": PACKET}) == PACKET
     assert packets.wanted_url({"packet_url": PACKET, "agenda_url": PACKET}) is None
@@ -157,6 +177,10 @@ def test_a_link_page_links_a_packet_file():
     assert {"url": "https://d.example/packet.pdf", "text": "Board Packet"} in fields["links"]
     assert "packet_url" not in linkpage.meeting_fields([{"url": "https://drive.example/folders/x", "text": "Packet"}],
                                                        settings)
+    # "Agenda Packet" reads as an agenda: below the meeting's agenda, it's the packet.
+    fields = linkpage.meeting_fields([{"url": "https://d.example/agenda.pdf", "text": "Agenda"},
+                                      {"url": "https://d.example/ap.pdf", "text": "Agenda Packet"}], settings)
+    assert fields["agenda_url"] == "https://d.example/agenda.pdf" and fields["packet_url"] == "https://d.example/ap.pdf"
 
 
 def test_diligent_links_the_package_beside_a_printed_agenda():
@@ -200,6 +224,7 @@ def test_a_districts_library_packet_by_its_name():
     assert sharpschool.parse_packet_name("0_SC Special Packet 6-10-25") == {"date": "2025-06-10", "special": True}
     # The agenda with its packet is the agenda; a name with no date isn't any meeting's.
     assert sharpschool.parse_packet_name("SC Agenda and Packet 7-13-26") is None
+    assert sharpschool.parse_packet_name("SC Agenda Packet 11-17-26") == {"date": "2026-11-17", "special": False}
     assert sharpschool.parse_packet_name("Packet") is None
     items = [{"Name": "SC Packet 7-13-26", "DownloadLink": "https://d.example/f1", "IsFolder": False},
              {"Name": "SC Agenda 7-13-26", "DownloadLink": "https://d.example/f2", "IsFolder": False}]
@@ -227,6 +252,15 @@ def test_a_packet_archived_as_its_meetings_agenda_isnt_downloaded_again():
     by_url = {"2|agenda|https://city.example/a2": {"kind": "agenda", "source_url": "https://city.example/p2"}}
     assert archive.without_covers(wanted, by_url) == []
     assert archive.without_covers(wanted, {}) == wanted
+
+
+def test_an_agenda_center_packet_waits_while_its_agenda_may_be_kept_as_it():
+    agenda = "https://ac.example/AgendaCenter/ViewFile/Agenda/_10142026-55"
+    found = [{"key": "1|packet", "kind": "packet", "url": agendacenter.packet_url(agenda), "meeting": {"id": "1"}},
+             {"key": "1|agenda", "kind": "agenda", "url": agenda, "meeting": {"id": "1"}},
+             {"key": "2|packet", "kind": "packet", "url": "https://city.example/p2", "meeting": {"id": "2"}}]
+    assert [w["key"] for w in archive.after_agendas(found)] == ["1|agenda", "2|packet"]
+    assert archive.after_agendas(found[:1]) == found[:1]
 
 
 def test_the_listing_pass_lists_a_packet_not_the_agenda_again():
@@ -275,13 +309,57 @@ def test_a_packet_is_archived_with_its_text_as_kind_packet(bucket, tmp_path):  #
     assert archive.source_field(store["1"], "packet", "https://city.example/p1", config) == {}
 
 
+AC_AGENDA = "https://ac.example/AgendaCenter/ViewFile/Agenda/_03022026-55"
+PACKET_PDF = wordfile.text_pdf(["The staff report on the site plan for 12 Main Street, with the engineer's memo."] * 8,
+                               "Packet")
+
+
+def run_archive(files: dict, store: dict, tmp_path) -> tuple[dict, StreamingClient]:
+    client, config = StreamingClient(files), town()
+    storage = documents.open_documents(config, tmp_path)
+    return archive.run(config, client, store, archive.ArchiveStore(storage), NOW, 200), client
+
+
+def test_an_agenda_center_packet_is_archived_the_run_after_its_agenda(bucket, tmp_path):  # noqa: F811
+    packet = agendacenter.packet_url(AC_AGENDA)
+    store = store_of(meeting("1", "2026-03-02", agenda_url=AC_AGENDA, packet_url=packet))
+    files = {AC_AGENDA: AGENDA, packet: PACKET_PDF}
+    _, client = run_archive(files, store, tmp_path)
+    assert packet not in client.asked and f"1|agenda|{AC_AGENDA}" in bucket.manifest("2026")["documents"]
+    summary, client = run_archive(files, store, tmp_path)
+    assert client.asked == [packet] and summary["packets_archived"] == 1
+
+
+def test_an_agenda_center_packet_isnt_held_back_by_an_agenda_given_up(bucket, tmp_path):  # noqa: F811
+    packet = agendacenter.packet_url(AC_AGENDA)
+    failed = {f"1|agenda|{AC_AGENDA}": {"tries": archive.MAX_TRIES, "at": NOW.isoformat(), "meeting": "1",
+                                         "kind": "agenda", "error": f"{AC_AGENDA}: 500"}}
+    manifest = {**archive.new_manifest("gloucester", "2026"), "failed": failed}
+    bucket.objects[f"{PREFIX}/archive/manifests/2026.json"] = {"body": json.dumps(manifest).encode()}
+    store = store_of(meeting("1", "2026-03-02", agenda_url=AC_AGENDA, packet_url=packet))
+    summary, client = run_archive({packet: PACKET_PDF}, store, tmp_path)
+    assert client.asked == [packet] and summary["packets_archived"] == 1
+
+
 def test_an_empty_or_too_long_packet_is_left_unsupported(monkeypatch):
     blank = wordfile.text_pdf([""], "Packet")
     with pytest.raises(archive.TooLarge, match="empty packet"):
         archive.fetch_packet(StreamingClient({"https://c.example/p": blank}), "https://c.example/p")
+    # A one-page scan has no text layer, but isn't empty: it's read by OCR.
+    scan = scan_of("Staff report on the site plan")
+    assert archive.fetch_packet(StreamingClient({"https://c.example/p": scan}), "https://c.example/p") == scan
     monkeypatch.setattr(archive, "MAX_PACKET_BYTES", 100)
     with pytest.raises(archive.TooLarge, match="longer than"):
         archive.fetch_packet(StreamingClient({"https://c.example/p": AGENDA}), "https://c.example/p")
+    # A large Drive file's confirmed download is held to the limit too.
+    page = (b'<html><body><form id="download-form" action="https://drive.usercontent.google.com/download">'
+            b'<input type="hidden" name="id" value="' + DRIVE_ID.encode() + b'">'
+            b'<input type="hidden" name="confirm" value="t"></form></body></html>')
+    confirmed = f"https://drive.usercontent.google.com/download?id={DRIVE_ID}&confirm=t"
+    monkeypatch.setattr(archive, "MAX_PACKET_BYTES", len(AGENDA) - 1)
+    assert len(page) < archive.MAX_PACKET_BYTES
+    with pytest.raises(archive.TooLarge, match="longer than"):
+        archive.fetch_packet(StreamingClient({DRIVE_FILE: page, confirmed: AGENDA}), DRIVE_FILE)
 
 
 def test_a_search_can_ask_for_packets():
