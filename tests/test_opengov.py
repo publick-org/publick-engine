@@ -448,6 +448,19 @@ def test_pages_read_to_place_meetings_are_limited(city, tmp_path):
     assert store["opengov-1096219"]["body"] == "School Board" and "opengov-1096326" not in store
 
 
+def test_pages_read_for_documents_are_limited_where_set(city, tmp_path):
+    status, _, client = run(dict(city), tmp_path, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    first = pages(client)
+    assert status["meetings_waiting"] == 0
+    # None besides those read to place meetings: a meeting its feed named (the upcoming one) waits for its page.
+    city["opengov_meetings"]["max_page_reads_per_run"] = 0
+    tmp = tmp_path / "none"
+    tmp.mkdir()
+    status, store, client = run(city, tmp, FakeOpenGovTown(bodies=BODIES), now=DECEMBER)
+    unread = [m for m in store.values() if not m.get("page_checked") and m["status"] != "cancelled"]
+    assert unread and status["meetings_waiting"] == len(unread) and len(pages(client)) < len(first)
+
+
 def test_a_cancelled_meeting(city, tmp_path):
     status, store, _ = run(city, tmp_path, FakeOpenGovTown(bodies=BODIES, cancelled=[1096662, 1096326]), now=DECEMBER)
     assert store["opengov-1096662"]["status"] == "cancelled" and "agendas" not in store["opengov-1096662"]

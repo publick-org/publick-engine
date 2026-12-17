@@ -386,6 +386,9 @@ def read(job: Run) -> dict:
 
     counts, checked = {"added": 0}, len(pages)
     limit = settings.get("max_documents_per_run", 60)
+    # The pages read below, for documents or a look for changes (none by default: max_documents_per_run and
+    # max_rechecks_per_run bound them, but a meeting with nothing to save yet costs its page all the same).
+    page_reads = settings.get("max_page_reads_per_run")
     week = (now.date() - timedelta(days=7)).isoformat()
     # By day: a run a minute earlier than the last doesn't put the look off a day.
     due = (now.date() - timedelta(days=every - 1)).isoformat() if every > 1 else None
@@ -422,7 +425,8 @@ def read(job: Run) -> dict:
         meeting_id = int(meeting["id"].split("-", 1)[1])
         if rechecks is not None and meeting.get("page_checked") and meeting_id not in pages and meeting["id"] not in rechecks:
             continue
-        if counts["added"] >= limit:
+        page = pages.get(meeting_id)
+        if counts["added"] >= limit or (page is None and page_reads is not None and checked >= page_reads + len(pages)):
             # A page already read, due only a check for changes, isn't waiting for its documents; nor is one counted
             # waiting to be placed.
             if not meeting.get("page_checked") and meeting_id not in waited:
@@ -430,7 +434,6 @@ def read(job: Run) -> dict:
             continue
         if rechecks is not None:
             looked_now[meeting["id"]] = stamp
-        page = pages.get(meeting_id)
         if page is None:
             try:
                 page = opengov.parse_meeting(client.get(opengov.meeting_url(meeting_id)).text)
@@ -492,7 +495,13 @@ def read(job: Run) -> dict:
 
 # Its own vendor name: the vendor gate (pipeline/http.py VendorGate) and the archive's held-back vendors know the
 # portal's reader by it, not by a host every vendor-less reader may share. Its ClerkBase dockets are read under it too.
+# In the archive's listing pass (its turn: TURN_STEP_SECONDS): its whole history's feeds, then at most these pages,
+# 5 seconds apart: to place meetings, and for their documents or a look for changes. The pass lists a document
+# without asking for it (http.DOCUMENT_ADDRESS), so documents cost no request there.
+TURN_CAPS = {"max_pages_per_run": 15, "max_page_reads_per_run": 20, "max_documents_per_run": 40,
+             "max_rechecks_per_run": 5}
 READER = Reader("opengov_meetings", "opengov", "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
+                turn_caps=TURN_CAPS, carried=("not_meetings", "other_bodies", "tries"),
                 hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names", "looked"),
                 unplaced=("new_other_body_names", "A public body {name} has meetings on the Open Meetings portal under "
                           "the town's prefix, and isn't in [opengov_meetings] bodies: its meetings are left out. "

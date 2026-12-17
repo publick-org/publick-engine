@@ -3,6 +3,7 @@
 
 import json
 import sys
+from pathlib import Path
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -41,43 +42,71 @@ def test_each_readers_since_is_opened_back(table):
     assert (opened["since"], opened["minutes_since"], opened["agendas_since"]) == ("2025-01-01",) * 3
     # Every cap a reader reads is lifted, whether the town set it or the reader's own default applies; a reader read
     # holding a vendor's turn gets what fits the turn.
-    assert all(opened[key] == listing.TURN_CAPS.get(table, listing.CAP) for key in listing.CAP_KEYS)
+    caps = getattr(listing.reader_of_table(table), "turn_caps", None) or {}
+    assert all(opened[key] == caps.get(key, listing.CAP) for key in listing.CAP_KEYS)
     assert config[table] == {"since": "2026-07-01", "minutes_since": "2026-06-28", "agendas_since": "2026-08-01",
                              "max_minutes_per_run": 20}   # the town's own config is left as it was
 
 
 def test_the_portals_caps_fit_its_turn():
-    # Its pages and documents, each a request the reader's delay apart, and its feeds (three, each a quarter at a
-    # time for a whole history), within a turn less the time to save.
+    # Each a request the reader's delay apart, its answer taking as long again at most half the time: its feeds (the
+    # upcoming one, and the past and the town's, each a quarter at a time for a whole history), the pages it reads to
+    # place meetings, and those it reads for their documents or a look for changes, within a turn less the time to
+    # save. Its documents are listed, not asked for.
     from pipeline import fetch_opengov_meetings, opengov
-    delay = fetch_opengov_meetings.READER.delay
+    reader = fetch_opengov_meetings.READER
+    assert listing.reader_of_table("opengov_meetings") is reader
+    caps = reader.turn_caps
     feeds = 1 + 2 * len(opengov.quarters(date(2026, 12, 15)))
-    cap = listing.TURN_CAPS["opengov_meetings"]
-    assert (2 * cap + feeds) * delay * 1.5 <= listing.TURN_STEP_SECONDS - listing.STOP_GRACE
+    requests = feeds + caps["max_pages_per_run"] + caps["max_page_reads_per_run"]
+    assert caps["max_rechecks_per_run"] <= caps["max_page_reads_per_run"]
+    assert requests * reader.delay * 1.5 <= listing.TURN_STEP_SECONDS - listing.STOP_GRACE
+    assert http.DOCUMENT_ADDRESS.search(opengov.file_url("\\Notices\\3959\\2026\\568418.pdf"))
+    assert set(caps) <= set(listing.CAP_KEYS)
 
 
 def test_a_portal_step_capped_to_its_turn_ends_with_more_and_runs_again(tmp_path):
     town = make_town(tmp_path)
     portal = {"opengov_meetings": {"page_url": "https://opengov.sos.ri.gov", "prefix": "Warren", "every_body": True,
                                    "since": "2025-01-01"}}
-    left = {"unread": {"7": {"date": "2025-03-04"}}}
+    left = {"meetings_waiting": 4, "tries": {"9": {"n": 1, "last": "2026-12-14"}}}
     plain = fake_steps({}, {})
+    statuses_seen = []
 
     def run_step(source, name, timeout, env, held, grace=0.0):
         result = plain(source, name, timeout, env, held, grace)
         if source.name == "Fetch Open Meetings portal meetings":
-            with open(f"{env['PUBLICK_TOWN_DIR']}/data/meetings/opengov_status.json", "w") as f:
+            path = f"{env['PUBLICK_TOWN_DIR']}/data/meetings/opengov_status.json"
+            try:
+                with open(path) as f:
+                    statuses_seen.append(json.load(f))
+            except OSError:
+                statuses_seen.append(None)
+            with open(path, "w") as f:
                 json.dump(left, f)
+            if left.get("meetings_waiting"):
+                # It got somewhere: a meeting placed.
+                from pipeline import data_format
+                from pipeline.meeting_store import load_store, meetings_dir
+                data = Path(env["PUBLICK_TOWN_DIR"]) / "data"
+                store = load_store(data)
+                n = len(store)
+                store[f"opengov-{n}"] = {"id": f"opengov-{n}", "source": "opengov", "body": "Town Council",
+                                         "date": "2025-03-04", "documents": {}}
+                data_format.save("meetings", meetings_dir(data) / "meetings.json", store)
         return result
     found = listing.list_documents("warren-ri", town / "config", town / "data", {"slug": "warren-ri", **portal}, {},
                                    "2025-01-01", NOW, run_step=run_step)
     step = found["steps"]["Fetch Open Meetings portal meetings"]
     assert step["ok"] is False and step["more"] is True and "more to read" in step["error"]
     assert found["complete"] is False and listing.step_due(step, NOW + timedelta(hours=1))
-    # Nothing left unread: it ends ok.
-    left = {"unread": {}, "documents_added": 2}
+    # What it set aside (the pages it tries again) is kept with the step, and the next pass's run reads it.
+    assert step["carried"] == {"opengov_status.json": {"tries": {"9": {"n": 1, "last": "2026-12-14"}}}}
+    left = {"meetings_waiting": 0, "documents_added": 2}
     found = listing.list_documents("warren-ri", town / "config", town / "data", {"slug": "warren-ri", **portal}, {},
-                                   "2025-01-01", NOW, run_step=run_step)
+                                   "2025-01-01", NOW + timedelta(hours=1), earlier=found, run_step=run_step)
+    assert statuses_seen[-1]["tries"] == {"9": {"n": 1, "last": "2026-12-14"}}
+    # Nothing left waiting: it ends ok.
     assert found["steps"]["Fetch Open Meetings portal meetings"]["ok"] is True
 
 
@@ -88,25 +117,57 @@ def test_a_step_with_more_to_read_is_due_the_next_pass():
     assert not listing.step_due({"ok": False, "at": NOW.isoformat(), "error": "HTTP 500"}, NOW + timedelta(hours=1))
 
 
-def test_a_capped_reader_that_left_meetings_unread_has_more(tmp_path):
-    import json
+def test_a_capped_reader_that_left_meetings_waiting_has_more(tmp_path):
+    import os
     folder = tmp_path / "meetings"
     folder.mkdir()
-    (folder / "opengov_status.json").write_text(json.dumps({"unread": {}, "documents_added": 3}))
-    before = {p.name: p.stat().st_mtime for p in folder.glob("*status.json")}
-    # Not written by the step: not its.
-    (folder / "opengov_status.json").write_text(json.dumps({"unread": {"7": {}}}))
-    import os
+    (folder / "opengov_status.json").write_text(json.dumps({"meetings_waiting": 3}))
+    (folder / "other_status.json").write_text(json.dumps({"meetings_waiting": 0}))
     os.utime(folder / "opengov_status.json", (1, 1))
-    assert listing.left_more(folder, before, 25) is True
-    (folder / "opengov_status.json").write_text(json.dumps({"unread": {}, "documents_added": 3}))
-    os.utime(folder / "opengov_status.json", (2, 2))
-    assert listing.left_more(folder, before, 25) is False
-    (folder / "opengov_status.json").write_text(json.dumps({"unread": {}, "documents_added": 25}))
-    os.utime(folder / "opengov_status.json", (3, 3))
-    assert listing.left_more(folder, before, 25) is True
+    before = {p.name: p.stat().st_mtime for p in folder.glob("*status.json")}
     # A status the step didn't write isn't read.
-    assert listing.left_more(folder, {"opengov_status.json": 3}, 25) is False
+    assert listing.written_statuses(folder, before) == {}
+    os.utime(folder / "opengov_status.json", (2, 2))
+    statuses = listing.written_statuses(folder, before)
+    assert list(statuses) == ["opengov_status.json"] and listing.left_more(statuses) is True
+    # Pages that failed aren't waiting: the reader tries them on its own terms.
+    assert listing.left_more({"opengov_status.json": {"meetings_waiting": 0, "unread": {"7": {}},
+                                                      "tries": {"7": {"n": 1}}}}) is False
+
+
+def test_a_readers_carried_notes_go_into_the_next_runs_status(tmp_path):
+    from pipeline import fetch_opengov_meetings
+    status = {"meetings_waiting": 2, "not_meetings": {"5": "annual calendar"}, "tries": {}, "errors": ["x"]}
+    carried = listing.carried_notes(fetch_opengov_meetings.READER, {"opengov_status.json": status})
+    assert carried == {"opengov_status.json": {"not_meetings": {"5": "annual calendar"}, "tries": {}}}
+    folder = tmp_path / "meetings"
+    folder.mkdir()
+    # Beside what the scratch copy's status has (a reader's blocks); a name that isn't a status file is passed by.
+    (folder / "opengov_status.json").write_text(json.dumps({"opengov_blocked": True}))
+    listing.put_carried(folder, {**carried, "../x_status.json": {"a": 1}, "notes.json": {"a": 1}})
+    assert json.loads((folder / "opengov_status.json").read_text()) == {
+        "opengov_blocked": True, "not_meetings": {"5": "annual calendar"}, "tries": {}}
+    assert sorted(p.name for p in folder.iterdir()) == ["opengov_status.json"]
+
+
+def test_a_capped_step_that_got_nowhere_fails_and_waits(tmp_path):
+    town = make_town(tmp_path)
+    portal = {"opengov_meetings": {"page_url": "https://opengov.sos.ri.gov", "prefix": "Warren", "every_body": True,
+                                   "since": "2025-01-01"}}
+    plain = fake_steps({}, {})
+
+    def run_step(source, name, timeout, env, held, grace=0.0):
+        result = plain(source, name, timeout, env, held, grace)
+        if source.name == "Fetch Open Meetings portal meetings":
+            # Meetings waiting, but none placed and nothing listed: every page it read failed.
+            with open(f"{env['PUBLICK_TOWN_DIR']}/data/meetings/opengov_status.json", "w") as f:
+                json.dump({"meetings_waiting": 30}, f)
+        return result
+    found = listing.list_documents("warren-ri", town / "config", town / "data", {"slug": "warren-ri", **portal}, {},
+                                   "2025-01-01", NOW, run_step=run_step)
+    step = found["steps"]["Fetch Open Meetings portal meetings"]
+    assert step["ok"] is False and "more" not in step and "got no further" in step["error"]
+    assert not listing.step_due(step, NOW + timedelta(hours=1))
 
 
 def test_every_cap_the_pipeline_reads_is_known():
@@ -664,7 +725,7 @@ def test_a_run_stopped_before_any_step_ran_keeps_nothing(tmp_path, monkeypatch):
     def run_step(source, *args, **kwargs):
         raise AssertionError("not run")
 
-    def turns(gate, names):
+    def turns(gate, names, why=None):
         raise SystemExit(143)
     monkeypatch.setattr(listing, "turns", turns)
     kept, written = [], []
@@ -1064,8 +1125,8 @@ class Gate:
     """A stand-in for the archive's vendor gate: each enter and release, in order; busy: the names with no turn free
     (every name, with True)."""
 
-    def __init__(self, busy=(), only=None):
-        self.busy, self.calls, self.only = busy, [], only
+    def __init__(self, busy=(), only=None, broken=False):
+        self.busy, self.calls, self.only, self.broken = busy, [], only, broken
 
     def limits(self, name):
         return self.only is None or name in self.only
@@ -1073,7 +1134,8 @@ class Gate:
     def enter(self, name):
         self.calls.append(("enter", name))
         if self.busy is True or name in self.busy:
-            raise listing.FetchError(f"{name}: no turn free", None, "vendor_busy")
+            raise listing.FetchError(f"{name}: no turn free", None,
+                                     listing.GATE_ERROR_KIND if self.broken else "vendor_busy")
 
     def release(self, name):
         self.calls.append(("release", name))
@@ -1112,6 +1174,12 @@ def test_a_listing_step_runs_holding_its_turn_or_waits_for_one(tmp_path):
     # Each step's turns are taken before it and all let go after it: as many releases as enters, none left held.
     entered = [n for kind, n in gate.calls if kind == "enter"]
     assert entered and sorted(entered) == sorted(n for kind, n in gate.calls if kind == "release")
+    # A gate that failed: not run, due again, but not waiting for a turn.
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW, run_step=fake_steps({}, {}), gate=Gate(busy=True, broken=True))
+    failed = [step for step in found["steps"].values() if "gate failed" in step["error"]]
+    assert failed and not any(step.get("turn_wait") for step in found["steps"].values())
+    assert all(listing.step_due(step, NOW + timedelta(hours=1)) for step in failed)
     # No turn free anywhere: no step runs, each says why, and it's due again.
     seen, gate = [], Gate(busy=True)
     found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
@@ -1120,8 +1188,9 @@ def test_a_listing_step_runs_holding_its_turn_or_waits_for_one(tmp_path):
     errors = [step["error"] for step in found["steps"].values()]
     assert seen == [] and any("no turn free" in e for e in errors)
     assert all("no turn free" in e or "wasn't run" in e for e in errors)
-    # Put off for a turn: more to read on the next pass.
-    assert all(step.get("more") for step in found["steps"].values() if "no turn free" in step["error"])
+    # Put off for a turn: waiting for one, due the next pass, with nothing yet read.
+    assert all(step.get("turn_wait") and not step.get("more")
+               for step in found["steps"].values() if "no turn free" in step["error"])
     assert all(listing.step_due(step, NOW + timedelta(days=1)) for step in found["steps"].values())
 
 
