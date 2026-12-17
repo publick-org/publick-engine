@@ -2714,9 +2714,10 @@ def summary_budget(root: Path, monthly: float, towns_in_run: int, today: date | 
     left doesn't cover the floors, each town in the run gets its floor for today.
     backlog_allowance paces older documents over the rest of the month: what's
     left beyond a reserve for new documents, spread over the days left and every
-    town in the network (each has one daily run). Both are rounded down to the cent, and given as well as
-    a fraction of the month's budget (allowance_share, backlog_share), which is what the network's workflow
-    passes on, with used_share, the fraction of the budget spent: amounts stay out of its public log."""
+    town in the network (each has one daily run). Both are given as a fraction of the month's budget
+    (allowance_share, backlog_share), made from the unrounded amounts so a share under a cent isn't lost,
+    which is what the network's workflow passes on, with used_share, the fraction of the budget spent:
+    amounts stay out of its public log. The amounts themselves are shown rounded down to the cent."""
     today = today or datetime.now(NETWORK_TZ).date()
     month = today.strftime("%Y-%m")
     towns = town_dirs(root)
@@ -2738,16 +2739,23 @@ def summary_budget(root: Path, monthly: float, towns_in_run: int, today: date | 
     backlog = max(left - monthly * NEW_DOCUMENTS_RESERVE, 0.0) / days_left / max(len(towns), 1)
     cents = lambda x: math.floor(x * 100) / 100
     share = lambda x: round(x / monthly, 10) if monthly > 0 else 0.0
-    allowance, backlog = cents(allowance), cents(min(backlog, allowance))
+    backlog = min(backlog, allowance)
     return {"month": month, "budget": monthly, "spent": round(spent, 2), "left": round(left, 2),
             "floor": cents(floor), "kept_for_floors": round(kept, 2),
-            "allowance": allowance, "backlog_allowance": backlog,
+            "allowance": cents(allowance), "backlog_allowance": cents(backlog),
             "allowance_share": share(allowance), "backlog_share": share(backlog),
             "used_share": round(spent / monthly, 4) if monthly > 0 else 1.0, "within_budget": spent < monthly}
 
 
 # What the budget step prints for the network's workflow: no amounts.
 SHARE_FIELDS = ("month", "allowance_share", "backlog_share", "used_share", "within_budget")
+
+
+def printed_shares(budget: dict) -> dict:
+    """SHARE_FIELDS as the budget step prints them: each town's shares as text in fixed point ("0.0000074000"),
+    which a share under 0.0001 of the budget would otherwise be printed in an exponent's form ("7.4e-06"), whose
+    "e" the network's workflow, passing the digits on as letters, can't tell from a digit's letter."""
+    return {k: f"{budget[k]:.10f}" if k in ("allowance_share", "backlog_share") else budget[k] for k in SHARE_FIELDS}
 
 
 def budget_note(budget: dict, towns_in_run: int) -> str:
@@ -3029,7 +3037,7 @@ def main() -> int:
             print(json.dumps(budget))
             return 0
         print(budget_note(budget, args.towns_in_run), file=sys.stderr)
-        print(json.dumps({k: budget[k] for k in SHARE_FIELDS}))
+        print(json.dumps(printed_shares(budget)))
         return 0
     if args.command == "ledgers":
         return 0 if check_ledgers(args.root.resolve(), args.towns.split(",") if args.towns else None) else 1
