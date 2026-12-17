@@ -1862,3 +1862,115 @@ def test_a_recording_of_a_hearing_noticed_again_goes_to_the_meeting_its_listings
     recording = {"board": "City Council Committee on Education", "date": "2026-11-09",
                  "title": "Education on November 9, 2026"}
     assert recordings.match(recording, meetings, moved, alone=True) == ("drupal-16632916", "matched")
+
+
+# ---- next_due ----------------------------------------------------------------------------------------
+
+DUE_NOW = datetime(2026, 10, 29, 6, 0, tzinfo=TZ)
+
+
+def due(config, meetings, store=None, since="2026-10-15", now=DUE_NOW):
+    return fetch_recordings.next_due(config, store or {}, {m["id"]: m for m in meetings}, since, now)
+
+
+def stored(id_, board, date, meeting_id=None, found_at="2026-10-28T06:00:00-04:00", **extra):
+    return {f"fake-{id_}": {**found(id_, board, date), "found_at": found_at, "meeting": meeting_id, **extra}}
+
+
+def test_a_run_is_due_for_a_named_boards_meeting_until_two_days_after_it(config):
+    assert due(config, [meeting("a", "City Council", "2026-10-28")]) == DUE_NOW.isoformat()
+    # Older than FRESH_DAYS: left to the runner's daily run.
+    assert due(config, [meeting("a", "City Council", "2026-10-26")]) is None
+
+
+def test_a_meeting_not_yet_held_makes_the_run_due_at_its_start(config):
+    tonight = meeting("a", "City Council", "2026-10-29", start_time="19:00")
+    assert due(config, [tonight]) == "2026-10-29T19:00:00-04:00"
+    assert due(config, [meeting("a", "City Council", "2026-11-02")]) == "2026-11-02T00:00:00-05:00"
+    # A time that doesn't read is its day's start.
+    assert due(config, [meeting("a", "City Council", "2026-10-30", start_time="7 PM")]) == "2026-10-30T00:00:00-04:00"
+
+
+def test_a_meeting_with_minutes_transcribed_or_cancelled_isnt_due(config):
+    minutes = [{"id": "m", "sha256": "abc", "file": "m.pdf"}]
+    assert due(config, [meeting("a", "City Council", "2026-10-28", minutes=minutes)]) is None
+    done = stored("1", "City Council", "2026-10-28", "a", transcript={"file": "fake-1.txt"})
+    assert due(config, [meeting("a", "City Council", "2026-10-28")], done) is None
+    assert due(config, [meeting("a", "City Council", "2026-10-28", status="cancelled")]) is None
+    # Older than the run reads.
+    assert due(config, [meeting("a", "City Council", "2026-10-28")], since="2026-10-29") is None
+
+
+def test_a_recording_still_to_transcribe_makes_the_run_due_whatever_its_meetings_age(config):
+    waiting = stored("1", "School Committee", "2026-10-20", "a")
+    assert due(config, [meeting("a", "School Committee", "2026-10-20")], waiting) == DUE_NOW.isoformat()
+    # Out of tries: nothing more to do with it.
+    spent = stored("1", "School Committee", "2026-10-20", "a", tries=recordings.MAX_TRIES)
+    assert due(config, [meeting("a", "School Committee", "2026-10-20")], spent) is None
+
+
+def test_a_meeting_whose_listing_links_a_video_makes_the_run_due(config, monkeypatch):
+    platform = FakePlatform([])
+    platform.from_meetings = lambda source: True
+    use(monkeypatch, platform)
+    linked = meeting("a", "Planning Board", "2026-10-28", video_id="abc")
+    assert due(config, [linked]) == DUE_NOW.isoformat()
+    # Not where no source reads the listings' links.
+    use(monkeypatch, FakePlatform([]))
+    assert due(config, [linked]) is None
+
+
+def test_a_board_no_source_names_is_due_once_its_recordings_have_been_of_it(config):
+    planning = meeting("a", "Planning Board", "2026-10-28")
+    assert due(config, [planning]) is None
+    before = stored("1", "Planning Board", "2026-10-01", found_at="2026-10-02T06:00:00-04:00")
+    assert due(config, [planning], before) == DUE_NOW.isoformat()
+
+
+def test_a_source_of_every_listed_board_is_due_for_any_board_until_its_recordings_tell(config):
+    config["recordings"]["sources"] = [{"platform": "fake", "boards": recordings.LISTED}]
+    planning = meeting("a", "Planning Board", "2026-10-28")
+    # Nothing found before the run's window yet: every board's meeting is due.
+    recent = stored("1", "City Council", "2026-10-27", found_at="2026-10-28T06:00:00-04:00")
+    assert due(config, [planning], recent) == DUE_NOW.isoformat()
+    # Recordings found before it, none of this board's: left to the daily run.
+    older = stored("1", "City Council", "2026-10-01", found_at="2026-10-02T06:00:00-04:00")
+    assert due(config, [planning], older) is None
+    # The board's meeting a recording was matched to names it.
+    older["fake-1"].update(board="Planning Bd", meeting="b")
+    assert due(config, [planning, meeting("b", "Planning Board", "2026-10-01")], older) == DUE_NOW.isoformat()
+
+
+def test_a_run_writes_when_the_next_is_due(config, data_dir, monkeypatch):
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27")]))
+    calls = []
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, load_model=lambda: "model",
+                                  transcriber=fake_transcriber(calls))
+    assert calls == ["fake-1"]
+    # The council's meeting transcribed; the School Committee's of 10-26 isn't a board the source names.
+    assert status["next_due"] is None
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, find_only=True)
+    assert status["next_due"] is None
+
+
+def test_a_run_that_leaves_a_recording_waiting_is_due_again_at_once(config, data_dir, monkeypatch):
+    use(monkeypatch, FakePlatform([found("1", "City Council", "2026-10-27", seconds=4 * 3600)]))
+    status = fetch_recordings.run(config, None, data_dir, now=NOW, hours=0.5, load_model=lambda: "model",
+                                  transcriber=fake_transcriber([]), clock=lambda: 0.0)
+    assert status["waiting"] == ["fake-1"] and status["next_due"] == NOW.isoformat()
+
+
+def test_a_recording_its_platform_has_had_no_audio_for_in_days_is_left_to_the_daily_run(config):
+    meetings = [meeting("a", "School Committee", "2026-10-20")]
+    lately = stored("1", "School Committee", "2026-10-20", "a", not_ready_since="2026-10-28T06:00:00-04:00")
+    assert due(config, meetings, lately) == DUE_NOW.isoformat()
+    long_ago = stored("1", "School Committee", "2026-10-20", "a", not_ready_since="2026-10-21T06:00:00-04:00")
+    assert due(config, meetings, long_ago) is None
+
+
+def test_a_linked_video_makes_the_run_due_only_while_its_meeting_is_recent(config, monkeypatch):
+    platform = FakePlatform([])
+    platform.from_meetings = lambda source: True
+    use(monkeypatch, platform)
+    assert due(config, [meeting("a", "Planning Board", "2026-10-28", video_id="abc")]) == DUE_NOW.isoformat()
+    assert due(config, [meeting("a", "Planning Board", "2026-10-20", video_id="abc")]) is None
