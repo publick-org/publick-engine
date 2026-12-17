@@ -360,6 +360,18 @@ def test_search_decisions_across_a_state_reads_only_its_towns():
         m.search_decisions("  ")
 
 
+def test_search_decisions_takes_or_in_capitals_between_alternatives():
+    m = make()
+    assert m.search_decisions("PFAS accepted joined")["count"] == 0
+    got = m.search_decisions("PFAS accepted OR PFAS joined")["decisions"]
+    assert [d["town"] for d in got] == ["salem-ma", "bristol-ct"]
+    assert m.search_decisions("pfas or joined")["count"] == 0  # or in lowercase is a word
+    with pytest.raises(mq.QueryError):
+        m.search_decisions(" OR ")
+    with pytest.raises(mq.QueryError, match="at most 8"):
+        m.search_decisions(" OR ".join(f"w{n}x" for n in range(9)))
+
+
 def test_search_decisions_refuses_too_many_towns_for_one_reading_files():
     m = mq.Meetings(FakeReader(max_towns=2), today=date(2026, 12, 9))
     with pytest.raises(mq.QueryError, match="name a town"):

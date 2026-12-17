@@ -21,7 +21,7 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `search_meetings(town, text?, board?, date_from?, date_to?)` | A town's meetings, newest first, by words in the summaries and decisions (the agenda's, the minutes' and the recording's), board, and dates |
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions; its recording, with its length, machine transcript, and summary, whose decisions each have their moment in it; and every recording of the meeting |
 | `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
-| `search_documents(town?, text?, board?, kind?, date_from?, date_to?, sort?, state?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), or by words of every Publick town's in a state at once, newest first or best match first, by words or "a phrase" in their text, board, kind and dates, with a snippet marking the words |
+| `search_documents(town?, text?, board?, kind?, date_from?, date_to?, sort?, state?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), or by words of every Publick town's in a state at once, best match first or newest first, by words or "a phrase" in their text (OR between alternatives), board, kind and dates, with a snippet marking the words |
 | `get_document_text(town, document, offset?, max_chars?)` | One document's full text, as read from the PDF or a recording's machine transcript, with the town's address for it and Publick's copy |
 | `archive_coverage(state?, town?, status?, offset?, limit?)` | What the archive holds for each municipality in a state, and what it can't hold and why: the state's counts and its municipalities a page at a time, or one municipality's sources and boards |
 
@@ -148,10 +148,13 @@ once a digest, unpacks it into a folder (`SEARCH_CACHE`, the function's `/tmp` o
 until the folder passes `SEARCH_CACHE_BYTES` (400 MB if unset), the least recently used town's file going
 first. A search there matches every word of three letters or more as the start of a word (porter-stemmed:
 "rental" finds "rentals"), a shorter one whole ("a" doesn't match every word starting with "a"), and each
-"quoted phrase" as it stands, in SQLite's FTS5; lists newest first, or best match first with
-`sort: "best match"` (bm25); and gives each match's snippet with the words marked «like this». A snippet is
-cut from the text in Python, where the most of the words are found together; a text where a word is found only
-by its stem is snippeted by FTS5 in an index of that page's texts alone. (Without a search file, below, every
+"quoted phrase" as it stands, in SQLite's FTS5. `OR` in capitals between words gives alternatives, at most
+eight (`MAX_ALTERNATIVES`; a search with more is refused): `"data center" OR moratorium` finds a document with either, and
+`zoning appeal OR zoning variance` one with both words of either side; `or` in lower case, or inside quotes, is a
+word. A search by words lists best match first (bm25), or newest first with `sort: "newest"`; and gives each
+match's snippet with the words marked «like this». A snippet is cut from the text in Python, where the most of
+the words are found together; a text where a word (of every alternative) is found only by its stem is snippeted
+by FTS5 in an index of that page's texts alone. (Without a search file, below, every
 word is matched as the start of a word.) A search that runs past 15 seconds
 (`SEARCH_SECONDS`) is stopped, and the town is searched as below without its file. An answer
 from it has `full_text.searched` true and `as_of`, when the file was built; `not_yet_searchable` counts the
@@ -169,17 +172,29 @@ once, by words (`text` is required). It invokes the state search function (`pipe
 a base and a delta built nightly from the towns' own), for at most `STATE_FUNCTION_SECONDS` (10). The function is
 asked for the towns `list_towns` gives in the state (an archive-only town only with `PUBLICK_MCP_ARCHIVE_ONLY`
 on), so its page and count are theirs alone; a state with more towns than one search names
-(`state_search_lambda.MAX_TOWNS`, 5,000) is searched town by town. It ranks and pages as a town's search file does: newest first or best match, the first `limit`, and
+(`state_search_lambda.MAX_TOWNS`, 5,000) is searched town by town. It ranks and pages as a town's search file does: best match or newest first, the first `limit`, and
 `count` to 5,000. Each document carries its `town`, and the town-level fields but the meeting's page and
 Publick's copy, which `get_meeting` and `get_document_text` give. Its words are matched as a town's search file
 matches them (a word of one or two letters whole).
+
+The answer also gives `by_town`: each town with a matching document, most matches first, with how many of its
+documents match (every one, not capped as `count` is), the newest and oldest dates, and its best match (by bm25,
+the delta's scored as the base would score them), with the fields a document has but its snippet. At most
+`BY_TOWN_LIMIT` (50) towns are given (the server asks the function for that many, `town_limit`); `towns_matched`
+counts them all. A town not in it has no matching document in the state's files, within the board, kind and dates
+asked for. The function counts the towns and their dates in one grouped pass over the matches, after the page and
+its snippets, and reads bm25 only for the rows of the towns it gives; where there's no time left for it, or the
+function is from a release before it, the answer has no `by_town`.
+
+A function from a release before `OR` reads it as a word, so it doesn't say `alternatives` in its answer; a
+search with `OR` that it answers is searched town by town instead (below).
 
 Where the function isn't set (the variable unset, as for a server run by hand), answers with an error, fails,
 or doesn't answer within 15 seconds (`STATE_SEARCH_SECONDS`), the state is searched town by town instead, and
 only in part: at most `STATE_FALLBACK_TOWNS` (8) towns, the largest first where the state's coverage file gives
 their populations (waited for 3 seconds at most), four at a time, each by its own search file (a town with none
 isn't searched), for at most `STATE_FALLBACK_SECONDS` (20), and within `STATE_TOTAL_SECONDS` (38) of the
-question, inside the hosted server's deadline. That answer is newest first, has `full_text.searched` false and
+question, inside the hosted server's deadline. That answer is newest first, has no `by_town`, has `full_text.searched` false and
 why, and `partial`: the towns searched, how many weren't, and that only part of the state was searched. Where
 no town could be searched, it's an error that says so.
 

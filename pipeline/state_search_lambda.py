@@ -3,8 +3,12 @@
 
 search: one search of one state's files, for the meetings server, which searches the state town by town if this
     answers with an error or not at all. Event: {"state", "query", "towns" (slugs, optional), "kind", "start",
-    "end", "board", "sort", "limit", "seconds" (optional: how long it may run, up to SEARCH_SECONDS)}.
-    Answer: {"total", "results"}, or {"error", "reason"}.
+    "end", "board", "sort", "limit", "seconds" (optional: how long it may run, up to SEARCH_SECONDS), "town_limit"
+    (optional: how many towns by_town gives, up to MAX_TOWNS; BY_TOWN_LIMIT if left out)}.
+    Answer: {"total", "results", "alternatives", "by_town", "towns_matched"}, or {"error", "reason"}: alternatives
+    true, as the query's OR in capitals is read as alternatives (an earlier release read it as a word); by_town, the
+    first town_limit towns with a match, as state_query.by_town() gives them, and towns_matched, how many there are,
+    both left out where there wasn't time for them.
 
 load: an S3 event for a state's staged.json, which names the state's base and delta under the staging prefix
     (STATE_SEARCH_PREFIX/<st>/, in STATE_SEARCH_BUCKET):
@@ -62,6 +66,9 @@ def _request(event: dict) -> dict:
     if towns is not None and (not isinstance(towns, list) or len(towns) > MAX_TOWNS
                               or not all(isinstance(t, str) for t in towns)):
         raise BadRequest(f"towns: up to {MAX_TOWNS} slugs")
+    town_limit = event.get("town_limit", state_query.BY_TOWN_LIMIT)
+    if isinstance(town_limit, bool) or not isinstance(town_limit, int) or not 1 <= town_limit <= MAX_TOWNS:
+        raise BadRequest(f"town_limit: 1 to {MAX_TOWNS}")
     seconds = event.get("seconds")
     if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
                                 or not 0 < seconds <= document_search.SEARCH_SECONDS):
@@ -69,9 +76,11 @@ def _request(event: dict) -> dict:
     for field in ("query", "kind", "start", "end", "board"):
         if event.get(field) is not None and not isinstance(event[field], str):
             raise BadRequest(f"{field}: a string")
+    if len(event.get("query") or "") > document_search.MAX_TEXT_CHARS:
+        raise BadRequest(f"query: up to {document_search.MAX_TEXT_CHARS} characters")
     return {"state": state, "text": event.get("query") or "", "towns": towns, "kind": event.get("kind"),
             "start": event.get("start"), "end": event.get("end"), "board_words": _words(event.get("board")),
-            "sort": sort, "limit": limit, "seconds": seconds}
+            "sort": sort, "limit": limit, "seconds": seconds, "town_limit": town_limit}
 
 
 def search(event, context=None) -> dict:
@@ -84,18 +93,22 @@ def search(event, context=None) -> dict:
         _files = state_query.StateFiles(state_query.folder())
     if r["towns"] == []:
         # A filter that leaves no town: nothing, not the whole state.
-        return {"total": 0, "results": []}
+        return {"total": 0, "results": [], "alternatives": True}
     try:
         db, stats = _files.get(r["state"])
-        found, total = state_query.search(db, stats, r["text"], r["towns"], r["kind"], r["start"], r["end"],
-                                          r["board_words"], r["sort"], r["limit"], _has_all, r["seconds"])
+        found, total, towns = state_query.search(db, stats, r["text"], r["towns"], r["kind"], r["start"], r["end"],
+                                                 r["board_words"], r["sort"], r["limit"], _has_all, r["seconds"],
+                                                 r["town_limit"])
     except state_query.SearchTooLong as e:
         return {"error": str(e), "reason": "too long"}
     except (state_query.StateFileError, sqlite3.Error) as e:
         # Opened again on the next search: a connection that failed (a stale file handle, say) isn't kept.
         _files.drop(r["state"])
         return {"error": str(e), "reason": "unavailable"}
-    return {"total": total, "results": found}
+    out = {"total": total, "results": found, "alternatives": True}
+    if towns is not None:
+        out["by_town"], out["towns_matched"] = towns
+    return out
 
 
 # --- load ---

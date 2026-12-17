@@ -425,7 +425,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     async def search_decisions(
             text: Annotated[str, about(
                 "Words that must all be found, each as the start of a word, in the decision or the board's name, "
-                "such as short-term rentals.")],
+                "such as short-term rentals; OR in capitals between words gives alternatives, any one enough: "
+                "data center OR moratorium.")],
             town: Annotated[str | None, about(
                 town_help if one_town else
                 "One town, as its site names it: gloucester-ma. Leave it out to search a state's towns (state).")]
@@ -453,8 +454,9 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              + "Narrowed by any of: all the words in text (each as the start of a word, though a word "
                              "of one or two letters is matched whole where a search file is read; \"a phrase\" in "
                              "quotes as it stands), the board (board), kind (agenda, minutes or transcript) and dates "
-                             "(date_from, date_to, YYYY-MM-DD); newest first, or sort=\"best match\". limit: up to "
-                             "100, 20 if left out. "
+                             "(date_from, date_to, YYYY-MM-DD); OR in capitals between words gives alternatives "
+                             "(\"data center\" OR moratorium). With words, best match first, or sort=\"newest\". "
+                             "limit: up to 100, 20 if left out. "
                              + ("Each has the town's address for it (record), Publick's copy, its meeting's page, how "
                                 "its text was read (text extraction, OCR, a language model's reading of a scan, or "
                                 "machine transcript), and with words, a snippet with them marked «like this». "
@@ -463,7 +465,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                                 "OCR, a language model's reading of a scan, or machine transcript), and with words, a "
                                 "snippet with them marked «like this»; a town's search also gives Publick's copy and "
                                 "its meeting's page. A search by state needs words (text), gives each document's "
-                                "town, and says so where it could search only part of the state (partial). ")
+                                "town, and says so where it could search only part of the state (partial); and by_town, "
+                                "each town with a match: how many, the newest and oldest dates, and its best match. ")
                              + f"get_document_text gives the whole text. {town_help}")
     async def search_documents(
             town: Annotated[str | None, about(
@@ -472,7 +475,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             = None,
             text: Annotated[str | None, about(
                 "Words that must all be in the document's text, each as the start of a word (one or two letters "
-                "whole, where a search file is read); \"a phrase\" in quotes as it stands.")] = None,
+                "whole, where a search file is read); \"a phrase\" in quotes as it stands; OR in capitals between "
+                "words gives alternatives, any one enough.")] = None,
             board: Annotated[str | None, about(
                 "Words that must all be in the board's name or the meeting's title, such as planning.")] = None,
             kind: Annotated[str | None, about(
@@ -483,8 +487,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             date_to: DateTo = None,
             limit: Annotated[int, about("How many documents to give, up to 100; 20 if left out.")] = 20,
             sort: Annotated[str | None, about(
-                "newest (newest first, if left out) or best match (best match to text first, for a search by words "
-                "where a search file is read; newest first otherwise).")] = None,
+                "best match (best match to text first, if left out, for a search by words where a search file is "
+                "read; newest first otherwise) or newest (newest first).")] = None,
             state: Annotated[str | None, about(
                 f"{scope.town}'s state's two-letter code; may be left out." if one_town else
                 "A state's two-letter code, such as ma, to search the documents of every Publick town in it at once "

@@ -81,7 +81,7 @@ def test_a_state_is_searched_at_once_through_the_function():
     (event,) = client.events
     assert event == {"state": "ma", "query": "rental", "towns": ["gloucester-ma", "salem-ma"], "kind": "minutes",
                      "start": "2026-01-01", "end": "2026-12-31", "board": "planning", "sort": "best match",
-                     "limit": 5, "seconds": aq.STATE_FUNCTION_SECONDS}
+                     "limit": 5, "seconds": aq.STATE_FUNCTION_SECONDS, "town_limit": aq.BY_TOWN_LIMIT}
     assert got["state"] == "MA" and got["towns"] == 2 and got["count"] == 2
     assert got["full_text"]["searched"] is True and got["full_text"]["sort"] == "best match"
     assert "partial" not in got
@@ -92,6 +92,42 @@ def test_a_state_is_searched_at_once_through_the_function():
                  "title": "Planning Board Meeting", "kind": "minutes", "meeting": "m-2026-12-01",
                  "record": "https://town.example/salem-ma/2026-12-01.pdf", "text_read_by": "OCR",
                  "source": "archive", "ocr_pages": {"read": 3, "of": 4}, "snippet": "the «rental» bylaw"}
+
+
+def test_a_state_search_gives_each_town_with_a_match_where_the_function_does(monkeypatch):
+    best = {k: v for k, v in row("salem-ma", "2026-03-01").items() if k not in ("town", "excerpt")}
+    towns = [{"town": "salem-ma", "count": 7, "newest": "2026-12-01", "oldest": "2025-02-01", "best": best},
+             {"town": "amesbury-ma", "count": 3, "newest": "2026-11-01", "oldest": "2026-01-01", "best": best},
+             {"town": "gloucester-ma", "count": 1, "newest": "2026-11-03", "oldest": "2026-11-03", "best": {}}]
+    client = FakeLambda({"total": 11, "results": [row("salem-ma", "2026-12-01")], "by_town": towns})
+    got = make(client).search(None, "rental", state="ma")
+    # Words, and no sort: best match first.
+    assert client.events[0]["sort"] == "best match" and got["full_text"]["sort"] == "best match"
+    # Only the towns these tools list, and only with a best match this reads.
+    assert got["towns_matched"] == 1 and [t["town"] for t in got["by_town"]] == ["salem-ma"]
+    salem = got["by_town"][0]
+    assert (salem["count"], salem["newest"], salem["oldest"]) == (7, "2026-12-01", "2025-02-01")
+    assert salem["best"]["document"] == SHA and salem["best"]["date"] == "2026-03-01"
+    assert "town" not in salem["best"] and "snippet" not in salem["best"]
+    assert "by_town gives each town" in got["note"]
+    monkeypatch.setattr(aq, "BY_TOWN_LIMIT", 0)
+    got = make(FakeLambda({"total": 11, "results": [], "by_town": towns})).search(None, "rental", state="ma")
+    assert got["towns_matched"] == 1 and got["by_town"] == []
+
+
+def test_a_function_from_an_earlier_release_gives_no_towns():
+    client = FakeLambda({"total": 1, "results": [row("salem-ma", "2026-12-01")]})
+    got = make(client).search(None, "rental", state="ma")
+    assert "by_town" not in got and "towns_matched" not in got and "by_town" not in got["note"]
+    assert client.events[0]["town_limit"] == aq.BY_TOWN_LIMIT
+
+
+def test_the_function_counts_the_towns_past_those_it_gives():
+    best = {k: v for k, v in row("salem-ma", "2026-03-01").items() if k not in ("town", "excerpt")}
+    towns = [{"town": "salem-ma", "count": 7, "newest": "2026-12-01", "oldest": "2025-02-01", "best": best}]
+    got = make(FakeLambda({"total": 11, "results": [], "by_town": towns, "towns_matched": 120})).search(
+        None, "rental", state="ma")
+    assert got["towns_matched"] == 120 and len(got["by_town"]) == 1
 
 
 def test_a_count_at_the_cap_says_so():
@@ -164,6 +200,18 @@ def test_where_the_function_cant_answer_the_state_is_searched_town_by_town(tmp_p
     assert got["documents"] and {d["town"] for d in got["documents"]} == {"gloucester-ma"}
     # The same fields as through the function.
     assert not any("meeting_page" in d or "archive_copy" in d for d in got["documents"])
+
+
+def test_an_or_search_leaves_a_function_from_an_earlier_release(tmp_path):
+    """One that reads OR as a word answers wrongly, not with an error: the state is searched town by town."""
+    old = FakeLambda({"total": 0, "results": []})
+    got = make(old, tmp_path=tmp_path).search(None, "rentals OR wetlands", state="ma")
+    assert got["full_text"]["searched"] is False and "reads OR as a word" in got["full_text"]["why"]
+    assert got["partial"]["towns_searched"] == ["gloucester-ma"]
+    new = FakeLambda({"total": 0, "results": [], "alternatives": True})
+    assert make(new, tmp_path=tmp_path).search(None, "rentals OR wetlands", state="ma")["full_text"]["searched"]
+    # Without OR, the earlier release's answer is read as before.
+    assert make(old, tmp_path=tmp_path).search(None, "rentals", state="ma")["full_text"]["searched"]
 
 
 def test_a_function_that_doesnt_answer_in_time_is_left(tmp_path):
