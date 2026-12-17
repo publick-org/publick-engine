@@ -212,12 +212,13 @@ function manifest(extra = {}) {
   };
 }
 
-let env, db, store, handler, objects, mentionsJson, sent, refuse, now, logged;
+let env, db, store, handler, objects, mentionsJson, sent, refuse, now, logged, hosts;
 
 function lambda() {
   return makeForms({
     env, store, now: () => now, log: (message) => logged.push(message),
     getObject: async (key) => (key === "blobs/mentions" ? mentionsJson : objects[key] ?? null),
+    listHosts: async () => hosts,
     sendEmail: async (input) => {
       sent.push(input);
       const error = refuse(input);
@@ -247,6 +248,7 @@ beforeEach(() => {
   refuse = () => null;
   now = new Date("2026-11-05T12:00:00Z");
   logged = [];
+  hosts = [HOST, "gloucester-ma.publick.org"];
   handler = lambda();
 });
 
@@ -659,10 +661,41 @@ test("an unconfirmed follow expires after UNCONFIRMED_DAYS, whenever DynamoDB de
 test("each email is from its site, at the town's own address when the setting is a domain", async () => {
   env.ALERTS_FROM = "@alerts.example.org";
   await followForm();
-  assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <salem@alerts.example.org>');
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <salem-ma@alerts.example.org>');
   env.DIGEST_FROM = "@digest.example.org";
   await post("/digest/subscribe", { email: "reader@example.org" });
-  assert.equal(sent[1].FromEmailAddress, '"Salem Publick" <salem@digest.example.org>');
+  assert.equal(sent[1].FromEmailAddress, '"Salem Publick" <salem-ma@digest.example.org>');
+});
+
+test("a town whose name another town in the bucket has is named with its state", async () => {
+  hosts = [HOST, "salem-nh.publick.org"];
+  handler = lambda();
+  env.ALERTS_FROM = "@alerts.example.org";
+  env.DIGEST_FROM = "@digest.example.org";
+  await followForm();
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick (MA)" <salem-ma@alerts.example.org>');
+  await post("/digest/subscribe", { email: "reader@example.org" });
+  assert.equal(sent[1].FromEmailAddress, '"Salem Publick (MA)" <salem-ma@digest.example.org>');
+  // The alerts' send too.
+  await followAndConfirm("send@example.org");
+  await sendAt("2026-11-06T10:00:00Z");
+  mentionsJson = MENTIONS([mention("2026-11-07T04:00:00-05:00", ["62 MAIN ST"])]);
+  sent = [];
+  await sendAt("2026-11-07T10:00:00Z");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick (MA)" <salem-ma@alerts.example.org>');
+});
+
+test("a failed read of the bucket's sites leaves the name without its state, and the email goes", async () => {
+  handler = makeForms({
+    env: { ...env, ALERTS_FROM: "@alerts.example.org" }, store, now: () => now, log: (message) => logged.push(message),
+    getObject: async (key) => (key === "blobs/mentions" ? mentionsJson : objects[key] ?? null),
+    listHosts: async () => { throw new Error("AccessDenied"); },
+    sendEmail: async (input) => { sent.push(input); return { MessageId: "m" }; },
+  });
+  await followForm();
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick" <salem-ma@alerts.example.org>');
+  assert.ok(logged.some((m) => m.startsWith("Reading the sites' hostnames")));
 });
 
 test("a follow without a house number is the whole street's, exactly that street", async () => {
@@ -1216,7 +1249,8 @@ function sender(extra = {}) {
     env: { ...env, DIGEST_SEND: "on", SES_CONFIGURATION_SET: "publick-sites", ...extra },
     store, now: () => now, log: (message) => logged.push(message), sleep: async () => {},
     getObject: async (key) => objects[key] ?? null,
-    listHosts: async () => ["salem-ma.publick.org", "Gloucester-MA.publick.org", "preview.salem-ma.publick.org", "other.example.org"],
+    listHosts: async () => ["salem-ma.publick.org", "Gloucester-MA.publick.org", "preview.salem-ma.publick.org", "other.example.org",
+      ...hosts.slice(2)],
     sendEmail: async (input) => {
       sent.push(input);
       const error = refuse(input);
@@ -1265,6 +1299,15 @@ test("the digest's run puts a message on the queue for each site, ten to a reque
   assert.ok(batches.every((b) => b.length <= 10));
   assert.deepEqual(batches.flat().map((b) => b.at), Array(13).fill(now.toISOString()));
   assert.ok(logged.some((m) => m.startsWith("FAILED Digest: town-10.publick.org")));
+});
+
+test("the digest is from the town's own address, its name with its state when another town has the name", async () => {
+  digestSetUp();
+  await subscribe("a@example.org");
+  hosts = [HOST, "gloucester-ma.publick.org", "salem-nh.publick.org"];
+  digestSender = sender({ DIGEST_FROM: "@digest.example.org" });
+  assert.equal((await digestSender.sendTown(run())).done, "sent");
+  assert.equal(sent[0].FromEmailAddress, '"Salem Publick (MA)" <salem-ma@digest.example.org>');
 });
 
 test("the digest's sender sends a town's issue to its confirmed addresses, once, each with its own unsubscribe", async () => {

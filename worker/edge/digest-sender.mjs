@@ -23,7 +23,9 @@
 //
 // Each email is the issue's HTML with the subscription's own unsubscribe page in place of UNSUBSCRIBE_TAG, a
 // one-click unsubscribe (RFC 8058) to DIGEST_UNSUBSCRIBE_PATH, both by its digestToken(), and a short text part.
-// Its SES tags are kind "digest" and its list, so a bounce or complaint suppresses it (forms-events.mjs).
+// Its SES tags are kind "digest" and its list, so a bounce or complaint suppresses it (forms-events.mjs). It's from
+// the site's name at the town's own address on DIGEST_FROM (sender() in worker/alerts.js), the name saying the state
+// when another site in the bucket is for a town of the same name (makeNamesakes(), from listHosts()).
 //
 // Switch: nothing is sent or recorded unless DIGEST_SEND is "on". Otherwise each due town logs what it would send
 // to how many, so the sender can run beside Buttondown's until its subscribers are moved.
@@ -36,7 +38,7 @@
 // SES_CONFIGURATION_SET), the store (forms-store.mjs), the sites bucket's reader (s3.mjs), listHosts() (the
 // hostnames with a folder under sites/), SES's SendEmail, enqueue(bodies) (puts up to QUEUE_BATCH messages on the
 // digest's queue, and throws if any isn't), the clock, the log and a wait.
-import { sender } from "../alerts.js";
+import { makeNamesakes, sender } from "../alerts.js";
 import { blobPrefix } from "../blobs.js";
 import { EMAIL, SEND_WINDOW_HOURS, TEST_PREFIX, UNSUBSCRIBE_TAG, issueWeek, newestIssue, tagName, townOf } from "../digest.js";
 import { FORMAT } from "../sites.js";
@@ -128,9 +130,12 @@ export function makeDigestSender({
     return { issue };
   }
 
-  function senderOf(issue, host) {
+  // Whether a site's town shares its name with another in the bucket, whose emails' names then say the state.
+  const namesake = makeNamesakes(listHosts, { now: () => now().getTime(), log });
+
+  async function senderOf(issue, host) {
     if (!env.DIGEST_FROM || !env.DIGEST_TOKEN_SECRET) throw new Error("DIGEST_FROM or DIGEST_TOKEN_SECRET isn't set");
-    return sender({ ALERTS_FROM: env.DIGEST_FROM }, issue.site, townOf(host));
+    return sender({ ALERTS_FROM: env.DIGEST_FROM }, issue.site, townOf(host), await namesake(host));
   }
 
   // Runs work(item) for each item, at most `rate` a second, while the function has time: what became of each, in
@@ -234,7 +239,7 @@ export function makeDigestSender({
   // Sends a list the issue from the address after `cursor` on, as far as the function's time allows; what's left
   // goes on the queue as {host, at, week}, the record keeping where it got to.
   async function sendList(host, issue, list, week, at, from0, remaining) {
-    const from = senderOf(issue, host);
+    const from = await senderOf(issue, host);
     const keepUntil = epoch(now()) + DELIVERIES_KEEP_DAYS * DAY;
     let { count, failed, cursor } = from0;
     let had = 0, inactive = 0, invalid = 0, unknown = 0, stuck = 0;
@@ -331,7 +336,7 @@ export function makeDigestSender({
     const read = await issueOf(host);
     if (!read.issue) throw new Error(`${host} has no issue to send: ${read.done}`);
     const { issue } = read;
-    const from = senderOf(issue, host);
+    const from = await senderOf(issue, host);
     const list = tagName(townOf(host), LANG);
     for (const email of addresses) {
       const message = digestEmail(issue, host, list, email, from, env.DIGEST_TOKEN_SECRET);

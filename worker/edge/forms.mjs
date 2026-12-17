@@ -29,7 +29,9 @@
 // at most MAX_FORM_BYTES. How often one IP address may post is for the firewall in front of CloudFront.
 //
 // Email: each is sent alone with SES's SendEmail, from the site's name at DIGEST_FROM or ALERTS_FROM (sender() in
-// worker/alerts.js: a value that is a domain alone, "@alerts.example.org", gives each town its own address there).
+// worker/alerts.js: a value that is a domain alone, "@alerts.example.org", gives each town its own address there,
+// salem-ma@alerts.example.org). When another site in the bucket is for a town of the same name in another state
+// (makeNamesakes(), from listHosts()), the name says the state: "Salem Publick (NH)".
 // An email SES refuses because its recipient is on the account's suppression list is counted as to an address that
 // can't be sent to again (inactive); any other error, throttling and MessageRejected (the content refused) included,
 // as one to try again later (failed). SES usually takes a suppressed address's email and reports it as a bounce
@@ -41,9 +43,10 @@
 // The logs never hold an email address or a token: an error is logged by its name and status, and the few
 // messages that could quote either have them taken out (quiet()).
 //
-// makeForms({ env, store, getObject, sendEmail, now, log }) takes the environment (below), the store
+// makeForms({ env, store, getObject, listHosts, sendEmail, now, log }) takes the environment (below), the store
 // (forms-store.mjs makeStore()), the sites bucket's reader (getObject(key, { bytes }): the object's body as a
-// string, its first `bytes` only if given, or null if there is none), SES (sendEmail(input): SendEmail with that
+// string, its first `bytes` only if given, or null if there is none), listHosts() (the hostnames with a folder
+// under sites/; without it no town's name is taken to be shared), SES (sendEmail(input): SendEmail with that
 // input), the clock and the log. forms-lambda.mjs gives it AWS's.
 //
 // Notices: with NOTIFY_TO set, a reader's first confirmation of a digest subscription or of a follow is told to that
@@ -58,7 +61,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 
 import {
   CONFIRMS_PER_DAY, CONFIRM_PATH, FOLLOW_PATH, MANAGE_PATH, MAX_FOLLOWS, MENTIONS, PAGE as ALERTS_PAGE, SEND_PATH,
-  UNCONFIRMED_DAYS, UNSUBSCRIBE_PATH, alertEmail, confirmEmail, followLabel, sender, slug, streetOf, townOf,
+  UNCONFIRMED_DAYS, UNSUBSCRIBE_PATH, alertEmail, confirmEmail, followLabel, makeNamesakes, sender, slug, streetOf, townOf,
 } from "../alerts.js";
 import { blobPrefix } from "../blobs.js";
 import { EMAIL, LANGUAGES, MAX_FORM_BYTES, SIGNUP_PATH, answerPrefix, tagName } from "../digest.js";
@@ -224,7 +227,9 @@ function unescapeXml(text) {
 
 // A failure the function answers itself is logged with a line that starts "FAILED", which the infrastructure's
 // alarm counts.
-export function makeForms({ env, store, getObject, sendEmail, now = () => new Date(), log = console.error }) {
+export function makeForms({ env, store, getObject, listHosts, sendEmail, now = () => new Date(), log = console.error }) {
+  // Whether a site's town shares its name with another, whose emails' names then say the state (sender()).
+  const namesake = listHosts ? makeNamesakes(listHosts, { now: () => now().getTime(), log }) : async () => false;
   const sites = new Map(); // host -> {site, at, weight}, used longest ago first
   let cachedEntries = 0;
 
@@ -388,7 +393,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
                                                expiresAt: epoch(at) + UNCONFIRMED_DAYS * DAY });
     if (!saved) return answer("thanks");
     const name = await digestSiteName(site, host);
-    const message = { ...digestConfirmEmail(name, origin, prefix, email, token), from: sender({ ALERTS_FROM: env.DIGEST_FROM }, name, town),
+    const message = { ...digestConfirmEmail(name, origin, prefix, email, token), from: sender({ ALERTS_FROM: env.DIGEST_FROM }, name, town, await namesake(host)),
                       tags: { kind: "digest-confirm", list } };
     const { failed, inactive } = await deliver([message], `Digest signup on ${host}`);
     // An address SES won't send to can't confirm: its request isn't kept.
@@ -480,7 +485,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
     const name = mentions?.site || host;
     // worker/alerts.js's email, without the footer's postal address.
     const message = { ...confirmEmail({}, name, origin, email, followLabel(kind, key), token),
-                      from: sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town), tags: { kind: "alerts-confirm", town } };
+                      from: sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town, await namesake(host)), tags: { kind: "alerts-confirm", town } };
     const { failed, inactive } = await deliver([message], `Alerts on ${host}`);
     // An address SES won't send to can't confirm: its follows aren't kept.
     if (inactive.length) {
@@ -585,7 +590,7 @@ export function makeForms({ env, store, getObject, sendEmail, now = () => new Da
       }
     });
     const name = mentions.site || host;
-    const from = sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town);
+    const from = sender({ ALERTS_FROM: env.ALERTS_FROM }, name, town, await namesake(host));
     const keepUntil = epoch(at) + DELIVERIES_KEEP_DAYS * DAY;
     let held = 0;
     const emails = (await pool([...readers], READING, async ([email, found]) => {

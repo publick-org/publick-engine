@@ -18,7 +18,8 @@
 // its queue (with what its event source mapping needs to receive from it).
 //
 // The function needs s3:GetObject on the bucket's sites/*/current.json and the build files (blobs/* and
-// sites/*/blobs/*), and ListBucket on the bucket, so a hostname with no site is a 404 and not a 403;
+// sites/*/blobs/*), and ListBucket on the bucket, so a hostname with no site is a 404 and not a 403, and to list
+// the sites for the towns that share a name (makeNamesakes() in worker/alerts.js);
 // dynamodb:GetItem, PutItem, UpdateItem, DeleteItem and Query on the five tables and their indexes; and
 // ses:SendEmail on the sending identities (and the configuration set, if one is named).
 import { makeForms } from "./forms.mjs";
@@ -61,6 +62,7 @@ export async function handler(event) {
         env,
         store: makeStore({ db: await documentClient(), tables: tableNames(env) }),
         getObject: await bucketReader(env.SITES_BUCKET, env.SITES_REGION || env.AWS_REGION),
+        listHosts: await hostLister(env.SITES_BUCKET, env.SITES_REGION || env.AWS_REGION),
         sendEmail: await emailSender(env.SES_REGION),
       });
     } catch (error) {
