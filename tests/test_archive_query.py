@@ -289,13 +289,36 @@ def test_a_text_that_cant_be_read_leaves_the_search_standing():
     assert got["not_searched"]["documents"] == 1 and "couldn't be read" in got["not_searched"]["why"]
 
 
-def test_a_word_file_is_marked_as_converted():
+@pytest.mark.parametrize("converted, said", [
+    ("docx", "posted it as a Word file: the archive's copy is a PDF Publick made of its text, and the town's own file"),
+    ("doc", "posted it as a Word file"),
+    ("eml", "posted it as an email: the archive's copy is a PDF Publick made of its text, and the town's own email"),
+    ("html", "posted it as a web page: the archive's copy is a PDF Publick made of its text, and the town's own page"),
+    ("laserfiche-text", "shows it in its document viewer: the archive's copy is a PDF Publick made of the viewer's"),
+    ("pptx", "posted it as a file that isn't a PDF")])
+def test_a_converted_file_is_marked_as_what_the_town_posted(converted, said):
     reader = ArchiveReader()
     manifest = json.loads(reader.urls[FILES + "archive/manifests/2026.json"])
-    manifest["documents"]["m-2026-02-03|agenda|y"]["converted_from"] = "docx"
+    manifest["documents"]["m-2026-02-03|agenda|y"]["converted_from"] = converted
     reader.urls[FILES + "archive/manifests/2026.json"] = json.dumps(manifest)
     got = make(reader).text("gloucester-ma", TEXT_SHA)
-    assert got["converted_from"] == "docx" and "Word file" in got["note"]
+    assert got["converted_from"] == converted and said in got["note"]
+    assert ("Word file" in got["note"]) == (converted in ("docx", "doc"))
+
+
+def test_a_search_refuses_more_words_than_it_takes_before_reading_anything():
+    reader = ArchiveReader()
+    archive = make(reader)
+    sixteen = " ".join(f"w{n}x" for n in range(16))
+    assert archive.search("gloucester-ma", text=sixteen)["count"] == 0
+    fetched, reads = len(reader.fetched), len(reader.reads)
+    for ask, said in [(dict(text=sixteen + " more"), "text takes at most 16 words"),
+                      (dict(board="planning " * 17), "board takes at most 16 words"),
+                      (dict(text="a " * 101, state="ma", town=None), "at most 200 characters")]:
+        ask = {"town": "gloucester-ma", **ask}
+        with pytest.raises(mq.QueryError, match=said):
+            archive.search(**ask)
+    assert (len(reader.fetched), len(reader.reads)) == (fetched, reads)
 
 
 def test_a_listing_with_text_is_given_before_a_held_one():

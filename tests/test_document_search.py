@@ -150,13 +150,35 @@ def test_match_query_takes_or_in_capitals_between_alternatives():
     assert ds.match_query('zoning OR') == '"zoning"*' and ds.match_query("OR") is None
     assert ds.match_query('"this OR that" OR b') == '("this or that") OR ("b")'  # OR inside quotes is a word
     assert ds.match_query("a OR a") == '"a"'
-    many = ds.match_query(" OR ".join(f"w{n}x" for n in range(12)))
+    many = " OR ".join(f"w{n}x" for n in range(12))
     # Only the first eight: never the rest joined to the last as words it must all have.
-    assert many.count(") OR (") == ds.MAX_ALTERNATIVES - 1 and "AND" not in many and '"w8x"*' not in many
+    assert [p.strip() for p in ds.alternatives(many)] == [f"w{n}x" for n in range(ds.MAX_ALTERNATIVES)]
+    with pytest.raises(ValueError, match="at most 8 alternatives"):
+        ds.match_query(many)
     assert ds.refused(" OR ".join("abc" for _ in range(9))) and not ds.refused("a OR b")
     assert ds.refused("x" * (ds.MAX_TEXT_CHARS + 1)) and not ds.refused("x" * ds.MAX_TEXT_CHARS)
     assert [p.strip() for p in ds.alternatives('a "b OR c" OR d')] == ['a "b OR c"', "d"]
     assert [p.strip() for p in ds.alternatives('a OR "b c')] == ["a", '"b c']  # an unclosed quote: the rest is in it
+
+
+def test_search_words_are_capped_by_characters_and_by_words():
+    sixteen = " ".join(f"w{n}x" for n in range(ds.MAX_WORDS))
+    assert not ds.refused(sixteen) and ds.match_query(sixteen).count(" AND ") == ds.MAX_WORDS - 1
+    assert "at most 16 words" in ds.refused(sixteen + " more")
+    # The alternatives' words together, not each alternative's; OR between them isn't a word.
+    eight = " OR ".join(f"w{n}x w{n}y" for n in range(ds.MAX_ALTERNATIVES))
+    assert not ds.refused(eight) and "alternatives' (OR) together; this has 18" in ds.refused(eight + " w8x w8y")
+    # A phrase's words, and a figure's parts, count as the words they are.
+    assert "this has 17" in ds.refused('"' + sixteen + ' more"')
+    assert ds.refused("1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16-17")
+    # Where OR isn't read as alternatives, it's a word.
+    words = " OR ".join(f"w{n}x" for n in range(9))
+    assert "at most 8 alternatives" in ds.refused(words)
+    assert "board takes at most 16 words; this has 17" in ds.refused(words, "board", False)
+    assert ds.refused("x" * 201, "query").startswith("query takes at most 200 characters; this has 201")
+    with pytest.raises(ValueError, match="at most 16 words"):
+        ds.match_query(sixteen + " more")
+    assert ds.refused(None) is None and ds.match_query(None) is None
 
 
 def test_splitting_on_or_takes_linear_time():

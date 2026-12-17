@@ -53,8 +53,10 @@ from pipeline.meetings_query import NETWORK, STATE_CODE, TOWN_SLUG, QueryError, 
 HOST_HEADER = "x-publick-host"
 SECRET_HEADER = "x-publick-origin-secret"
 MCP_PATH = "/mcp"
-# A question is a few hundred bytes; a function URL takes at most 6 MB.
-MAX_BODY = 1024 * 1024
+# A question is a few hundred bytes, and the longest a tool or prompt takes (a staff memo's matter, 2,000 characters,
+# every character escaped) about 24 KB; an initialize may carry the client's icons as data: addresses. The work a
+# request can ask for is bounded by its arguments' limits; a body past this is turned away before it's parsed.
+MAX_BODY = 256 * 1024
 # The servers kept built, one a scope, least recently used first out. A miss only builds the server again.
 MAX_SERVERS = 64
 # The longest one request may take, short of the distribution's wait for the function and the function's own

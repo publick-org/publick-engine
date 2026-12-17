@@ -76,8 +76,11 @@ def _request(event: dict) -> dict:
     for field in ("query", "kind", "start", "end", "board"):
         if event.get(field) is not None and not isinstance(event[field], str):
             raise BadRequest(f"{field}: a string")
-    if len(event.get("query") or "") > document_search.MAX_TEXT_CHARS:
-        raise BadRequest(f"query: up to {document_search.MAX_TEXT_CHARS} characters")
+    # The query and the board as the meetings server takes them: each word is more work on every match.
+    why = (document_search.refused(event.get("query"), "query")
+           or document_search.refused(event.get("board"), "board", alternatives=False))
+    if why:
+        raise BadRequest(why)
     return {"state": state, "text": event.get("query") or "", "towns": towns, "kind": event.get("kind"),
             "start": event.get("start"), "end": event.get("end"), "board_words": _words(event.get("board")),
             "sort": sort, "limit": limit, "seconds": seconds, "town_limit": town_limit}
