@@ -517,9 +517,11 @@ def test_gemini_errors_are_a_failed_try():
         gemini.transcribe(post, "abc", 600, "x", "2026-10-26", "k", sleep=waits.append)
     assert len(post.calls) == 4 and waits == [gemini.RETRY_WAITS[0], gemini.RETRY_WAITS[2]]
     assert [kwargs["json"]["service_tier"] for _, kwargs in post.calls] == ["flex", "flex", "standard", "standard"]
-    # Answered with nothing every time.
+    # Answered with nothing every time: by the model twice and its fallback once, then a failed try.
+    post = FakeHTTP(*[(200, interaction("\n"))] * 3)
     with pytest.raises(transcribe.TranscribeError, match="answered a part with nothing"):
-        gemini.transcribe(FakeHTTP(*[(200, interaction("\n"))] * 4), "abc", 600, "x", "2026-10-26", "k", sleep=lambda s: None)
+        gemini.transcribe(post, "abc", 600, "x", "2026-10-26", "k", sleep=lambda s: None)
+    assert len(post.calls) == 3
     # A meeting with no speech at all.
     with pytest.raises(transcribe.TranscribeError, match="heard nothing"):
         gemini.transcribe(FakeHTTP((200, interaction("[no speech]"))), "abc", 600, "x", "2026-10-26", "k")
@@ -565,6 +567,49 @@ def test_gemini_asks_again_while_busy_or_answering_nothing():
     text, usage = gemini.transcribe(post, "abc", 600, "x", "2026-10-26", "k", sleep=waits.append)
     assert text == "[0:00:05] Good evening.\n" and len(post.calls) == 4 and waits == list(gemini.RETRY_WAITS)
     assert usage["requests"] == 1
+
+
+EMPTY = (200, interaction("\n"))
+
+
+def test_an_answer_of_nothing_is_paid_for_twice_at_most_then_the_fallback_is_asked_once():
+    waits, paid = [], []
+    # Answered with nothing twice: not asked of the model a third time.
+    post = FakeHTTP(EMPTY, EMPTY)
+    with pytest.raises(gemini.Empty):
+        gemini.ask(post, gemini.request("abc", 0, 600, "x", "2026-10-26"), "k", sleep=waits.append,
+                   paid=lambda model, d: paid.append(model))
+    assert len(post.calls) == 2 and paid == [gemini.MODEL] * 2 and waits == [gemini.RETRY_WAITS[0]]
+    # Then the fallback, once, which answers.
+    paid.clear()
+    post = FakeHTTP(EMPTY, EMPTY, (200, interaction("[0:00:05] Good evening.")))
+    text, usage = gemini.transcribe(post, "abc", 600, "x", "2026-10-26", "k", sleep=lambda s: None,
+                                    paid=lambda model, d: paid.append(model))
+    assert text == "[0:00:05] Good evening.\n"
+    assert paid == [gemini.MODEL, gemini.MODEL, gemini.FALLBACK] and usage["fallback_requests"] == 1
+
+
+def test_a_part_answered_with_nothing_by_both_models_fails_the_try_with_the_parts_before_it_kept():
+    paid, kept = [], []
+    # The second part answered with nothing by the model twice and the fallback once: the try fails there, three
+    # answers paid for, the first part kept and the third not asked for.
+    post = FakeHTTP((200, interaction("[0:00:05] Call to order.")), EMPTY, EMPTY, EMPTY)
+    with pytest.raises(gemini.Empty):
+        gemini.transcribe(post, "abc", 3600, "x", "2026-10-26", "k", sleep=lambda s: None,
+                          keep=lambda done: kept.append(dict(done["parts"])), paid=lambda model, d: paid.append(model))
+    assert paid == [gemini.MODEL, gemini.MODEL, gemini.MODEL, gemini.FALLBACK]
+    assert [kwargs["json"]["input"][0]["processing"]["start_offset"] for _, kwargs in post.calls] == ["0s"] + ["1200s"] * 3
+    assert kept == [{"0": ["[0:00:05] Call to order."]}]
+    # Answered with nothing by the model twice, then refused by the fallback: a failed try, not asked for in halves.
+    post = FakeHTTP(EMPTY, EMPTY, BLOCKED)
+    with pytest.raises(gemini.Empty):
+        gemini.transcribe(post, "abc", 1200, "x", "2026-10-26", "k", sleep=lambda s: None)
+    assert [kwargs["json"]["model"] for _, kwargs in post.calls] == [gemini.MODEL, gemini.MODEL, gemini.FALLBACK]
+    # Refused by the model, then answered with nothing by the fallback twice: a failed try, not split.
+    post = FakeHTTP(BLOCKED, EMPTY, EMPTY)
+    with pytest.raises(gemini.Empty):
+        gemini.transcribe(post, "abc", 1200, "x", "2026-10-26", "k", sleep=lambda s: None)
+    assert [kwargs["json"]["model"] for _, kwargs in post.calls] == [gemini.MODEL, gemini.FALLBACK, gemini.FALLBACK]
 
 
 def test_gemini_asks_for_little_thinking_and_counts_its_thoughts():

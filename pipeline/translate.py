@@ -93,6 +93,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 import unicodedata
 from collections import Counter
 from datetime import date, datetime
@@ -133,6 +134,59 @@ MAX_TOKENS = 32000
 # streaming (it estimates an hour for 128,000 tokens, and refuses past ten minutes when no timeout is given);
 # a translation at MAX_TOKENS takes a few minutes.
 REQUEST_TIMEOUT = 600
+
+
+# The errors the API answers a request with that the SDK would send it again for, which aren't paid for: a request
+# timed out on its side, a conflict, a rate limit, its own error, or overloaded (5xx). A request answered with one,
+# or that couldn't connect, is sent again after each of these waits, in seconds (create()), or as long as the API's
+# retry-after asks, up to RETRY_AFTER_MOST, as the SDK's own retries wait. Not one that timed out here or lost its
+# connection while waiting for the answer: the API may still answer it, and be paid.
+UNPAID_STATUS = {408, 409, 429}
+UNPAID_WAITS = (1, 2, 4)
+RETRY_AFTER_MOST = 60
+# The errors of a connection that was never made, so nothing was sent (the SDK's APIConnectionError's cause).
+NOT_CONNECTED = ("ConnectError", "ConnectTimeout")
+
+
+def once(client):
+    """The client, sending each request once: no retries by the SDK. A request it gives up on (past
+    REQUEST_TIMEOUT, or a connection lost while waiting for an answer this long) can still be answered, and paid
+    for, though only the try that returns would be logged: with the SDK's retries, up to four could be paid for
+    one translation. A client without with_options() (a stand-in, or one that records requests) is used as it is."""
+    with_options = getattr(client, "with_options", None)
+    return with_options(max_retries=0) if callable(with_options) else client
+
+
+def unpaid(e: Exception) -> bool:
+    """Whether a request's error says it wasn't paid for: the API answered it with an error (UNPAID_STATUS, or
+    5xx), or it was never sent (NOT_CONNECTED)."""
+    status = getattr(e, "status_code", None)
+    return (isinstance(status, int) and (status in UNPAID_STATUS or status >= 500)
+            or type(e.__cause__).__name__ in NOT_CONNECTED)
+
+
+def retry_after(e: Exception) -> float:
+    """The seconds the API's answer asks to wait before asking again (its retry-after), up to RETRY_AFTER_MOST;
+    0 without one."""
+    try:
+        return min(max(float(e.response.headers.get("retry-after", 0)), 0.0), RETRY_AFTER_MOST)
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def create(client, **params):
+    """The answer to one request, sent once (once()), and again after a wait (UNPAID_WAITS, or the API's
+    retry-after) only where it wasn't paid for (unpaid()). Any other error is raised: a translation that fails is
+    made again on a later run, as any failed one is."""
+    for wait in (*UNPAID_WAITS, None):
+        try:
+            return once(client).messages.create(**params)
+        except Exception as e:
+            if wait is None or not unpaid(e):
+                raise
+            wait = max(wait, retry_after(e))
+        time.sleep(wait)
+
 
 # The fields of each kind of summary that are shown, and so translated.
 FIELDS = {"agenda": ("headline", "summary", "items"), "minutes": ("headline", "summary", "decisions"),
@@ -1084,9 +1138,8 @@ def translate(client, config: dict, lang: str, kind: str, record: dict, meeting:
     on_response, if given, is called with the response and its tokens as soon as it's answered.
     names: the town's names in the language (town_names()); without them, its config's [strings]. keep: the
     entries kept from before (kept_entries()), which aren't asked for; the result is the parts asked for."""
-    response = client.messages.create(**translation_params(config, lang, kind, record, meeting, previous, problems, names,
-                                                           keep),
-                                      timeout=REQUEST_TIMEOUT)
+    response = create(client, **translation_params(config, lang, kind, record, meeting, previous, problems, names, keep),
+                      timeout=REQUEST_TIMEOUT)
     if on_response:
         on_response(response, usage_of(response))
     return translation_result(response)
@@ -1482,7 +1535,7 @@ def review_meaning(client, config: dict, lang: str, pairs: list[tuple[str, objec
     if not rows:
         return {}, 0.0
     try:
-        response = client.messages.create(**review_params(config, lang, rows))
+        response = create(client, **review_params(config, lang, rows))
     except Exception as e:
         if out_of_credit(e):
             raise
@@ -1727,55 +1780,59 @@ def draft_texts(client, config: dict, data_dir: Path, lang: str, texts: list[str
     texts = [t for t in dict.fromkeys(texts) if not (
         t in saved["drafts"] and not draft_to_remake(saved["drafts"][t]) and saved["drafts"][t].get("attempts", 1) >= ATTEMPTS
         and saved["drafts"][t].get("model") == tsettings["model"])]
-    for start in range(0, len(texts), NAMES_BATCH):
-        if allowance is not None and spent >= allowance:
-            break
-        batch = texts[start:start + NAMES_BATCH]
-        response = client.messages.create(
-            model=tsettings["model"],
-            max_tokens=MAX_TOKENS,
-            timeout=REQUEST_TIMEOUT,
-            system=cached(NAMES_SYSTEM.format(language=LANGUAGE_NAMES[lang], readers=READERS[lang],
-                                              glossary=glossary_text(glossary.entries(config), lang))),
-            messages=[{"role": "user", "content": NAMES_PROMPT.format(
-                town=config["town"]["name"], state=config["town"]["state"], n=len(batch), language=LANGUAGE_NAMES[lang],
-                texts=json.dumps(batch, ensure_ascii=False, indent=1))}],
-            output_config=output_config(config, {
-                "type": "object", "properties": {"translations": {"type": "array", "items": {"type": "string"}}},
-                "required": ["translations"], "additionalProperties": False}),
-        )
-        usage = usage_of(response)
-        paid = cost(usage, tsettings)
-        if log:
-            log.request(response, "draft", paid, lang=lang, model=tsettings["model"], usage=usage)
-        spent += paid
-        at = now.isoformat(timespec="seconds")
-        saved["batches"].append({"generated_at": at, "texts": len(batch)})
-        out, why = drafted(response, len(batch))
-        if why:
-            # Stopped early, unreadable, or misaligned, so none can be trusted: each text's try is counted
-            # (a text is left in English after ATTEMPTS), the draft it replaces shown meanwhile.
-            for en in batch:
-                draft_failed(saved, en, why, tsettings["model"], at)
-            if errors is not None:
-                errors.append(f"{lang} drafts of {len(batch)} of the town's texts: {why}; each counted as a try")
-            continue
-        checks = [check_text(en, tr) for en, tr in zip(batch, out, strict=True)]
-        # The AI reviews the ones that pass, which also catches a batch shifted by one.
-        problems, review_cost = review_meaning(client, config, lang, [
-            (str(i), en, tr) for i, (en, tr, c) in enumerate(zip(batch, out, checks, strict=True)) if c == "ok"], cost, log)
-        spent += review_cost
-        for i, (en, tr, checked) in enumerate(zip(batch, out, checks, strict=True)):
-            if checked == "ok" and (UNREVIEWED in problems or str(i) in problems):
-                checked = f"review: {problems.get(str(i)) or problems[UNREVIEWED]}"
-            save_draft(saved, en, tr, checked, tsettings["model"], at)
-            done += 1
-    if done or saved["batches"]:
-        file = strings_path(data_dir, lang)
-        saved["drafts"] = dict(sorted(saved["drafts"].items()))
-        # Each batch's time and size; the cost log has what its requests cost.
-        saved["batches"] = [cost_log.without_costs(b) for b in saved["batches"]]
-        write_atomic(file, json.dumps(saved, indent=1, ensure_ascii=False) + "\n")
+    try:
+        for start in range(0, len(texts), NAMES_BATCH):
+            if allowance is not None and spent >= allowance:
+                break
+            batch = texts[start:start + NAMES_BATCH]
+            response = create(
+                client,
+                model=tsettings["model"],
+                max_tokens=MAX_TOKENS,
+                timeout=REQUEST_TIMEOUT,
+                system=cached(NAMES_SYSTEM.format(language=LANGUAGE_NAMES[lang], readers=READERS[lang],
+                                                  glossary=glossary_text(glossary.entries(config), lang))),
+                messages=[{"role": "user", "content": NAMES_PROMPT.format(
+                    town=config["town"]["name"], state=config["town"]["state"], n=len(batch), language=LANGUAGE_NAMES[lang],
+                    texts=json.dumps(batch, ensure_ascii=False, indent=1))}],
+                output_config=output_config(config, {
+                    "type": "object", "properties": {"translations": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["translations"], "additionalProperties": False}),
+            )
+            usage = usage_of(response)
+            paid = cost(usage, tsettings)
+            if log:
+                log.request(response, "draft", paid, lang=lang, model=tsettings["model"], usage=usage)
+            spent += paid
+            at = now.isoformat(timespec="seconds")
+            saved["batches"].append({"generated_at": at, "texts": len(batch)})
+            out, why = drafted(response, len(batch))
+            if why:
+                # Stopped early, unreadable, or misaligned, so none can be trusted: each text's try is counted
+                # (a text is left in English after ATTEMPTS), the draft it replaces shown meanwhile.
+                for en in batch:
+                    draft_failed(saved, en, why, tsettings["model"], at)
+                if errors is not None:
+                    errors.append(f"{lang} drafts of {len(batch)} of the town's texts: {why}; each counted as a try")
+                continue
+            checks = [check_text(en, tr) for en, tr in zip(batch, out, strict=True)]
+            # The AI reviews the ones that pass, which also catches a batch shifted by one.
+            problems, review_cost = review_meaning(client, config, lang, [
+                (str(i), en, tr) for i, (en, tr, c) in enumerate(zip(batch, out, checks, strict=True)) if c == "ok"], cost, log)
+            spent += review_cost
+            for i, (en, tr, checked) in enumerate(zip(batch, out, checks, strict=True)):
+                if checked == "ok" and (UNREVIEWED in problems or str(i) in problems):
+                    checked = f"review: {problems.get(str(i)) or problems[UNREVIEWED]}"
+                save_draft(saved, en, tr, checked, tsettings["model"], at)
+                done += 1
+    finally:
+        # Written even when a later batch's request fails: the batches answered before it were paid for.
+        if done or saved["batches"]:
+            file = strings_path(data_dir, lang)
+            saved["drafts"] = dict(sorted(saved["drafts"].items()))
+            # Each batch's time and size; the cost log has what its requests cost.
+            saved["batches"] = [cost_log.without_costs(b) for b in saved["batches"]]
+            write_atomic(file, json.dumps(saved, indent=1, ensure_ascii=False) + "\n")
     return done, spent
 
 

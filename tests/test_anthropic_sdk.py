@@ -189,3 +189,155 @@ def test_the_real_sdk_s_errors_are_read_as_the_engine_reads_them(status, kind, m
         client(answer).messages.create(model=MODEL, max_tokens=1024, messages=[{"role": "user", "content": "Hi"}])
     assert isinstance(error.value, anthropic.APIStatusError) and error.value.status_code == status
     assert translate.out_of_credit(error.value) is out_of_credit
+
+
+def retrying_client(answer, retries: int = 3) -> anthropic.Anthropic:
+    """A real client as a town's run makes one (pipeline/summarize.py: max_retries=3), whose requests answer() answers,
+    as (body, path) -> httpx2.Response, or raises (a timeout)."""
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return answer(json.loads(request.content) if request.content else None, request.url.path)
+    return anthropic.Anthropic(api_key="test", base_url="https://api.anthropic.com", max_retries=retries,
+                               http_client=httpx2.Client(transport=httpx2.MockTransport(handle)))
+
+
+def timed_out(body, path):
+    raise httpx2.ReadTimeout("timed out")
+
+
+def spanish_gloucester():
+    from pipeline.config import load_config
+    config = load_config("gloucester")
+    config["site"]["languages"] = ["en", "es"]
+    return config
+
+
+def lost(body, path):
+    """The connection dropped while waiting for the answer: the request was sent, and may still be answered."""
+    raise httpx2.RemoteProtocolError("Server disconnected without sending a response.")
+
+
+@pytest.mark.parametrize("answer, error", [(lost, anthropic.APIConnectionError),
+                                           (timed_out, anthropic.APITimeoutError)])
+def test_a_translation_that_fails_is_sent_once_not_retried_by_the_sdk(answer, error):
+    """A request the SDK gives up on can still be answered and paid for, with only the try that returns logged:
+    each translation request is sent once (translate.once()), however many retries the run's client has."""
+    sent = []
+
+    def counted(body, path):
+        sent.append(body)
+        return answer(body, path)
+
+    real = retrying_client(counted)
+    with pytest.raises(error):
+        translate.translate(real, spanish_gloucester(), "es", "minutes", {**MINUTES, "kind": "minutes"},
+                            {"title": "Planning Board", "date": "2026-11-02", "body": "Planning Board"})
+    assert len(sent) == 1
+    # The run's client keeps its retries, for the summaries it streams.
+    assert real.max_retries == 3 and translate.once(real).max_retries == 0
+
+
+@pytest.mark.parametrize("answer", [lost, timed_out])
+def test_a_review_or_drafts_that_fail_are_sent_once(answer, tmp_path):
+    sent = []
+
+    def counted(body, path):
+        sent.append(body)
+        return answer(body, path)
+
+    config = spanish_gloucester()
+    problems, paid = translate.review_meaning(retrying_client(counted), config, "es",
+                                              [("0", "Approved 5-0.", "Aprobado 5-0.")], summarize.cost)
+    assert translate.UNREVIEWED in problems and paid == 0.0 and len(sent) == 1
+    sent.clear()
+    with pytest.raises(anthropic.APIError):
+        translate.draft_texts(retrying_client(counted), config, tmp_path, "es", ["Planning Board"],
+                              SENT, summarize.cost)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("status, kind", [(529, "overloaded_error"), (429, "rate_limit_error"), (500, "api_error")])
+def test_a_request_refused_before_the_model_begins_is_sent_again_after_a_wait(status, kind, monkeypatch, tmp_path):
+    """An error the API answers with isn't paid for: sent again after each of UNPAID_WAITS, then raised."""
+    waits, sent = [], []
+    monkeypatch.setattr(translate.time, "sleep", waits.append)
+    busy = httpx2.Response(status, json={"type": "error", "error": {"type": kind, "message": "Busy"}, "request_id": "req_1"})
+
+    def busy_once(body, path):
+        sent.append(body)
+        return busy if len(sent) == 1 else httpx2.Response(200, json=message(json.dumps({"problems": []})))
+
+    def always_busy(body, path):
+        sent.append(body)
+        return busy
+
+    config = spanish_gloucester()
+    problems, _ = translate.review_meaning(retrying_client(busy_once), config, "es",
+                                           [("0", "Approved 5-0.", "Aprobado 5-0.")], summarize.cost)
+    assert problems == {} and len(sent) == 2 and waits == [translate.UNPAID_WAITS[0]]
+    # Refused every time: sent once, and once after each wait.
+    sent.clear()
+    waits.clear()
+    with pytest.raises(anthropic.APIStatusError):
+        translate.draft_texts(retrying_client(always_busy), config, tmp_path, "es", ["Planning Board"], SENT,
+                              summarize.cost)
+    assert len(sent) == len(translate.UNPAID_WAITS) + 1 and waits == list(translate.UNPAID_WAITS)
+
+
+def test_a_translation_answered_is_paid_for_once():
+    sent = []
+
+    def answer(body, path):
+        sent.append(body)
+        return httpx2.Response(200, json=message(json.dumps({"headline": "Aprobó un plan.", "summary": "Aprobado.",
+                                                             "decisions": ["Aprobado, 5-0"]})))
+
+    seen = []
+    translate.translate(retrying_client(answer), spanish_gloucester(), "es", "minutes", {**MINUTES, "kind": "minutes"},
+                        {"title": "Planning Board", "date": "2026-11-02", "body": "Planning Board"},
+                        on_response=lambda response, usage: seen.append(usage))
+    assert len(sent) == 1 and seen == [{"input_tokens": 600, "output_tokens": 300}]
+
+
+def test_a_stand_in_client_without_options_is_used_as_it_is():
+    stand_in = object()
+    assert translate.once(stand_in) is stand_in
+
+
+def test_a_request_that_couldnt_connect_is_sent_again_and_retry_after_is_waited(monkeypatch):
+    waits, sent = [], []
+    monkeypatch.setattr(translate.time, "sleep", waits.append)
+
+    def answer(body, path):
+        sent.append(body)
+        if len(sent) == 1:
+            raise httpx2.ConnectError("connection refused")
+        if len(sent) == 2:
+            return httpx2.Response(429, headers={"retry-after": "20"}, json={
+                "type": "error", "error": {"type": "rate_limit_error", "message": "Slow down"}, "request_id": "req_1"})
+        return httpx2.Response(200, json=message(json.dumps({"problems": []})))
+
+    problems, _ = translate.review_meaning(retrying_client(answer), spanish_gloucester(), "es",
+                                           [("0", "Approved 5-0.", "Aprobado 5-0.")], summarize.cost)
+    # Never sent, then refused before the model began: neither paid for, so each is sent again.
+    assert problems == {} and len(sent) == 3 and waits == [translate.UNPAID_WAITS[0], 20]
+
+
+def test_drafts_answered_before_a_batch_that_fails_are_kept(tmp_path):
+    texts = [f"Board {n}" for n in range(translate.NAMES_BATCH + 1)]
+    drafts = []
+
+    def answer(body, path):
+        system = body["system"][0]["text"] if isinstance(body["system"], list) else body["system"]
+        if system.startswith("You check"):
+            return httpx2.Response(200, json=message(json.dumps({"problems": []})))
+        drafts.append(body)
+        if len(drafts) == 2:
+            raise httpx2.ReadTimeout("timed out")
+        return httpx2.Response(200, json=message(json.dumps({"translations": [f"Junta {n}" for n in
+                                                                              range(translate.NAMES_BATCH)]})))
+
+    with pytest.raises(anthropic.APITimeoutError):
+        translate.draft_texts(retrying_client(answer), spanish_gloucester(), tmp_path, "es", texts, SENT, summarize.cost)
+    # The first batch was paid for: its drafts are saved, and the one that failed was sent once.
+    assert len(drafts) == 2
+    assert set(translate.saved_drafts(tmp_path, "es")["drafts"]) == set(texts[:translate.NAMES_BATCH])
