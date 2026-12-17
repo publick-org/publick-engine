@@ -1376,15 +1376,27 @@ def combined(kind: str, result: dict, results: list[tuple[int, int, dict]]) -> d
 
 def summarize_document(client, model: str, kind: str, pdf: bytes, title: str, date: str, settings: dict,
                        effort: str | None = None) -> tuple[dict, dict, int]:
-    """A PDF's summary as a run makes it (for the evaluation sets): whole, or in parts and then combined where a run
-    would cut it (in_parts(), part_ranges(), with the settings' long-prompt threshold). Its summary, the last request's
-    usage, and how many parts (0 for a document sent whole). StoppedEarly for any request that didn't finish."""
-    pages = page_count(pdf)
-    if not in_parts(kind, pdf, pages, settings):
+    """A document's summary as a run sends it one at a time (for the evaluation sets): whole, or in parts and then
+    combined where a run would cut it (in_parts(), part_ranges(), with the settings' long-prompt threshold, and
+    parts_chosen() for one cut only for it). Its summary, the last request's usage, and how many parts (0 for a document
+    sent whole). StoppedEarly for any request that didn't finish."""
+    pages = length(kind, pdf)
+    cut = None
+    if in_parts(kind, pdf, pages, settings):
+        must = pages > MAX_PAGES or len(pdf) > MAX_BYTES
+        try:
+            cut = part_ranges(pdf, pages, kind, part_prompt_tokens(settings))
+        except Exception:
+            if must:
+                raise
+        entry = {"pages": pages, "parts": [[first, last, sent_sizes(content)] for first, last, content in cut or []]}
+        if not must and not parts_chosen(kind, entry, settings, estimated_cost(kind, pages, settings, pdf)):
+            cut = None
+    if not cut:
         return (*summarize_pdf(client, model, kind, pdf, title, date, effort), 0)
     results = [(first, last, summary_result(send_summary(client, model, kind, content, title, date, effort,
                                                          part=(first, last, pages)))[0])
-               for first, last, content in part_ranges(pdf, pages, kind, part_prompt_tokens(settings))]
+               for first, last, content in cut]
     result, usage = summary_result(send_combine(client, model, kind, results, pages, title, date, effort))
     return combined(kind, result, results), usage, len(results)
 
@@ -1438,6 +1450,20 @@ def parts_estimate(kind: str, entry: dict, settings: dict, done: set[int] = froz
     return (sum(estimated_cost(kind, last - first + 1, settings, sizes=tuple(sizes) if sizes else None)
                 for first, last, sizes in parts if first not in done)
             + combine_estimate(kind, len(parts), entry["pages"], settings))
+
+
+def parts_chosen(kind: str, entry: dict, settings: dict, whole: float, done: set[int] = frozenset()) -> bool:
+    """For a document that could be sent whole, cut only for the long-prompt price's threshold: whether its parts (as
+    kept: SUMMARY_PARTS) are sent rather than the whole document, whose estimate is whole (at the batch's price if it
+    would go in one). Only more than one part, each estimated at most the threshold (a cut that fell back to pages and
+    bytes, or a page alone over it, isn't), whose estimate with their combining's is under the whole's: the combining
+    is priced at the long price when its prompt is over the threshold too, and parts are never sent in a batch."""
+    threshold = prompt_threshold(settings)
+    parts = entry.get("parts") or []
+    return (threshold is not None and len(parts) > 1
+            and all(estimated_input_tokens(kind, last - first + 1, sizes=tuple(sizes) if sizes else None) <= threshold
+                    for first, last, sizes in parts)
+            and parts_estimate(kind, entry, settings, done) < whole)
 
 
 def summarize_pdf(client, model: str, kind: str, pdf: bytes, title: str, date: str,
@@ -2407,7 +2433,10 @@ class SummaryRun:
             # A document summarized in parts before, or tried: whether this run has room for what's left of it is
             # known without downloading and cutting it again.
             entry = parts_entry(self.data_dir, doc["sha256"])
-            if entry and entry.get("parts") and entry.get("prompt_tokens") == part_prompt_tokens(self.settings):
+            # Only one that must be sent in parts, or whose parts are being made: one cut only for the long-prompt
+            # threshold may yet be sent whole (parts_chosen()).
+            if (entry and entry.get("parts") and entry.get("prompt_tokens") == part_prompt_tokens(self.settings)
+                    and (entry.get("pages", 0) > MAX_PAGES or entry.get("results"))):
                 done = {int(first) for first in entry.get("results", {}).get(self.parts_key(kind), {})}
                 if parts_estimate(kind, entry, self.settings, done) > self.room(older):
                     self.too_costly.append(f"{kind} {doc['id']}")
@@ -2434,12 +2463,17 @@ class SummaryRun:
             save_parts_entry(self.data_dir, doc["sha256"], {"unsendable": "its pages can't be counted"})
             self.errors.append(f"{kind} {doc['id']}: over {MAX_BYTES:,} bytes, and its pages can't be counted")
             return True
-        if in_parts(kind, pdf, pages, self.settings):
+        if not text and pages and (pages > MAX_PAGES or len(pdf) > MAX_BYTES):
             return self.summarize_parts(kind, meeting, doc, pdf, pages, older)
         # Sent only if what it's likely to cost fits what's left of this run's limits; otherwise it waits
         # for a run with more room, and smaller documents after it may still go.
         in_batch = self.batching and self.queued_bytes + len(pdf) <= BATCH_MAX_BYTES
         estimate = estimated_cost(kind, pages or 1, self.settings, pdf) * (BATCH_PRICE if in_batch else 1)
+        if in_parts(kind, pdf, pages, self.settings):
+            # Over the long-prompt threshold: in parts, where they're likely to cost less (parts_chosen()).
+            sent = self.summarize_parts(kind, meeting, doc, pdf, pages, older, whole=estimate)
+            if sent is not None:
+                return sent
         if estimate > self.room(older):
             self.too_costly.append(f"{kind} {doc['id']}")
             return True
@@ -2459,24 +2493,33 @@ class SummaryRun:
         """What a part's summary is kept by (SUMMARY_PARTS' "results"): the model, the kind's prompt version, the effort."""
         return f"{self.settings['model']}|{KINDS[kind]['version']}|{self.settings.get('effort') or ''}"
 
-    def summarize_parts(self, kind: str, meeting: dict, doc: dict, pdf: bytes, pages: int, older: bool) -> bool:
+    def summarize_parts(self, kind: str, meeting: dict, doc: dict, pdf: bytes, pages: int, older: bool,
+                        whole: float | None = None) -> bool | None:
         """Summarize a document too long or too large to send at once (MAX_DOCUMENT_PAGES), now, never in a batch: each
         part (part_ranges()), then the summary of the whole from theirs, saved and fact checked as any document's is.
         Sent only if the parts not yet made and the combining together are likely to fit what's left of the run's
         limits. Each part's request is logged as it's answered ("part"), and its summary kept (SUMMARY_PARTS), so a
         later run sends only the parts it lacks. A request that stops early, can't be read, or fails other than for a
         reason of the moment (transient()) counts a try, and the document is given up on after MAX_TRIES, as a
-        single request's is. False when nothing more can be sent."""
+        single request's is. False when nothing more can be sent. whole: for a document that could be sent whole, cut
+        only for the long-prompt threshold, its estimate sent whole: None (send it whole) unless its parts are chosen
+        (parts_chosen()), or where it can't be cut, noted ("whole") so a later run doesn't try again."""
         settings, sha = self.settings, doc["sha256"]
         parsed = pdftext.Pdf(pdf, doc.get("file") or sha)
         entry = parts_entry(self.data_dir, sha) or {}
         contents: dict[int, bytes] = {}
         # Cut again for a threshold not the one it was cut for (or none: cut before parts were sized by it).
         budget = part_prompt_tokens(settings)
+        if whole is not None and entry.get("whole") and entry.get("pages") == pages and entry.get("prompt_tokens") == budget:
+            return None
         if entry.get("pages") != pages or not entry.get("parts") or entry.get("prompt_tokens") != budget:
             try:
                 cut = part_ranges(parsed, pages, kind, budget)
             except Exception as e:
+                if whole is not None:
+                    # It can be sent whole, as before parts were sized by the threshold.
+                    save_parts_entry(self.data_dir, sha, {"pages": pages, "prompt_tokens": budget, "whole": str(e)})
+                    return None
                 # Nothing was sent, and cutting it again would fail the same way: said once, and left out from the next run.
                 save_parts_entry(self.data_dir, sha, {"pages": pages, "unsendable": str(e)})
                 self.failed += 1
@@ -2488,6 +2531,8 @@ class SummaryRun:
             save_parts_entry(self.data_dir, sha, entry)
         key = self.parts_key(kind)
         done = {int(first): result for first, result in entry.get("results", {}).get(key, {}).items()}
+        if whole is not None and not parts_chosen(kind, entry, settings, whole, set(done)):
+            return None
         if parts_estimate(kind, entry, settings, set(done)) > self.room(older):
             self.too_costly.append(f"{kind} {doc['id']}")
             return True

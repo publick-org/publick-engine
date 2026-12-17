@@ -1073,6 +1073,51 @@ def test_a_batch_leaves_a_document_over_the_threshold_to_be_sent_in_parts(tmp_pa
     assert not (tmp_path / summarize.BATCH_FILE).exists()
 
 
+def test_parts_are_chosen_only_where_they_cost_less_than_the_whole():
+    entry = {"pages": 40, "parts": [[1, 20, None], [21, 40, None]]}
+    whole = summarize.estimated_cost("minutes", 40, LONG)
+    assert summarize.parts_chosen("minutes", entry, LONG, whole)
+    # Not where the whole is estimated to cost less (in a batch, at half its price), nor without a threshold.
+    assert not summarize.parts_chosen("minutes", entry, LONG, summarize.parts_estimate("minutes", entry, LONG) - 0.001)
+    assert not summarize.parts_chosen("minutes", entry, {"input_price": 0.1, "output_price": 0.5}, whole)
+    # Nor one part, nor a part still over the threshold (a page alone, or a cut by pages and bytes).
+    assert not summarize.parts_chosen("minutes", {"pages": 40, "parts": [[1, 40, None]]}, LONG, whole)
+    over = {"pages": 60, "parts": [[1, 2, None], [3, 60, None]]}
+    assert not summarize.parts_chosen("minutes", over, LONG, summarize.estimated_cost("minutes", 60, LONG))
+    # The combining's prompt over the threshold is priced so: 100-page minutes in four parts cost more than whole.
+    entry = {"pages": 100, "parts": [[1, 25, None], [26, 50, None], [51, 75, None], [76, 100, None]]}
+    assert not summarize.parts_chosen("minutes", entry, LONG, summarize.estimated_cost("minutes", 100, LONG))
+
+
+def test_a_document_cut_only_for_the_threshold_is_sent_whole_where_parts_arent_chosen(tmp_path, monkeypatch):
+    config = haiku(load_config("gloucester"))
+    sha = minutes_town(tmp_path, blank_pdf(40))
+    # Its pages can't be cut: sent whole, as before, not left out, and not cut again by the next run.
+    calls = []
+
+    def fails(*a):
+        calls.append(a)
+        raise ValueError("broken")
+    monkeypatch.setattr(summarize, "part_ranges", fails)
+    client = FakeAnthropic()
+    assert summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT, batch=False)["summarized"] == 1
+    (call,) = summary_requests(client)
+    assert "its pages" not in call["messages"][0]["content"][-1]["text"]
+    assert summarize.parts_entry(tmp_path, sha)["whole"] == "broken" and sha not in summarize.unsendable(tmp_path)
+    (tmp_path / "summaries" / f"{sha}.json").unlink()
+    assert summarize.run(config, FakeAnthropic(), tmp_path, limit=50, now=FETCHED_AT)["summarized"] == 1
+    assert len(calls) == 1
+
+
+def test_a_batch_takes_a_document_whose_parts_would_cost_more_than_its_half_price(tmp_path):
+    # 80 pages: four parts, whose combining's prompt is over the threshold too.
+    config = haiku(load_config("gloucester"))
+    minutes_town(tmp_path, blank_pdf(80))
+    client = FakeAnthropic()
+    summarize.run(config, client, tmp_path, limit=50, now=FETCHED_AT, batch=True)
+    assert summary_requests(client) == [] and (tmp_path / summarize.BATCH_FILE).exists()
+
+
 def test_the_evaluation_sets_summarize_in_parts_where_a_run_would():
     client = FakeAnthropic()
     result, _, parts = summarize.summarize_document(client, "claude-haiku-5-5", "minutes", blank_pdf(40), "Council",
