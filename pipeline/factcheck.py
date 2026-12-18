@@ -189,8 +189,9 @@ VERSION = 16
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
 # out, listed (unlisted()). 2: each decision's time in the recording, kept
 # where the transcript has it by the decision's quote (pipeline/moments.py). 3: an item put off to a date before the
-# meeting's (put_off_before()).
-RECORDING_VERSION = 3
+# meeting's (put_off_before()). 4: an amount given with "$" found where a speaker says it without "dollars", with a
+# money word near it (spoken_money()).
+RECORDING_VERSION = 4
 # What only an agenda's item actions are checked for (item_action_problems()): an agenda with item actions is checked
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
@@ -383,6 +384,33 @@ def money(text: str) -> set[str]:
         before, after = text[max(0, m.start() - 3):m.start()], text[m.end():m.end() + 9]
         if "$" in before or re.fullmatch(r"\d{1,3}(?:,\d{3})*\.\d\d", m.group(0)) or re.match(r"\s*dollars", after, re.I):
             found.add(value(m.group(0)))
+    return found
+
+
+# A word that says a number a speaker gives near it is money, said without "dollars" ("the sticker fee at 50 a year",
+# "the lowest bid, at 225,000"), within SPOKEN_BEFORE characters before it or SPOKEN_AFTER after.
+MONEY_WORD = re.compile(r"\b(?:bids?|cost(?:s|ing)?|pric(?:e|es|ed|ing)|fees?|fines?|budget(?:s|ed)?|grants?|salar(?:y|ies)|"
+                        r"wages?|pa(?:y|ys|id|ying|yment|yments)|spen[dt]|spending|fund(?:s|ed|ing)?|appropriat\w*|tax(?:es)?|"
+                        r"levy|stipends?|contracts?|invoices?|donations?|revenues?|charg(?:e|es|ed|ing)|purchas\w*|amount|"
+                        r"sum|rebates?|refunds?|deposits?|dues|rent|loans?|bonds?|borrow\w*|money|cash|dollars?)\b", re.I)
+SPOKEN_BEFORE, SPOKEN_AFTER = 60, 30
+# A number that's a measure or a count, by the word after it ("3 percent", "a 20-year warranty", "340 households"):
+# not money, whatever is near it.
+MEASURE_AFTER = re.compile(r"\s*(?:-\s*)?(?:%|(?:per\s*cents?|percent(?:age)?|years?|yrs?|months?|weeks?|days?|hours?|"
+                           r"minutes?|seconds?|feet|foot|ft|square|sq|acres?|miles?|inch(?:es)?|yards?|meters?|"
+                           r"households?|homes?|houses?|people|persons?|residents?|members?|students?|units?|lots?|"
+                           r"votes?|times|spaces?|beds?|cars?|vehicles?|trees?|signatures?|degrees?|points?|stories|"
+                           r"floors?|o'clock|[ap]\.?m\b)\b)", re.I)
+
+
+def spoken_money(text: str) -> set[str]:
+    """A transcript's amounts of money: its money(), and each number a speaker gives without "dollars" with a money word
+    near it (MONEY_WORD), that isn't a measure or a count (MEASURE_AFTER)."""
+    found = money(text)
+    for v, s, e in numbers(text):
+        if v not in found and not MEASURE_AFTER.match(text, e) and (
+                MONEY_WORD.search(text, max(0, s - SPOKEN_BEFORE), s) or MONEY_WORD.search(text, e, e + SPOKEN_AFTER)):
+            found.add(v)
     return found
 
 
@@ -723,7 +751,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         pages = None
     else:
         return {"version": VERSION, "source": "none", "result": "unchecked", "problems": []}
-    found = facts(doc)
+    found = facts(doc, spoken=kind == "recording")
     on_agenda = Agenda(agenda) if kind == "recording" and agenda and agenda.strip() else None
     problems = []
     for field in FIELDS[kind]:
@@ -759,7 +787,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         outcomes = []
         for i, (text, evidence) in enumerate(zip(record.get("decisions") or [], record["decision_evidence"], strict=False)):
             whole = {p["what"] for p in problems if p.get("entry") == i + 1 and p["field"] == "decisions"}
-            found = anchored(text, evidence or {}, located, words, whole)
+            found = anchored(text, evidence or {}, located, words, whole, spoken=kind == "recording")
             if kind == "recording":
                 found += recounted((evidence or {}).get("quote") or "", located, body)
             problems += [{"field": "decisions", "entry": i + 1, **p} for p in found]
@@ -847,9 +875,11 @@ SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+" + SPACED_CENTS 
                               r"|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
 
 
-def facts(doc: str) -> tuple:
+def facts(doc: str, spoken: bool = False) -> tuple:
     """What check_text() looks for in a document (or a passage of one): its numbers, amounts,
-    text without spaces, dates, money, and scaled amounts."""
+    text without spaces, dates, money, and scaled amounts. spoken: a recording's transcript, whose money is also what a
+    speaker gives without "dollars" (spoken_money()), which the summary gives with its currency ("the sticker fee at 50
+    a year" is "$50"). An amount of $1,000 or more is found wherever it is (number_found()), "$" or not."""
     # Numbers some PDFs' text breaks up ("$14,000,0 00", "$12, 931, 640", a space after each thousands comma) are
     # read joined too.
     joined = re.sub(r"(\d,\d{1,2})\s+(\d)", r"\1\2", doc)
@@ -860,7 +890,7 @@ def facts(doc: str) -> tuple:
     text = squashed(doc) + ("\0" + squashed(unbroken) if broken else "")
     return ({v for v, _, _ in numbers(doc)} | {v for v, _, _ in numbers(joined)},
             sorted(set(amounts(doc)) | set(amounts(joined))), text, document_dates(doc),
-            money(doc) | money(joined), scaled_amounts(doc))
+            (spoken_money if spoken else money)(doc) | money(joined), scaled_amounts(doc))
 
 
 # ---- Decisions anchored to the minutes -----------------------------------------------
@@ -1630,11 +1660,12 @@ def who_moved(text: str, region: str) -> list[dict]:
     return problems
 
 
-def anchored(text: str, evidence: dict, located: Located, words: frozenset, whole: set) -> list[dict]:
+def anchored(text: str, evidence: dict, located: Located, words: frozenset, whole: set, spoken: bool = False) -> list[dict]:
     """What's wrong with one decision's evidence: its quote isn't in the minutes, its numbers or
     names aren't near the quote (whole: what isn't in the minutes at all, already a problem), its
     vote count isn't in the passage that holds its result, who moved or seconded it isn't who the
-    minutes say, or its outcome doesn't agree with its wording, the quote, or how the motion ended."""
+    minutes say, or its outcome doesn't agree with its wording, the quote, or how the motion ended. spoken: the minutes
+    are a recording's transcript (facts())."""
     quote, outcome = (evidence.get("quote") or "").strip(), evidence.get("outcome") or ""
     problems = []
     places = located.find(quote) if quote else []
@@ -1646,7 +1677,7 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         # To AFTER past the quote, or to the end of its passage: the order a vote adopted, after the vote
         # (Salem's council: "adopted by a Roll Call Vote of 10-0-1. ... ORDERED ... TOTAL: $9117.71").
         near = doc[max(0, s - BEFORE):e + max(AFTER, len(passage(doc, e, quote)))]
-        found = facts(near)
+        found = facts(near, spoken)
         missing = {p["what"] for p in check_text(text, near, *found[:3], words, *found[3:]) if p["kind"] != "tally"} - whole
         away = missing if away is None else away & missing
         if not away:

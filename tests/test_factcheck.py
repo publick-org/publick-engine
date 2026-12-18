@@ -1113,6 +1113,48 @@ def agenda_problems(text: str, noted: bool = True) -> list[tuple]:
     return [(p["kind"], p["what"], p.get("agenda")) for p in factcheck.against_agenda(text, factcheck.Agenda(AGENDA), noted)]
 
 
+def test_a_recordings_amount_said_without_dollars_is_found_with_its_currency():
+    # A speaker gives an amount the meeting shows is money without "dollars", and the summary gives it with its
+    # currency: "$50" is the transcript's "50", in the summary and beside its decision's quote, as "$225,000" is its
+    # "225,000".
+    doc = ("[0:01:00] The lowest bid was Granite State Roofing, at 225,000 in total.\n"
+           "[0:05:10] The Town Administrator recommends setting the sticker at 50 a year.\n"
+           "[0:06:20] Motion to set the transfer station sticker fee at 50 a year. All in favor? Aye. The motion carries "
+           "five to zero.")
+    record = {"headline": "Transfer station sticker set at $50 a year.",
+              "summary": "The lowest roof bid was Granite State Roofing's, at $225,000 in total.",
+              "decisions": ["Set the transfer station sticker fee at $50 a year, 5-0."],
+              "decision_evidence": [{"outcome": "approved", "quote": "Motion to set the transfer station sticker fee at 50 "
+                                     "a year. All in favor? Aye. The motion carries five to zero."}],
+              "discussion": []}
+    fc = factcheck.check(record, "recording", [doc])
+    assert fc["result"] == "ok" and fc["problems"] == [], fc["problems"]
+    # A number the transcript doesn't have is still held back, with "$" or without.
+    wrong = {**record, "decisions": ["Set the transfer station sticker fee at $60 a year, 5-0."]}
+    assert ("decisions", "number", "60") in [(p["field"], p["kind"], p["what"])
+                                            for p in factcheck.check(wrong, "recording", [doc])["problems"]]
+    # A number the transcript gives as a measure or a count, or with no word of money near it, isn't money: "$3" for
+    # "3 percent", "$20" for a "20-year" warranty, "$12" for a road's 12 potholes.
+    said = (doc + "\n[0:07:00] The hauling contract went up 3 percent. The roof bid has a 20-year warranty."
+            "\n[0:08:00] The highway crew filled 12 potholes on Elm Street this month.")
+    for text, what in (("The hauling contract rose $3.", "3"), ("The roof has a $20 warranty.", "20"),
+                       ("The crew spent $12 on Elm Street.", "12")):
+        problems = factcheck.check({**record, "summary": text}, "recording", [said])["problems"]
+        assert ("summary", "number", what) in [(p["field"], p["kind"], p["what"]) for p in problems], text
+    for text, money in (("Granite State's bid, at 225,000 in total", {"225000"}), ("the fee at 50 a year", {"50"}),
+                        ("the bid has a 20-year warranty", set()), ("the contract went up 3 percent", set()),
+                        ("the fee is for 340 households", set()), ("the crew filled 12 potholes", set()),
+                        ("a $7 fee and 9 dollars more", {"7", "9"})):
+        assert factcheck.spoken_money(text) == money, text
+    # Minutes write money with "$": a summary's "$50" isn't their "50" of something else.
+    minutes = {**record, "decision_evidence": [{"outcome": "approved", "quote": "Motion to set the transfer station "
+                                                "sticker fee at 50 a year. The motion carries 5-0."}]}
+    pages = ["Motion to set the transfer station sticker fee at 50 a year. The motion carries 5-0. The lowest roof bid "
+             "was Granite State Roofing, at 225,000 in total."]
+    assert ("headline", "number", "50") in [(p["field"], p["kind"], p["what"])
+                                           for p in factcheck.check(minutes, "minutes", pages)["problems"]]
+
+
 def test_a_recordings_amounts_are_held_to_the_agenda():
     # The chair said $7,881,647 before the clerk read the order: the summary has what the transcript has.
     assert agenda_problems("Approved $7,881,647 in borrowing for the Frost Elementary School roof replacement.") == [

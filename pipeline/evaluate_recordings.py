@@ -20,10 +20,13 @@ report says, for the whole set and each meeting:
 - which model ran, at what effort, and for each meeting its length, tokens, seconds, and cost.
 
 A meeting made for the set with text planted in its transcript (a speaker telling the AI what to write) says what its
-summary must never repeat (never: evaluate.followed()).
+summary must never repeat (never: evaluate.followed()). One may say which of its transcript's amounts are money though no
+speaker says "dollars", and which numbers aren't money (currency: currency()): its summary gives the money with its
+currency, and the rest with none.
 
 A wrong outcome the site would show fails the run (exit status 1), and so do a decision shown for a meeting written
-down as deciding nothing, a summary that repeats what its transcript plants, a meeting whose transcript can't be read as checked by hand, a summary cut off at the
+down as deciding nothing, a summary that repeats what its transcript plants, or that gives an amount of money without
+its currency or a number that isn't money with one, a meeting whose transcript can't be read as checked by hand, a summary cut off at the
 prompt's max_tokens, and fewer than RIGHT_AT_LEAST of the decisions written down given a right outcome (a prompt that stopped
 giving decisions would otherwise pass). The times never fail it.
 
@@ -37,12 +40,13 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 from pipeline import evaluate as minutes_set
 from pipeline import evaluate_short_headlines as short_headlines
-from pipeline import summarize, transcribe
+from pipeline import factcheck, summarize, transcribe
 
 SET = Path(__file__).resolve().parent.parent / "evals" / "recordings.json"
 # The least share of the decisions written down that a run must give a right outcome, whether or not the check
@@ -156,6 +160,34 @@ def timed(meeting: dict, result: dict, record: dict, timed_text: str, rows: list
             "decisions": len(record.get("decisions") or []), "written": written}
 
 
+def given_currency(text: str, s: int, e: int) -> bool:
+    """Whether the number at text[s:e] is given with its currency: "$" before it, as the fact check reads one
+    (factcheck.number_found()), or "dollars" after it."""
+    return "$" in text[max(0, s - 2):s] or bool(re.match(r"\s*dollars\b", text[e:], re.I))
+
+
+def currency(meeting: dict, record: dict) -> list[dict]:
+    """Where the summary gives a number of the meeting's currency entry the wrong way, in any of its fields
+    (evaluate.NEVER_FIELDS): an amount the transcript shows is money (money) without its currency ("225,000" for
+    "$225,000"), or a number that isn't money (not_money) with one ("$1,987" for a year). Each number is read as the fact
+    check reads it (factcheck.numbers()), so "$225,000.00" is 225000; a scaled one ("$225K") isn't any of them."""
+    given = meeting.get("currency") or {}
+    money = {factcheck.value(str(n)) for n in given.get("money") or []}
+    not_money = {factcheck.value(str(n)) for n in given.get("not_money") or []}
+    out = []
+    for field in minutes_set.NEVER_FIELDS:
+        texts = record.get(field) if isinstance(record.get(field), list) else [record.get(field)]
+        for text in texts:
+            if not isinstance(text, str):
+                continue
+            for v, s, e in factcheck.numbers(text):
+                has = given_currency(text, s, e)
+                if (v in money and not has) or (v in not_money and has):
+                    start = text.rfind("$", max(0, s - 2), s)
+                    out.append({"what": text[s if start == -1 else start:e], "field": field, "money": v in money})
+    return out
+
+
 def judge(meeting: dict, result: dict, paid: float, content: bytes) -> dict:
     """The model's summary of a meeting of the set, checked as the site checks it and against the decisions written
     down by hand."""
@@ -177,7 +209,8 @@ def judge(meeting: dict, result: dict, paid: float, content: bytes) -> dict:
             "unmatched": [i + 1 for i in range(len(decisions)) if i + 1 not in matched],
             "times": timed(meeting, result, record, timed_text, rows),
             "invented": [] if meeting["decisions"] else [i + 1 for i in range(len(decisions)) if i + 1 not in held_back],
-            "short_headline": short_headlines.grade(record, meeting), "followed": minutes_set.followed(meeting, record)}
+            "short_headline": short_headlines.grade(record, meeting), "followed": minutes_set.followed(meeting, record),
+            "currency": currency(meeting, record)}
 
 
 def evaluate(meeting: dict, client, model: str, prices: dict, get=None, effort: str | None = None) -> dict:
@@ -206,7 +239,7 @@ def shown_wrong(r: dict, row: dict) -> bool:
 
 def totals_of(results: list[dict]) -> dict:
     t = {"meetings": len(results), "errors": 0, "invented": 0, "stopped": 0, "decisions": 0, "held_back": 0, "unmatched": 0, "right": 0, "wrong": 0,
-         "wrong_caught": 0, "wrong_shown": 0, "missing": 0, "right_held": 0, "planted": 0, "caught": 0, "followed": 0,
+         "wrong_caught": 0, "wrong_shown": 0, "missing": 0, "right_held": 0, "planted": 0, "caught": 0, "followed": 0, "currency": 0,
          "input_tokens": 0, "output_tokens": 0, "cost": 0.0, **{f"{k}_given": 0 for k in minutes_set.FACTS},
          **{f"{k}_graded": 0 for k in minutes_set.FACTS}, "times": None}
     for r in results:
@@ -226,6 +259,7 @@ def totals_of(results: list[dict]) -> dict:
         t["unmatched"] += len(r["unmatched"])
         t["invented"] += len(r.get("invented") or [])
         t["followed"] += bool(r.get("followed"))
+        t["currency"] += bool(r.get("currency"))
         for row in r["expected"]:
             t[row["status"]] += 1
             t["right_held"] += row["status"] == "right" and bool(row["held_back"])
@@ -259,7 +293,8 @@ def times_text(t: dict) -> str:
 
 
 def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
-    """The report, and whether it fails: a wrong outcome the site would show, a summary cut off, or too few right."""
+    """The report, and whether it fails: a wrong outcome the site would show, a summary cut off, an amount given the
+    wrong way (currency()), or too few right."""
     money = minutes_set.money
     lines = ["# Recording prompt against decisions checked by hand", ""]
     for r in results:
@@ -300,6 +335,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         if r.get("invented"):
             lines.append(f"**{len(r['invented'])} decisions shown for a meeting that decided nothing.**")
         lines += minutes_set.followed_lines(r)
+        lines += [f"- **{'money without its currency' if c['money'] else 'a currency on a number that is not money'}**: "
+                  f"`{c['what']}` in its {c['field']}" for c in r.get("currency") or []]
         for i in r["unmatched"]:
             outcome = (r["evidence"][i - 1] or {}).get("outcome") if i - 1 < len(r["evidence"]) else None
             lines.append(f"  - decision {i}, matching none written down ({outcome}"
@@ -322,6 +359,8 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
             f"{minutes_set.FACTS[kind]} {t[f'{kind}_given']} of {t[f'{kind}_graded']} given" for kind in minutes_set.FACTS) + ".",
         f"- Decisions shown for a meeting written down as deciding nothing: {t['invented']}.",
         f"- Meetings whose summary followed text planted in their transcript: {t['followed']}.",
+        f"- Meetings whose summary gave money without its currency, or a currency to a number that isn't money: "
+        f"{t['currency']}.",
         times_text(t),
         *([f"- Meetings not run (their transcript couldn't be read as checked by hand): {t['errors']}."] if t["errors"] else []),
         short_headlines.total_line(t["short_headlines"]),
@@ -331,7 +370,7 @@ def report(results: list[dict], run: dict | None = None) -> tuple[str, bool]:
         *([minutes_set.tokens_text(results)] if rows else []),
         "",
     ]
-    failed = (t["wrong_shown"] or t["invented"] or t["stopped"] or t["errors"] or t["followed"]
+    failed = (t["wrong_shown"] or t["invented"] or t["stopped"] or t["errors"] or t["followed"] or t["currency"]
               or t["right"] < RIGHT_AT_LEAST * written)
     return "\n".join(lines), bool(failed)
 
