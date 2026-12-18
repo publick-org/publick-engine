@@ -38,6 +38,8 @@ from markupsafe import Markup, escape
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
 from pipeline.documents import open_documents
 from pipeline import absences
+from pipeline import archive_decisions
+from pipeline import document_archive
 from pipeline import agenda_time
 from pipeline import bucket_data
 from pipeline import home_happened
@@ -3025,6 +3027,14 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
                   [[m["date"], m["body"], kind, d, base_url + m["url"], m["minutes_doc"]["source_url"] if m["decisions_from"] == "minutes" else "",
                     m["decisions_from"], m["recordings"][0]["url"] if m["recordings"] else "", decision_document(m)]
                    for m in meetings["decided"] for kind, ds in m["decisions"].items() for d in ds])
+        if archive_decisions.enabled(config):
+            # The decisions read from the archive's minutes, for the search tools alone: no page links them
+            # (pipeline/archive_decisions.py). In decisions.csv's columns, with no meeting page or recording.
+            write_csv(out_dir / "meetings" / "data" / "archive-decisions.csv", ["meeting_date", "board", "kind", "decision", "meeting_url",
+                                                                                 "minutes_url", "source", "recording_url", "document_sha256"],
+                      [[d["date"], d["board"], decision_kind(d["decision"]), d["decision"], "", d["source_url"], "archive", "",
+                        d["sha256"]]
+                       for d in archive_decisions.shown_decisions(pages.data_dir, document_archive.withheld_shas(config))])
     export = meetings_export(meetings["all"], config, base_url, pages.built_at, pages.env.globals["document_url"])
     (out_dir / "data").mkdir(parents=True, exist_ok=True)
     (out_dir / "data" / "meetings.json").write_text(json.dumps(export, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

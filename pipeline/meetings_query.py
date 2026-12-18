@@ -72,6 +72,9 @@ USER_AGENT = "Publick meetings query (+https://publick.org)"
 
 MEETINGS_PATH = "/data/meetings.json"
 DECISIONS_PATH = "/meetings/data/decisions.csv"
+# The decisions read from a town's archive's minutes (pipeline/archive_decisions.py), in decisions.csv's columns,
+# with "archive" as their source and no meeting page: a town without them has none.
+ARCHIVE_DECISIONS_PATH = "/meetings/data/archive-decisions.csv"
 EXPORT_FORMAT = "publick-meetings"
 EXPORT_VERSIONS = {1}
 
@@ -87,7 +90,13 @@ DECISION_COLUMNS = ("meeting_date", "board", "kind", "decision", "meeting_url", 
                     "recording_url", "document_sha256")
 # The towns with a matching decision a search across towns gives, most matches first: at most this many.
 DECISIONS_BY_TOWN_LIMIT = 50
-DECISIONS_NOTE = "Each decision is as a language model read it from the record linked beside it."
+DECISIONS_NOTE = ("Each decision is as a language model read it from the record linked beside it. One from "
+                  "\"archive\" was read from minutes in the town's archive, which have no meeting page.")
+# A search of one town for a time before its decisions begin.
+EARLIER_NOTE = ("The town's decisions don't go back that far (decisions_from gives the first). For meetings before "
+                "it, search the minutes themselves: search_documents with kind minutes.")
+NONE_YET_NOTE = ("The town has no decisions read yet. Search its minutes themselves: search_documents with kind "
+                 "minutes.")
 # A search of decisions across towns that asks the state search function ends within this (its wait and the towns
 # then read one at a time together), inside the hosted server's own deadline (meetings_lambda.DEADLINE_SECONDS).
 DECISIONS_TOTAL_SECONDS = 38
@@ -377,7 +386,8 @@ class SiteReader:
     def read(self, town: Town, path: str) -> bytes:
         if not town.site:
             raise FileNotFoundError(f"{town.slug} has no site")
-        return self._get(town.site.rstrip("/") + path)
+        # Few towns have archive-decisions.csv: one that hasn't isn't asked for again while that's kept.
+        return self._get(town.site.rstrip("/") + path, keep_missing=path == ARCHIVE_DECISIONS_PATH)
 
     def fetch(self, url: str) -> bytes:
         if urlsplit(url).scheme != "https":
@@ -410,11 +420,15 @@ class SiteReader:
                              "at once: name a town, or a state with fewer towns.")
 
         def one(town: Town):
+            found = []
             try:
-                text = self.read(town, DECISIONS_PATH).decode("utf-8-sig")
-                return town, list(csv.DictReader(io.StringIO(text))), True
-            except FileNotFoundError:
-                return town, [], True
+                for path in (DECISIONS_PATH, ARCHIVE_DECISIONS_PATH):
+                    try:
+                        text = self.read(town, path).decode("utf-8-sig")
+                    except FileNotFoundError:
+                        continue
+                    found += csv.DictReader(io.StringIO(text))
+                return town, found, True
             except (QueryError, UnicodeDecodeError, csv.Error):
                 return town, [], False
 
@@ -634,8 +648,11 @@ class Meetings:
                                  "a town, or try again shortly.")
         else:
             rows, unread = self.reader.decisions(left)
+        earliest = ""
         for place, row in rows:
             day = row.get("meeting_date") or ""
+            if day and (not earliest or day < earliest):
+                earliest = day
             if (start and day < start) or (end and day > end):
                 continue
             if kind and (row.get("kind") or "").lower() != kind:
@@ -648,6 +665,10 @@ class Meetings:
         found.sort(key=lambda d: (d["date"], d["town"]), reverse=True)
         out = {"towns_searched": len(towns) - len(unread) - len(skipped) - len(late), "count": total,
                "decisions": found[:limit], "note": DECISIONS_NOTE}
+        if one and not unread and (not earliest or (start and start < earliest) or (end and end < earliest)):
+            # A town's decisions begin with its site's summaries (and its archive's minutes where they're read): for
+            # the time before, its archive's minutes are searched as text.
+            out["earlier"] = {"decisions_from": earliest or None, "why": EARLIER_NOTE if earliest else NONE_YET_NOTE}
         if not one:
             top = sorted(counts, key=lambda t: (-counts[t][0], t))[:DECISIONS_BY_TOWN_LIMIT]
             out["towns_matched"] = len(counts)
@@ -745,7 +766,7 @@ class Meetings:
 def _decision(slug: str, row: dict) -> dict:
     """One of decisions.csv's rows, as search_decisions gives it."""
     return {"town": slug, "date": row.get("meeting_date") or "", "board": row.get("board"), "kind": row.get("kind"),
-            "decision": row.get("decision"), "meeting_page": row.get("meeting_url"),
+            "decision": row.get("decision"), "meeting_page": row.get("meeting_url") or None,
             "record": row.get("minutes_url") or None, "from": row.get("source") or None,
             "recording": row.get("recording_url") or None,
             # Its document's full text, for get_document_text (a decisions.csv from before it has none).

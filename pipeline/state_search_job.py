@@ -16,8 +16,8 @@ STAGED is written. Objects STAGED no longer names are deleted after it's written
 A base that more than FETCH_FAILURE_SHARE of the towns' files can't be fetched for isn't written: the night builds a
 delta of the current base instead, if there is one.
 
-Each night also reads the decisions.csv of each of the state's towns with a site (slug: the site's address), and
-puts them in tonight's file: a base holds every town's; a delta, each town's that differs from the base's. A town
+Each night also reads the decisions.csv of each of the state's towns with a site (slug: the site's address), with
+the rows of its archive-decisions.csv where it has one (fetch_decisions()), and puts them in tonight's file: a base holds every town's; a delta, each town's that differs from the base's. A town
 whose decisions.csv can't be fetched keeps what it had: a base that's due is put off (a delta instead) while a town
 whose decisions it holds can't be fetched. Each file is saved under the night's folder and read one town at a time.
 A base from a release before decisions (no decisions in its manifest) is built again the first night.
@@ -25,6 +25,7 @@ A base from a release before decisions (no decisions in its manifest) is built a
 
 from __future__ import annotations
 
+import csv
 import gzip
 import json
 import shutil
@@ -38,7 +39,7 @@ from pathlib import Path
 import requests
 
 from pipeline import document_search, state_search
-from pipeline.meetings_query import DECISIONS_PATH
+from pipeline.meetings_query import ARCHIVE_DECISIONS_PATH, DECISION_COLUMNS, DECISIONS_PATH
 from pipeline.state_search_lambda import STAGED, STAGED_FORMAT, STAGED_VERSION
 
 PREFIX = "statesearch"
@@ -106,11 +107,40 @@ def fetch_file(archive: str, path: Path) -> str | None:
 
 
 def fetch_decisions(site: str, path: Path) -> str | None:
-    """A site's decisions.csv, saved to path (through a .part file): None, MISSING for a site with none (a 404), or
-    why it can't be fetched."""
-    part = path.with_name(path.name + ".part")
+    """A site's decisions, saved to path (through .part files): None, MISSING for a site with none (a 404), or why
+    they can't be fetched. Its decisions.csv, then the rows of its archive-decisions.csv (the decisions read from its
+    archive's minutes) where it has one: MISSING only where it has neither."""
+    parts = [path.with_name(path.name + ".part"), path.with_name(path.name + ".archive.part")]
     try:
-        with _session().get(site.rstrip("/") + DECISIONS_PATH, timeout=FETCH_TIMEOUT, stream=True) as response:
+        got = []
+        for url_path, part in zip((DECISIONS_PATH, ARCHIVE_DECISIONS_PATH), parts, strict=True):
+            why = _fetch_csv(site.rstrip("/") + url_path, part)
+            if why not in (None, MISSING):
+                return why
+            got.append(why is None)
+        if not any(got):
+            return MISSING
+        if all(got):
+            # The archive's rows after the site's, in decisions.csv's columns.
+            with open(parts[1], encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            with open(parts[0], encoding="utf-8-sig", newline="") as f:
+                columns = next(csv.reader(f), None) or list(DECISION_COLUMNS)
+            with open(parts[0], "a", encoding="utf-8", newline="") as f:
+                csv.DictWriter(f, columns, extrasaction="ignore", lineterminator="\n").writerows(rows)
+        (parts[0] if got[0] else parts[1]).replace(path)
+        return None
+    except (UnicodeDecodeError, csv.Error) as e:
+        return f"its decisions can't be read ({type(e).__name__})"
+    finally:
+        for part in parts:
+            part.unlink(missing_ok=True)
+
+
+def _fetch_csv(url: str, part: Path) -> str | None:
+    """One of a site's decision files, saved to part: None, MISSING for a 404, or why it can't be fetched."""
+    try:
+        with _session().get(url, timeout=FETCH_TIMEOUT, stream=True) as response:
             if response.status_code == 404:
                 return MISSING
             if response.status_code != 200:
@@ -120,13 +150,10 @@ def fetch_decisions(site: str, path: Path) -> str | None:
                 for chunk in response.iter_content(1 << 16):
                     size += len(chunk)
                     if size > MAX_DECISIONS_BYTES:
-                        part.unlink(missing_ok=True)
                         return f"longer than {MAX_DECISIONS_BYTES} bytes"
                     f.write(chunk)
     except requests.RequestException as e:
-        part.unlink(missing_ok=True)
         return type(e).__name__
-    part.replace(path)
     return None
 
 
