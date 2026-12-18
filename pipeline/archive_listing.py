@@ -136,6 +136,11 @@ MIN_STEP_SECONDS = 600
 TURN_STEP_SECONDS = MIN_STEP_SECONDS
 # A pass with a failed step is tried again after this many days, so a host that refused it isn't asked nightly.
 RELIST_DAYS = 7
+# A step's first QUICK_RETRIES failures in a row are tried again after RETRY_HOURS instead: a host that answered one
+# request wrong (a page that wasn't a feed, a server error) costs a town a night, not a week. A step that stopped for
+# time or got nowhere within its turn waits RELIST_DAYS, as before.
+QUICK_RETRIES = 2
+RETRY_HOURS = 12
 # A reader's listing version, by its step's name and the config table it's read for: raised when a change to the
 # reader lists documents an earlier pass couldn't, so the step runs once more in each town whose config has the table,
 # its links added to those kept (step_due). Each step records the version it ran at; a step with none ran at 1.
@@ -482,7 +487,7 @@ def step_version(name: str, config: dict | None) -> int:
     return max((v for (step, table), v in STEP_VERSIONS.items() if step == name and table in (config or {})), default=1)
 
 
-def ran_days_ago(step: dict, now: datetime, days: int) -> bool:
+def ran_days_ago(step: dict, now: datetime, days: float) -> bool:
     """Whether the step ran days or more before now: True for a step with no time it ran that can be read."""
     try:
         return now - datetime.fromisoformat(step["at"]) >= timedelta(days=days)
@@ -494,9 +499,9 @@ def step_due(step: dict | None, now: datetime, version: int = 1, relist_days: in
     """Whether a step of the pass is to run: never run, run at an earlier version than its reader's now (version,
     step_version()), stopped for time or with the run (it runs again the next night, going on from what it read,
     unless MAX_TIMEOUTS nights running listed nothing new), ended with more to read (a reader capped to its turn),
-    failed RELIST_DAYS or more ago (a host that refused it
-    isn't asked nightly), or, with relist_days (a town with no daily run of its own), ended ok relist_days or more
-    ago."""
+    failed RETRY_HOURS or more ago, for its first QUICK_RETRIES failures in a row, else RELIST_DAYS or more ago (a host
+    that refused it isn't asked nightly), or, with relist_days (a town with no daily run of its own), ended ok
+    relist_days or more ago. A failed step from before failures were counted counts as a first failure."""
     if not step:
         return True
     if step.get("ok"):
@@ -507,7 +512,10 @@ def step_due(step: dict | None, now: datetime, version: int = 1, relist_days: in
     if step.get("not_run") or step.get("stopped") or step.get("more") or (step.get("timed_out")
                                                       and step.get("timeouts", 1) < MAX_TIMEOUTS):
         return True
-    return ran_days_ago(step, now, RELIST_DAYS)
+    failures = step.get("failures", 1)
+    soon = (not step.get("timed_out") and not step.get("got_nowhere") and isinstance(failures, int)
+            and failures <= QUICK_RETRIES)
+    return ran_days_ago(step, now, RETRY_HOURS / 24 if soon else RELIST_DAYS)
 
 
 def due_steps(steps: dict, names: list[str], now: datetime, config: dict | None,
@@ -637,7 +645,11 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                 earlier_step = steps.get(source.name) or {}
                 # What an earlier pass's run of the step set aside (Reader.carried), kept on whatever this one does.
                 carried = {"carried": earlier_step["carried"]} if earlier_step.get("carried") else {}
-                counted = {**({"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}), **carried}
+                failed_before = earlier_step.get("failures")
+                failed_before = failed_before if isinstance(failed_before, int) and failed_before > 0 else 0
+                kept_failures = {"failures": failed_before} if failed_before else {}
+                counted = {**({"timeouts": earlier_step["timeouts"]} if earlier_step.get("timeouts") else {}),
+                           **kept_failures, **carried}
                 if skip_vendors and (vendor in skip_vendors
                                      or vendor is None and step_hosts(source, config) & set(skip_vendors)):
                     # A reader named by its hosts (the city's listings) waits when one of the hosts it's set to read
@@ -647,7 +659,7 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                     continue
                 if (needed := NEEDS.get(source.name)) and not (steps.get(needed) or {}).get("ok"):
                     why = "wasn't run" if (steps.get(needed) or {}).get("not_run") else "failed"
-                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **carried,
+                    steps[source.name] = {"ok": False, "not_run": True, "at": stamp, **kept_failures, **carried,
                                           "error": f"not run: {needed} {why}"}
                     continue
                 # The step's turns first: a wait for one is the pass's time too.
@@ -715,11 +727,17 @@ def list_documents(town: str, config_dir: Path, data_dir: Path, config: dict, st
                     error = ("read what fits its turn; more to read, on the next pass" if progressed
                              else "read what fits its turn, and got no further: tried again later")
                 version = step_version(source.name, config)
+                # A failure (not a stop for time, not a turn that got nowhere): counted, with those in a row before
+                # it, so its first QUICK_RETRIES are tried again soon (step_due).
+                failed = error is not None and not timed_out and not capped_out
+                failures = failed_before + 1 if failed else 0
                 for item in links(listed, store, since, today):
                     found.setdefault(item["key"], item)
                 steps[source.name] = {"ok": error is None, "at": stamp, **({"version": version} if version > 1 else {}),
                                       **({"error": error} if error else {}),
                                       **({"more": True} if (capped_out and progressed) or (timed_out and new) else {}),
+                                      **({"got_nowhere": True} if capped_out and not progressed else {}),
+                                      **({"failures": failures} if failures else {}),
                                       **({"carried": carried} if carried else {}),
                                       **({"timed_out": True, "timeouts": timeouts, "listed": new} if timed_out else {}),
                                       **({"warnings": len(warnings), "first_warnings": warnings[:3]} if warnings else {})}

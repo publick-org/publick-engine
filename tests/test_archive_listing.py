@@ -113,7 +113,7 @@ def test_a_portal_step_capped_to_its_turn_ends_with_more_and_runs_again(tmp_path
 def test_a_step_with_more_to_read_is_due_the_next_pass():
     step = {"ok": False, "more": True, "at": NOW.isoformat(), "error": "read what fits its turn"}
     assert listing.step_due(step, NOW + timedelta(hours=1))
-    # A failure is not: it waits RELIST_DAYS.
+    # A failure is not: it waits RETRY_HOURS.
     assert not listing.step_due({"ok": False, "at": NOW.isoformat(), "error": "HTTP 500"}, NOW + timedelta(hours=1))
 
 
@@ -627,6 +627,7 @@ def test_a_pass_is_due_once_and_again_when_since_moves_or_a_step_failed_a_week_a
     # A reader the town has added since.
     assert listing.due(done, "2025-01-01", NOW, {**config, "proudcity_meetings": {"site_url": "https://x"}})
     failed = {**done, "steps": {**done["steps"], "Fetch minutes": {"ok": False, "error": "refused",
+                                                                   "failures": listing.QUICK_RETRIES + 1,
                                                                    "at": NOW.isoformat()}}}
     assert not listing.due(failed, "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS - 1), config)
     assert listing.due(failed, "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS), config)
@@ -1222,3 +1223,85 @@ def test_namesake_boards(town, own, portal, copy):
               portal_item("1", "2026-03-10", own, source="civicplus")]
     found = listing.portal_copies(wanted, {}, lambda w: True, town=town)
     assert found == ({"opengov-1|agenda|popengov-1"} if copy else set())
+
+
+def test_a_failed_step_is_tried_again_soon_twice_then_weekly(tmp_path):
+    town = make_town(tmp_path)
+    config = {"slug": "gloucester", **CITY}
+    failing = fake_steps({}, {"Fetch meetings": "Rhode Island's portal could not be read: not a feed"})
+    found, at = None, NOW
+    for n in range(1, listing.QUICK_RETRIES + 2):
+        found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", at,
+                                       found, run_step=failing)
+        step = found["steps"]["Fetch meetings"]
+        assert step["failures"] == n
+        soon = at + timedelta(hours=listing.RETRY_HOURS)
+        assert listing.step_due(step, soon) is (n <= listing.QUICK_RETRIES)
+        assert not listing.step_due(step, soon - timedelta(minutes=1))
+        at = soon
+    assert listing.step_due(step, at - timedelta(hours=listing.RETRY_HOURS) + timedelta(days=listing.RELIST_DAYS))
+    # A pass that ends ok counts none: the next failure is a first again.
+    later = at - timedelta(hours=listing.RETRY_HOURS) + timedelta(days=listing.RELIST_DAYS)
+    found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", later, found,
+                                   run_step=fake_steps({}))
+    assert "failures" not in found["steps"]["Fetch meetings"]
+
+
+def test_a_failure_from_before_failures_were_counted_is_a_first():
+    step = {"ok": False, "at": NOW.isoformat(), "error": "exited with status 1"}
+    assert listing.step_due(step, NOW + timedelta(hours=listing.RETRY_HOURS))
+
+
+def test_a_turn_that_got_nowhere_or_a_weekly_timeout_waits_relist_days():
+    for step in ({"ok": False, "got_nowhere": True, "error": "read what fits its turn, and got no further"},
+                 {"ok": False, "timed_out": True, "timeouts": listing.MAX_TIMEOUTS}):
+        step = {**step, "at": NOW.isoformat()}
+        assert not listing.step_due(step, NOW + timedelta(days=1))
+        assert listing.step_due(step, NOW + timedelta(days=listing.RELIST_DAYS))
+
+
+def test_a_step_waiting_for_a_turn_keeps_its_failures(tmp_path):
+    town = make_town(tmp_path)
+
+    class Busy:
+        @staticmethod
+        def limits(name):
+            return True
+
+        @staticmethod
+        def enter(name):
+            raise listing.FetchError("busy", kind="turn")
+
+        @staticmethod
+        def release(name):
+            pass
+
+    earlier = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": {"ok": False, "failures": 2, "at": NOW.isoformat(), "error": "HTTP 500"},
+                         "Fetch minutes": {"ok": True, "at": NOW.isoformat()}}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW + timedelta(days=1), earlier, gate=Busy(),
+                                   run_step=lambda *a, **k: pytest.fail("no step should start"))
+    assert found["steps"]["Fetch meetings"]["failures"] == 2
+
+
+def test_a_step_held_up_by_the_one_it_needs_keeps_its_failures(tmp_path):
+    town = make_town(tmp_path)
+    earlier = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": {"ok": True, "at": NOW.isoformat()},
+                         "Fetch minutes": {"ok": False, "failures": 2, "at": NOW.isoformat(), "error": "HTTP 500"}}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS), earlier,
+                                   run_step=fake_steps({}, {"Fetch meetings": "HTTP 500"}))
+    assert found["steps"]["Fetch minutes"]["not_run"]
+    assert found["steps"]["Fetch minutes"]["failures"] == 2
+
+
+def test_a_failure_count_that_isnt_a_number_counts_as_none(tmp_path):
+    town = make_town(tmp_path)
+    earlier = {"listed_from": "2025-01-01", "links": [],
+               "steps": {"Fetch meetings": {"ok": False, "failures": "2", "at": NOW.isoformat(), "error": "HTTP 500"}}}
+    found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
+                                   "2025-01-01", NOW + timedelta(days=listing.RELIST_DAYS), earlier,
+                                   run_step=fake_steps({}, {"Fetch meetings": "HTTP 500"}))
+    assert found["steps"]["Fetch meetings"]["failures"] == 1
