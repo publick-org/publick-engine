@@ -195,8 +195,9 @@ RECORDING_VERSION = 3
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
 # value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
-# characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()).
-ITEM_ACTION_VERSION = 2
+# characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()). 3: a
+# consent item given no words of its own is checked by its consent agenda's heading (action_words()).
+ITEM_ACTION_VERSION = 3
 # What only an agenda's item sections (summarize.ITEM_SECTIONS) are checked for (item_section_problems()): an agenda
 # with item sections is checked again when it changes, and no other summary is. 1: a consent section's heading words
 # found in the agenda, and naming a consent agenda (pipeline/consent.py on_consent()).
@@ -2092,6 +2093,24 @@ def in_agenda(words: str, text: str, pages: list[str] | None) -> bool:
                for page in pages)
 
 
+def action_words(record: dict, i: int) -> str:
+    """The words an agenda's item i (from 0) is checked by (item_action_problems()): those its summary gives for its
+    action, or, for an item it gives none and lists on a consent agenda, that agenda's heading as the summary gives it for
+    its section (summarize.ITEM_SECTIONS's section_words), where the heading names a consent agenda (consent.on_consent()).
+    The prompt asks for a section's words where the item has no note of its own, and a consent item's heading is the one
+    the model most often leaves out ("*CONSENT AGENDA (*Denotes all items on the Consent Agenda)" over items each
+    starred): it's the same heading, checked as an item's words are, so a referral or hearing still isn't borne out by
+    it. Which items are on the consent agenda is the summary's reading, as the page folds them by (pipeline/consent.py),
+    measured against agendas read by hand (evals/agendas.json)."""
+    said = record.get("item_action_words") or []
+    words = said[i] if i < len(said) else ""
+    if words.strip():
+        return words
+    sections, headings = record.get("item_sections") or [], record.get("item_section_words") or []
+    heading = headings[i] if i < len(headings) else ""
+    return heading if i < len(sections) and sections[i] == "consent" and consent.on_consent(heading) else words
+
+
 def item_action_problems(record: dict, doc: str, meeting_date: str | None = None,
                          pages: list[str] | None = None) -> list[dict]:
     """Each agenda item whose action (summarize.ITEM_ACTIONS) the agenda's text doesn't bear out: the words the
@@ -2101,7 +2120,8 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
     that say the item is placed on file, or for information, or that propose to put off an item that's a public hearing). Words are found as in_agenda() finds them, a form's label
     and value on one of pages (the agenda's text by page, where it has them). A date in a continued item's or a hearing's words is read
     against the meeting's (meeting_date): "Continued to November 24" on November 24's agenda is a hearing that night. Noted ("action"), never failed:
-    the item is shown, without its action (shown())."""
+    the item is shown, without its action (shown()). A consent item given no words is checked by its consent agenda's
+    heading (action_words())."""
     actions, said = record.get("item_actions") or [], record.get("item_action_words") or []
     items = record.get("items") or []
     text = letters_only(doc)
@@ -2109,10 +2129,13 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
     for i, action in enumerate(actions):
         if action == "unstated":
             continue
-        words = said[i] if i < len(said) else ""
+        words = action_words(record, i)
         # Words for a vote or for information that say the item is sent on or heard ("refer O&A" given for a vote)
-        # say another action.
-        says = {a for a, p in SAYS_ACTION.items() if p.search(words)} | ({"continued"} if puts_off(words, meeting_date) else set())
+        # say another action. Where the consent heading stands in for the item's words, which says neither, so does
+        # the item's phrase ("Tax stabilization request, referred to the Finance Committee" given for a vote).
+        lent = words != (said[i] if i < len(said) else "")
+        says = {a for text in (words, items[i] if lent and i < len(items) else "") for a, p in SAYS_ACTION.items()
+                if p.search(text)} | ({"continued"} if puts_off(words, meeting_date) else set())
         short = len(letters_only(words)) < ACTION_WORDS_PLAIN and words != words.upper()
         if (len(letters_only(words)) < ACTION_WORDS_LEAST or short or not in_agenda(words, text, pages)
                 or (action in ("referred", "continued") and action not in says)
