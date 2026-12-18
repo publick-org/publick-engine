@@ -1,5 +1,5 @@
 """Towns archived with no site of their own: their list, from a state's coverage state, and each one's config, from
-the new-town helper's reading of its website.
+the state's portal (Rhode Island) or the new-town helper's reading of its website.
 
 A town is archive-only when the coverage state (pipeline/coverage_state.py) gives it no site of its own (site_town)
 and at least one source a reader exists for that's being opened or is held (ARCHIVED), with neither the town nor
@@ -14,7 +14,8 @@ that source switched off. Such a town has no folder in the network: what the arc
   helper names a site's folder): where two municipalities of a state share a name (Rutland city and Rutland town),
   each carries its kind (rutland-city-vt); where they share a name and kind too, or the name is a site's, each
   carries its geoid as well, so no one of them takes the plain name by the order of their codes.
-- detect() reads the town's website with the new-town helper's first step (pipeline/new_town.py find_platform), and
+- detect() reads the state's portal for a Rhode Island town (from_portal(), below), else the town's website with the
+  new-town helper's first step (pipeline/new_town.py find_platform), and
   config_text() writes the config the archive runs from: the [site] and [town] the readers need, the meeting
   readers' tables as the helper writes them, with each board named as its source names it (the helper's own
   mapping of each name to itself) and nothing left for a person, [storage] at the town's prefix, and
@@ -26,9 +27,9 @@ that source switched off. Such a town has no folder in the network: what the arc
   name its homepage doesn't link) is dropped for a namesake, whose guess is as much the other's. A site the helper
   stops at (a browser check, a network block, a platform it doesn't set up), or that leaves no reader, gives no
   config: NoConfig says why. A Rhode Island town is the exception: every public body there files its meetings with
-  the state's Open Meetings portal, read by the town's name (pipeline/opengov.py), so where its website gives no
-  config (none known, a browser check, no reader), the portal alone does (from_portal()), if it lists the town's
-  bodies and the town's listed sources don't leave it out.
+  the state's Open Meetings portal, read by the town's name (pipeline/opengov.py), so the portal alone gives its
+  config (from_portal()), and its website isn't read, wherever the portal lists the town's bodies; only a town it
+  lists none of is read from its website.
 
 The config holds what the helper could read: where the helper asks a person to check something (the boards a
 portal lists, a governing body it couldn't tell, committees posted under another's category), the archive takes it
@@ -253,37 +254,37 @@ def _keep_readers(found, town: dict) -> list[str]:
 
 
 def detect(town: dict, client, network: Path | None, today: date | None = None):
-    """The helper's reading of the town's website (pipeline/new_town.py NewTown, after find_platform), with the
-    network's layers for its state; NoConfig where the helper stops or finds no meeting reader, unless the state's
-    portal gives the town's meetings (from_portal())."""
+    """The town's config, with the network's layers for its state: the state's portal's alone where it gives the
+    town's meetings (from_portal()), else the helper's reading of the town's website (pipeline/new_town.py NewTown,
+    after find_platform); NoConfig where the helper stops or finds no meeting reader."""
     from pipeline import new_town as nt
 
     if town["state"] not in nt.STATES:
         raise NoConfig(f"the helper doesn't know {town['state']}: it has no package in pipeline/states/")
     today = today or datetime.now(timezone.utc).date()
-    try:
+    found = from_portal(town, client, today)
+    if found is not None:
+        found.note(1, "Its meetings are read from the state's portal alone, where its public bodies file them; "
+                      "its website isn't read.")
+    else:
         found = from_website(town, client, today)
-    except NoConfig as e:
-        found = from_portal(town, client, today)
-        if found is None:
-            raise
-        found.note(1, f"Its website gave no config ({e}): its meetings are read from the state's portal alone.")
     if network is not None:
         found.network, found.inherited = network, nt.inherited(network, found.state)
     return found
 
 
+# new_town.find_opengov's note for a town the portal lists no meetings of: the only outcome that leaves its website.
+PORTAL_LISTS_NONE = "The Open Meetings portal lists no meetings"
+
+
 def from_portal(town: dict, client, today: date):
     """A Rhode Island town's meetings from the state's Open Meetings portal alone, by its name, as the helper finds
-    them on a town's website (new_town.find_opengov): None for a town of another state, one the portal lists no body
-    of, or one whose listed sources name readers but not the portal's."""
+    them on a town's website (new_town.find_opengov): None for a town of another state, or one the portal lists no
+    body of; NoConfig where the portal couldn't be read (its website isn't read in its place)."""
     from pipeline import new_town as nt
     from pipeline import opengov
 
     if town["state"] != "RI":
-        return None
-    named = {READERS.get(str(s.get("reader"))) for s in town.get("sources") or [] if s.get("reader")} - {None}
-    if named and "opengov" not in named:
         return None
     try:
         url = website(town)
@@ -294,8 +295,14 @@ def from_portal(town: dict, client, today: date):
     found.governing = None
     # No website of its own read: the portal is the meetings' only address.
     found.site.update(base_url=opengov.BASE, home="", platforms=[])
+    before = len(found.notes)
     nt.find_opengov(found, client)
-    return found if "opengov" in found.site else None
+    if "opengov" in found.site:
+        return found
+    said = [note for _, note in found.notes[before:]]
+    if any(note.startswith(PORTAL_LISTS_NONE) for note in said):
+        return None
+    raise NoConfig(f"the state's portal couldn't be read: {'; '.join(said) or 'no reason given'}")
 
 
 def from_website(town: dict, client, today: date):
@@ -335,7 +342,7 @@ def config_text(town: dict, found) -> str:
 
     c = nt.Config(found.inherited)
     c.comment(f"The document archive's config for {town['name']}, {found.state_name} (geoid {town['geoid']}): a town "
-              "with no site, written by python -m pipeline.archive_only from the helper's reading of its website.")
+              "with no site, written by python -m pipeline.archive_only from the state's portal or the helper's reading of its website.")
     site = found.inherited.get("site", {})
     c.table("site", name=f"{town['name']} archive", timezone=site.get("timezone", "America/New_York"),
             user_agent=USER_AGENT)

@@ -255,32 +255,45 @@ def test_a_rhode_island_town_with_no_website_is_read_from_the_portal(tmp_path, n
     assert "Fetch Open Meetings portal meetings" in [s.name for s in archive_listing.sources(loaded)]
 
 
-def test_a_rhode_island_towns_website_that_stops_the_helper_leaves_the_portal(network):  # noqa: F811
-    town = rhode_island_entry(website="https://www.warrenri.gov")
-    pages = [(r"^https://www\.warrenri\.gov/?$", new_town.BrowserCheck("https://www.warrenri.gov"))] + \
-        portal_feeds("Warren")
-    found = archive_only.detect(town, FakeClient(pages), network, today=date(2026, 12, 15))
+def test_a_rhode_island_towns_website_isnt_read_where_the_portal_lists_it(network):  # noqa: F811
+    # Its website would give a config of its own (an Agenda Center): the portal's is taken, and the website isn't asked.
+    town = rhode_island_entry(website=BASE, sources=[{"id": "town/minutes/civicclerk", "reader": "civicclerk"}])
+    client = FakeClient(city_pages() + portal_feeds("Warren"))
+    found = archive_only.detect(town, client, network, today=date(2026, 12, 15))
     config = tomllib.loads(archive_only.config_text(town, found))
-    assert config["opengov_meetings"]["prefix"] == "Warren"
+    assert config["opengov_meetings"]["prefix"] == "Warren" and "archive" not in config
+    assert "base_url" not in config["meetings"] and not any(k in config for k in ("civicclerk_meetings", "agenda_center"))
+    assert not any(url.startswith(BASE) for url in client.urls)
     # The town's own website is still the one it's known by.
-    assert config["town"]["official_site"] == "https://www.warrenri.gov"
-    assert any("browser check" in note for _, note in found.notes)
+    assert config["town"]["official_site"] == BASE
+    assert any("state's portal alone" in note for _, note in found.notes)
 
 
-def test_the_portal_isnt_tried_where_it_cant_be_the_towns(network):  # noqa: F811
+def test_a_rhode_island_town_the_portal_lists_nothing_of_is_read_from_its_website(network):  # noqa: F811
     from fakes import FakeOpenGov
-    # Listed sources that name only another reader leave the portal out.
-    town = rhode_island_entry(sources=[{"id": "town/minutes/civicclerk", "status": "opening", "reader": "civicclerk"}])
-    with pytest.raises(archive_only.NoConfig, match="no website"):
-        archive_only.detect(town, FakeClient(portal_feeds("Warren")), network, today=date(2026, 12, 15))
-    # A portal that lists no body of the town's name gives none either, and the website's reason is said.
     empty = [(r"feedType=\d&", Page(FakeOpenGov.feed([])))]
+    town = rhode_island_entry(website=BASE, sources=[])
+    found = archive_only.detect(town, FakeClient(empty + city_pages()), network, today=date(2026, 12, 15))
+    assert any(note.startswith(archive_only.PORTAL_LISTS_NONE) for _, note in found.notes)
+    assert "opengov" not in found.site and not any("portal alone" in note for _, note in found.notes)
+    # With no website either, there's no config, and the website's reason is said.
     with pytest.raises(archive_only.NoConfig, match="no website"):
         archive_only.detect(rhode_island_entry(), FakeClient(empty), network, today=date(2026, 12, 15))
-    # Another state has no portal to fall back on.
+
+
+def test_the_portal_isnt_tried_in_another_state(network):  # noqa: F811
     vt = {**rhode_island_entry(), "state": "VT"}
     with pytest.raises(archive_only.NoConfig, match="no website"):
         archive_only.detect(vt, FakeClient(portal_feeds("Warren")), network, today=date(2026, 12, 15))
+
+
+def test_a_portal_that_doesnt_answer_gives_no_config(network):  # noqa: F811
+    # Not the town's website in its place: the town waits for the portal.
+    from pipeline.http import FetchError
+    down = [(r"opengov\.sos\.ri\.gov", FetchError("opengov.sos.ri.gov: HTTP 503", 503))]
+    with pytest.raises(archive_only.NoConfig, match="portal couldn't be read.*HTTP 503"):
+        archive_only.detect(rhode_island_entry(website=BASE), FakeClient(down + city_pages()), network,
+                            today=date(2026, 12, 15))
 
 
 def test_the_command_writes_the_list(tmp_path):
