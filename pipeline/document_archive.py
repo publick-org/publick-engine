@@ -119,11 +119,13 @@ A town with no site of its own (pipeline/archive_only.py) runs the same way, fro
 generated config, and a data folder whose meetings store is empty, so every document is the listing pass's and none
 is held. With --archive-only (its entry in its state's list), the run then checks each new source's first documents
 (pipeline/archive_opening.py), writes the check to --verify, and its holdings file counts only the sources that
-passed, so a source whose documents aren't yet known to be the town's isn't listed in a public file.
+passed, so a source whose documents aren't yet known to be the town's isn't listed in a public file. Its listing
+steps that ended ok are read again daily (relist_days()); --relist-now reads them all again tonight, whenever they
+last ran (for a town whose source is known to have news), and leaves a failing step to its wait.
 
 Usage:
     python -m pipeline.document_archive [--town gloucester] [--max-documents N] [--hours H] [--skip-vendors boardbook,a.example,...]
-        [--gate-vendors opengov,...] [--archive-only ENTRY --verify FILE --municipalities CSV...]
+        [--gate-vendors opengov,...] [--archive-only ENTRY --verify FILE --municipalities CSV... [--relist-now]]
 """
 
 from __future__ import annotations
@@ -321,28 +323,30 @@ class ArchiveStore:
         body = utf8(json.dumps(listing, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, LISTING, body, cache_control=MANIFEST_CACHE)
 
-    def read_listing_kept(self, now: datetime) -> dict | str | None:
-        """The store the listing pass's last scratch copy left (archive_listing.kept_meetings()), or None: none yet,
-        a dry run's, or a stale or broken one. archive_listing.UNREADABLE where the bucket couldn't be read: the pass
-        reads from the start tonight, and keeps the store as it is (never a town stopped by it)."""
+    def read_listing_kept(self, now: datetime) -> tuple[dict | str | None, dict]:
+        """The store the listing pass's last scratch copy left and its readers' notes on it
+        (archive_listing.kept_listing()), or (None, {}): none yet, a dry run's, or a stale or broken one.
+        archive_listing.UNREADABLE where the bucket couldn't be read: the pass reads from the start tonight, and
+        keeps the store as it is (never a town stopped by it)."""
         if isinstance(self.storage, DryRunDocuments):
-            return None
+            return None, {}
         try:
             body = self.storage.client.get_object(Bucket=self.storage.bucket,
                                                   Key=self.storage.key(FOLDER, LISTING_KEPT))["Body"].read()
         except Exception as e:
             if "NoSuchKey" in str(e) or "404" in str(e) or "Not Found" in str(e):
-                return None
+                return None, {}
             print(f"::warning::The archive's kept listing store couldn't be read ({e}): the town's listings are "
                   "read from the start tonight, and the store is kept as it was.", flush=True)
-            return archive_listing.UNREADABLE
-        return archive_listing.kept_meetings(body, now)
+            return archive_listing.UNREADABLE, {}
+        return archive_listing.kept_listing(body, now)
 
-    def write_listing_kept(self, meetings: dict, town: str, now: datetime) -> None:
-        """Keep the listing pass's scratch store for the next pass; one that can't be saved is a warning (the next
-        pass reads from the start), never the night's error."""
+    def write_listing_kept(self, meetings: dict, town: str, now: datetime, notes: dict | None = None) -> None:
+        """Keep the listing pass's scratch store, with its readers' notes on it, for the next pass; one that can't
+        be saved is a warning (the next pass reads from the start, or from the store and notes kept before, which
+        are written together), never the night's error."""
         try:
-            self.storage.put(FOLDER, LISTING_KEPT, archive_listing.kept_file(meetings, town, now),
+            self.storage.put(FOLDER, LISTING_KEPT, archive_listing.kept_file(meetings, town, now, notes),
                              cache_control=MANIFEST_CACHE)
         except FetchError as e:
             print(f"::warning::{town}: the listing pass's store couldn't be kept: {e}", flush=True)
@@ -1133,12 +1137,12 @@ def backfill_per_run(settings: dict) -> int:
 def relist_days(settings: dict, store: dict) -> int | None:
     """The days after which the listing pass reads a town's listings again once each step has ended ok
     (archive_listing.step_due): [document_archive] relist_days, a whole number of days from 1; without it,
-    archive_listing.RELIST_DAYS for a town whose data holds no meetings (an archive-only town, whose new documents
-    only the listing pass finds), and None (never) for one whose daily run brings them. Anything else is a
+    archive_listing.ARCHIVE_ONLY_RELIST_DAYS for a town whose data holds no meetings (an archive-only town, whose new
+    documents only the listing pass finds), and None (never) for one whose daily run brings them. Anything else is a
     ValueError, raised before the night's work starts."""
     days = settings.get("relist_days")
     if days is None:
-        return None if store else archive_listing.RELIST_DAYS
+        return None if store else archive_listing.ARCHIVE_ONLY_RELIST_DAYS
     if not isinstance(days, int) or isinstance(days, bool) or days < 1:
         raise ValueError(f"[{TABLE}] relist_days is a whole number of days from 1, not {days!r}.")
     return days
@@ -1730,11 +1734,16 @@ def main() -> int:
                              "its sources' first documents are checked, and its holdings count those that passed")
     parser.add_argument("--verify", type=Path, help="with --archive-only: the check's file, read and written again")
     parser.add_argument("--summary", type=Path, help="also write the run's summary here, as JSON")
+    parser.add_argument("--relist-now", action="store_true",
+                        help="with --archive-only: read again tonight every listing step that ended ok, whenever it "
+                             "last ran (its source has news); a failing step keeps its wait")
     parser.add_argument("--municipalities", type=Path, nargs="*", default=[],
                         help="with --archive-only: every state's municipalities (pipeline/municipalities.py's CSV)")
     args = parser.parse_args()
     if args.archive_only and not (args.verify and args.municipalities):
         parser.error("--archive-only needs --verify and --municipalities")
+    if args.relist_now and not args.archive_only:
+        parser.error("--relist-now is for a town with no site (--archive-only)")
     signal.signal(signal.SIGTERM, stopped)
     try:
         archive_only = json.loads(args.archive_only.read_text(encoding="utf-8")) if args.archive_only else None
@@ -1769,7 +1778,8 @@ def main() -> int:
         try:
             withheld = withheld_shas(config)
             backfill_per_run(config[TABLE])
-            relist = relist_days(config[TABLE], store)
+            # --relist-now: every step that ended ok is due (archive_listing.step_due with 0).
+            relist = 0 if args.relist_now else relist_days(config[TABLE], store)
         except ValueError as e:
             print(f"::error::{config['slug']}: {e}")
             return 1
@@ -1786,10 +1796,11 @@ def main() -> int:
             held = browser_checks.hold(rhythms.load_checks(args.data), now, config["slug"])
             print(f"::group::Listing {config['slug']}'s documents from {since} (pipeline/archive_listing.py)",
                   flush=True)
+            kept, kept_notes = archive.read_listing_kept(now)
             listing = archive_listing.list_documents(
                 args.town, CONFIG_DIR, args.data, config, store, since, now, listing, timeout, skip_vendors, held,
-                kept=archive.read_listing_kept(now), gate=gate, relist_days=relist,
-                keep=lambda meetings: archive.write_listing_kept(meetings, config["slug"], now),
+                kept=kept, kept_notes=kept_notes, gate=gate, relist_days=relist,
+                keep=lambda meetings, notes: archive.write_listing_kept(meetings, config["slug"], now, notes),
                 write=archive.write_listing)
             print("::endgroup::", flush=True)
             for name, step in listing["steps"].items():

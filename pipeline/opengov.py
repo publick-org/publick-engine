@@ -49,6 +49,8 @@ FEEDS = {"upcoming": 1, "completed": 3, "cancelled": 4}
 # "Agenda filed on Oct  8 2026, 03:43PM by ...", "SC Approved - 9.22.2026, Minutes filed on Sep 22 2026, 06:47PM by ..."
 FILE_LINK = re.compile(r"DownloadMeetingFiles\('([^']+)'\)[^>]*>([^<]*)</a>")
 FILED_ON = re.compile(r"filed on ([A-Z][a-z]{2})\s+(\d{1,2}) (\d{4}), (\d{1,2}):(\d{2})\s*([AP]M)", re.I)
+# A feed item's description: "... <br/> Filed on: Nov 30 2026, 01:17PM".
+FEED_FILED_ON = re.compile(r"filed on:\s*([A-Z][a-z]{2})\s+(\d{1,2}) (\d{4}), (\d{1,2}):(\d{2})\s*([AP]M)", re.I)
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 
@@ -195,9 +197,11 @@ def file_url(path: str) -> str:
     return f"{BASE}/Common/DownloadMeetingFiles?FilePath={quote(path, safe='')}"
 
 
-def parse_feed(text: str) -> list[dict]:
+def parse_feed(text: str, filed: bool = False) -> list[dict]:
     """A feed's meetings: id, date, start time, and location, and the body's name where the item gives it (an
-    upcoming meeting's), in the feed's order. An empty feed ("No Upcoming Meetings found.") has none."""
+    upcoming meeting's), in the feed's order. An empty feed ("No Upcoming Meetings found.") has none. With filed,
+    each also has "filed": when its notice was last filed ("2026-11-30T13:17", filed_at()), or None where the item
+    doesn't say: a notice filed again (an amended agenda) changes it."""
     try:
         root = ET.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
     except (ET.ParseError, DefusedXmlException) as e:
@@ -219,7 +223,8 @@ def parse_feed(text: str) -> list[dict]:
         # "Pawtucket School Committee - Ad Hoc Subcommittee - 12/14/2026 06:00 PM": the name is before the last " - ".
         name = normalize((item.findtext("title") or "").rpartition(" - ")[0])
         found.append({"id": int(link.group(1)), "date": when.date().isoformat(), "start_time": when.strftime("%H:%M"),
-                      "location": " ".join(place.split()).strip(" ,"), **({"name": name} if name else {})})
+                      "location": " ".join(place.split()).strip(" ,"), **({"name": name} if name else {}),
+                      **({"filed": filed_at(description, FEED_FILED_ON)} if filed else {})})
     return found
 
 
@@ -229,9 +234,10 @@ def _cell(page: str, label: str) -> str:
     return normalize(re.sub(r"<[^>]+>", " ", found.group(1))) if found else ""
 
 
-def filed_at(label: str) -> str | None:
-    """'Agenda filed on Oct  8 2026, 03:43PM by ...' -> '2026-10-08T15:43'."""
-    found = FILED_ON.search(label)
+def filed_at(label: str, pattern: re.Pattern = FILED_ON) -> str | None:
+    """'Agenda filed on Oct  8 2026, 03:43PM by ...' -> '2026-10-08T15:43' (pattern: FEED_FILED_ON for a feed
+    item's 'Filed on: Oct  8 2026, 03:43PM')."""
+    found = pattern.search(label)
     if not found:
         return None
     month, day, year, hour, minute, half = found.groups()

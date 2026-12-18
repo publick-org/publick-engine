@@ -561,13 +561,16 @@ def read(job: Run) -> dict:
 
 # Its own vendor name: the vendor gate (pipeline/http.py VendorGate) and the archive's held-back vendors know the
 # portal's reader by it, not by a host every vendor-less reader may share. Its ClerkBase dockets are read under it too.
-# In the archive's listing pass (its turn: TURN_STEP_SECONDS): its whole history's feeds, then at most these pages,
-# 5 seconds apart: to place meetings, and for their documents or a look for changes. The pass lists a document
-# without asking for it (http.DOCUMENT_ADDRESS), so documents cost no request there.
+# In the archive's listing pass (its turn: TURN_STEP_SECONDS): its whole history's feeds on a first pass (later
+# passes go on from the history and unread meetings kept with the pass's store: carried_with_store, so only a
+# window and the upcoming feed), then at most these pages, 5 seconds apart: to place meetings, and for their
+# documents or a look for changes. The pass lists a document without asking for it (http.DOCUMENT_ADDRESS), so
+# documents cost no request there.
 TURN_CAPS = {"max_pages_per_run": 15, "max_page_reads_per_run": 20, "max_documents_per_run": 40,
              "max_rechecks_per_run": 5}
 READER = Reader("opengov_meetings", "opengov", "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
                 turn_caps=TURN_CAPS, carried=("not_meetings", "other_bodies", "tries"),
+                carried_with_store=("history", "unread", "looked"),
                 hidden=("not_meetings", "other_bodies", "unread", "history", "tries", "other_body_names", "looked"))
 
 

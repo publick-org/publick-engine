@@ -68,6 +68,10 @@ class Reader:
     # copy starts with no status), so a pass doesn't spend its turn reading again what an earlier one set aside.
     turn_caps: dict[str, int] | None = None
     carried: tuple[str, ...] = ()
+    # The status fields that describe the store it read into (what it has read of its listing, the meetings it
+    # listed but hasn't placed): the listing pass keeps them in its kept store's file, beside the meetings they
+    # describe, so they're carried only with that store and dropped with it.
+    carried_with_store: tuple[str, ...] = ()
 
     @property
     def status_file(self) -> str:

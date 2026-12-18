@@ -511,7 +511,7 @@ def test_a_run_sent_sigterm_saves_what_it_archived_and_exits_143(tmp_path, bucke
     assert len(bucket.manifest("2026")["documents"]) == 3
 
 
-def test_an_archive_only_towns_listing_is_read_again_weekly_and_kept_as_it_goes(tmp_path, bucket, monkeypatch):
+def test_an_archive_only_towns_listing_is_read_again_daily_and_kept_as_it_goes(tmp_path, bucket, monkeypatch):
     config = town(since="2025-01-01")
     monkeypatch.setattr(archive, "load_config", lambda name: config)
     earlier = {"format": archive.archive_listing.FORMAT, "listed_from": "2025-01-01", "steps": {}, "links": []}
@@ -531,8 +531,17 @@ def test_an_archive_only_towns_listing_is_read_again_weekly_and_kept_as_it_goes(
     (tmp_path / "meetings" / "meetings.json").write_text("{}")   # no meetings of its own: no daily run
     monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
     assert archive.main() == 0
-    assert asked == [archive.archive_listing.RELIST_DAYS] and given["relist_days"] == asked[0]
+    assert asked == [archive.archive_listing.ARCHIVE_ONLY_RELIST_DAYS] and given["relist_days"] == asked[0]
     assert given["write"].__func__ is archive.ArchiveStore.write_listing
+    # --relist-now (its source has news): every step that ended ok is due tonight.
+    entry = tmp_path / "entry.json"
+    entry.write_text("{}")
+    monkeypatch.setattr(archive, "open_sources", lambda *args: (None, {}))
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path),
+                                     "--archive-only", str(entry), "--verify", str(tmp_path / "verify.json"),
+                                     "--municipalities", str(tmp_path / "m.csv"), "--relist-now"])
+    assert archive.main() == 0 and asked[-1] == 0 and given["relist_days"] == 0
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path)])
     # A town with a daily run of its own: never again once done, unless its config says.
     files, store = five_agendas()
     monkeypatch.setattr(archive, "vendor_client", lambda *a, **k: Client(files))
@@ -542,11 +551,19 @@ def test_an_archive_only_towns_listing_is_read_again_weekly_and_kept_as_it_goes(
     assert archive.main() == 0 and asked[-1] == 14
 
 
+def test_relist_now_is_only_for_a_town_with_no_site(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["document_archive", "--town", "gloucester", "--data", str(tmp_path),
+                                     "--relist-now"])
+    with pytest.raises(SystemExit) as stopped:
+        archive.main()
+    assert stopped.value.code == 2
+
+
 @pytest.mark.parametrize("value", [0, -1, 1.5, "7", True])
 def test_relist_days_must_be_a_whole_number_of_days(value):
     with pytest.raises(ValueError, match="relist_days"):
         archive.relist_days({"relist_days": value}, {})
-    assert archive.relist_days({}, {}) == archive.archive_listing.RELIST_DAYS
+    assert archive.relist_days({}, {}) == archive.archive_listing.ARCHIVE_ONLY_RELIST_DAYS
     assert archive.relist_days({}, {"1": {}}) is None
     assert archive.relist_days({"relist_days": 3}, {"1": {}}) == 3
 
@@ -2177,10 +2194,14 @@ def test_the_listing_passs_store_is_kept_in_the_archive_and_read_back(tmp_path, 
     config = town(since="2025-01-01")
     store = archive.ArchiveStore(documents.open_documents(config, tmp_path))
     now = datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York"))
-    assert store.read_listing_kept(now) is None
+    assert store.read_listing_kept(now) == (None, {})
     meetings = {"1": meeting("1", "2025-02-03", agenda_url="https://city.example/a1")}
     store.write_listing_kept(meetings, "gloucester", now)
-    assert store.read_listing_kept(now) == meetings
+    assert store.read_listing_kept(now) == (meetings, {})
+    # The readers' notes on the store are kept with it, in the same file.
+    notes = {"opengov_status.json": {"history": {"Foster": {"read": "2026-12-09"}}}}
+    store.write_listing_kept(meetings, "gloucester", now, notes)
+    assert store.read_listing_kept(now) == (meetings, notes)
 
 
 def test_a_kept_listing_store_the_bucket_cant_read_is_kept_as_it_is(tmp_path, bucket, monkeypatch):
@@ -2191,7 +2212,7 @@ def test_a_kept_listing_store_the_bucket_cant_read_is_kept_as_it_is(tmp_path, bu
         raise RuntimeError("SlowDown: please reduce your request rate")
     monkeypatch.setattr(store.storage.client, "get_object", fails)
     assert store.read_listing_kept(datetime(2026, 12, 10, tzinfo=ZoneInfo("America/New_York"))) == \
-        archive.archive_listing.UNREADABLE
+        (archive.archive_listing.UNREADABLE, {})
 
 
 class Gate:

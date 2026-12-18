@@ -368,6 +368,14 @@ def test_upcoming_items_name_their_body():
     assert opengov.parse_feed(titled)[0]["name"] == "Pawtucket School Committee - Ad Hoc Subcommittee"
 
 
+def test_a_feed_item_gives_when_its_notice_was_filed_only_when_asked():
+    upcoming = (FIXTURES / "opengov_town_upcoming.xml").read_text()
+    [item] = opengov.parse_feed(upcoming, filed=True)
+    assert item["filed"] == "2026-12-10T15:54"
+    assert "filed" not in opengov.parse_feed(upcoming)[0]
+    assert {i.get("filed") for i in opengov.parse_feed(FakeOpenGov.feed([(1, "2026-12-14T18:00")]), filed=True)} == {None}
+
+
 def test_windows_split_at_new_year():
     from datetime import date
     assert opengov.windows("completed", date(2026, 12, 13)) == [(date(2026, 11, 22), date(2026, 12, 13))]
