@@ -1,6 +1,7 @@
 """Meetings, agendas and minutes from a CivicPlus Agenda Center (Malden's, saved)."""
 
 import copy
+import json
 import re
 from datetime import date, datetime, timedelta
 
@@ -1175,3 +1176,44 @@ def test_the_agenda_centers_reader_saves_packets(malden, tmp_path):
     assert packets and len(packets) == len(agendas)
     saved = [a for m in load_store(tmp_path).values() for a in m.get("agendas", [])]
     assert saved and all(a["source_url"].endswith("?packet=true") for a in saved)
+
+
+class DeadMinutes(FakeAgendaCenter):
+    """Its minutes for one agenda number are gone: the link answers 404 every time."""
+
+    def get(self, url):
+        if "/Minutes/" in url and url.endswith("-4400"):
+            self.urls.append(url)
+            raise FetchError(f"{url}: HTTP 404")
+        return super().get(url)
+
+
+def test_a_minutes_link_that_always_fails_stops_taking_a_place_in_the_batch(malden, tmp_path):
+    fetch_meetings.run(malden, FakeAgendaCenter(), tmp_path, now=NOW)
+    malden["meetings"]["agenda_center"]["max_minutes_per_run"] = 1
+    dead = f"{BASE}/AgendaCenter/ViewFile/Minutes/_09162026-4400"
+
+    def run_once(client, now):
+        summary = fetch_minutes.run_linked(malden, client, tmp_path, now=now)
+        fetch_minutes.write_status(tmp_path, [summary], now=now)
+        return summary
+
+    # The newest meeting's minutes fail, and fill the batch of one on each run, for as many tries as it has.
+    for _ in range(3):
+        client = DeadMinutes()
+        summary = run_once(client, NOW)
+        assert summary["minutes_added"] == 0 and dead in client.urls
+    status = json.loads((tmp_path / "meetings" / "minutes_status.json").read_text())
+    assert status["failed_files"][dead]["tries"] == 3
+
+    # Then the batch goes to the next meeting, and the dead link is neither tried nor counted waiting.
+    client = DeadMinutes()
+    summary = run_once(client, NOW)
+    assert dead not in client.urls
+    assert summary["minutes_added"] == 1
+    assert summary["minutes_waiting"] == 1
+
+    # A week after its last try it is tried again.
+    client = DeadMinutes()
+    run_once(client, NOW + timedelta(days=8))
+    assert dead in client.urls

@@ -48,7 +48,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import drupal, meeting_reader, wordfile
+from pipeline import drupal, meeting_reader, revize, wordfile
 from pipeline.filelist import title_for
 from pipeline.http import FetchError, Refused
 from pipeline.meeting_reader import Reader, Run, new_names
@@ -123,8 +123,10 @@ def by_ids(client, settings: dict, nids: list[str], tz: ZoneInfo, errors: list) 
 class Saver:
     """Saves a meeting's agendas, counting what it saved."""
 
-    def __init__(self, client, storage, stamp: str):
+    def __init__(self, client, storage, stamp: str, tries: revize.Tries | None = None):
         self.client, self.storage, self.stamp = client, storage, stamp
+        # The files that failed, by address (revize.Tries), kept in the status's failed_files.
+        self.tries = tries or revize.Tries({}, stamp[:10])
         # Documents saved, and downloads tried and typed agendas made, saved or not: a run stops at
         # max_documents_per_run of either, so a host that times out on every file doesn't hold the run for hours.
         self.added = self.changed = self.tried = 0
@@ -147,10 +149,11 @@ class Saver:
         else:
             self.added += 1
 
-    def agenda_file(self, meeting: dict, file: dict, errors: list) -> str:
+    def agenda_file(self, meeting: dict, file: dict, errors: list, last_try: bool = False) -> str:
         """The notice's agenda file, unless the latest saved is from the same address. Returns "saved" (or saved
         before), "unreadable" for a file of a kind that isn't read or one that's gone (HTTP 404, 410), or "failed"
-        for a download that failed otherwise; either is reported in `errors`. A refusal is raised."""
+        for a download that failed otherwise; either is reported in `errors`, and kept in `tries` (on the `last_try`,
+        or for one that isn't read or is gone, as given up). A refusal is raised."""
         docs = meeting.get("agendas", [])
         if docs and docs[-1]["source_url"] == file["url"]:
             return "saved"
@@ -161,7 +164,10 @@ class Saver:
             raise
         except FetchError as e:
             errors.append(str(e))
-            return "unreadable" if isinstance(e, wordfile.Unreadable) or e.status in (404, 410) else "failed"
+            unreadable = isinstance(e, wordfile.Unreadable) or e.status in (404, 410)
+            self.tries.failed(file["url"], e, final=unreadable or last_try)
+            return "unreadable" if unreadable else "failed"
+        self.tries.worked(file["url"])
         self.keep(meeting, content, {"title": file["title"] or file["file"], "source_url": file["url"],
                                      "original_filename": file["file"],
                                      **({"converted_from": converted} if converted else {})})
@@ -204,7 +210,7 @@ def save_agenda(saver: Saver, meeting: dict, notice: dict, errors: list, last_tr
     typed agenda. Returns whether the file's download failed, for the notice to be read again."""
     if meeting["status"] == "cancelled":
         return False
-    outcome = saver.agenda_file(meeting, notice["agenda_file"], errors) if notice["agenda_file"] else None
+    outcome = saver.agenda_file(meeting, notice["agenda_file"], errors, last_try) if notice["agenda_file"] else None
     latest = (meeting.get("agendas") or [None])[-1]
     from_file = latest is not None and latest.get("converted_from") != "html"
     given_up = outcome == "unreadable" or (outcome == "failed" and last_try)
@@ -313,18 +319,20 @@ def read(job: Run) -> dict:
         created += new
         recorded.append((notice, meeting))
 
-    saver, left = Saver(client, job.storage, stamp), Waiting()
+    tries = revize.Tries(previous.get("failed_files"), today)
+    errors += tries.notes
+    saver, left = Saver(client, job.storage, stamp, tries), Waiting()
     for notice, meeting in sorted(recorded, key=lambda x: reading_order(x[0], today), reverse=True):
         nid = notice["nid"]
         if not has_agenda(notice, meeting):
             to_read.pop(nid, None)   # nothing to save: a cancelled meeting, or no agenda posted yet
             continue
-        tries = to_read.get(nid, {}).get("tries", 0)
+        done = to_read.get(nid, {}).get("tries", 0)
         if saver.saved >= limit or saver.tried >= limit:
-            to_read[nid] = {"changed": notice["changed"], "date": notice["date"], "tries": tries}
+            to_read[nid] = {"changed": notice["changed"], "date": notice["date"], "tries": done}
             continue
-        if save_agenda(saver, meeting, notice, errors, last_try=tries + 1 >= FILE_TRIES):
-            to_read[nid] = {"changed": notice["changed"], "date": notice["date"], "tries": tries + 1}
+        if save_agenda(saver, meeting, notice, errors, last_try=done + 1 >= FILE_TRIES):
+            to_read[nid] = {"changed": notice["changed"], "date": notice["date"], "tries": done + 1}
         else:
             to_read.pop(nid, None)
     for entry in to_read.values():
@@ -359,13 +367,15 @@ def read(job: Run) -> dict:
         **new_names("joint_unnamed", {drupal.name_of(m["posted_title"]) for m in recorded_notices(store, keep_from)
                                       if drupal.joint_unnamed(m["posted_title"], settings)}, previous),
         "errors": errors,
+        # Each agenda file that failed, with its tries (revize.Tries): the run record reports those given up.
+        "failed_files": tries.kept(),
         "to_read": to_read,
         "skipped": skipped,
     }
 
 
 READER = Reader("drupal_meetings", "drupal", "The city website's meeting notices", delay=1.5,
-                hidden=("to_read", "skipped"),
+                hidden=("to_read", "skipped", "failed_files"),
                 unplaced=("new_unrecognized", "No listed board for {name!r}"))
 
 

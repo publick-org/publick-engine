@@ -407,6 +407,9 @@ def test_a_failing_file_is_tried_a_few_runs_then_the_typed_agenda_is_taken(tmp_p
     zba = next(m for m in load(tmp_path).values() if m["notice_id"] == ZBA)
     # Its listing in the margin doesn't start its count again; on the last try its typed agenda is taken.
     assert zba["agendas"][-1]["converted_from"] == "html" and ZBA not in status["to_read"]
+    # The file that never downloaded is kept with its tries, for the run record.
+    assert any(e["tries"] >= fetch_drupal_meetings.FILE_TRIES and "/sites/default/files/" in url
+               for url, e in status["failed_files"].items())
 
 
 def test_one_notice_that_cant_be_read_doesnt_stop_the_rest(tmp_path, config):

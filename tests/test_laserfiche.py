@@ -474,8 +474,10 @@ def test_a_refused_download_stops_the_runs_downloads(config, tmp_path):
     assert status["documents_waiting"] > 0 and status["downloads_blocked"] is None
     # Tried on the next runs, FILE_TRIES in all, then left linked.
     for day in (1, 2, 3):
-        fetch_laserfiche_meetings.run(town, FakePortal(refuse=True), tmp_path, now=NOW + timedelta(days=day))
+        status = fetch_laserfiche_meetings.run(town, FakePortal(refuse=True), tmp_path, now=NOW + timedelta(days=day))
     first = client.files[0]
+    # The file that failed each time is kept with its tries, for the run record.
+    assert status["failed_files"][first]["tries"] == fetch_laserfiche_meetings.FILE_TRIES
     later = FakePortal()
     fetch_laserfiche_meetings.run(town, later, tmp_path, now=NOW + timedelta(days=4))
     assert first not in later.files and later.files

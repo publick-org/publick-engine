@@ -2,15 +2,16 @@
 (Manchester's, saved), for a town that collects documents."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from conftest import TZ
 from fakes import FIXTURES, FakeManchester, FakeResponse
 from test_calendars import manchester
 
-from pipeline import civicclerk, fetch_meetings, fetch_minutes, meeting_store
+from pipeline import civicclerk, fetch_meetings, fetch_minutes, meeting_store, revize
 from pipeline.config import load_config
+from pipeline.http import FetchError
 
 API = "https://manchesternh.api.civicclerk.com/v1"
 PORTAL = "https://manchesternh.portal.civicclerk.com"
@@ -169,3 +170,31 @@ def test_city_calendar_documents_off_saves_nothing(config, tmp_path):
     client = FakeManchesterFiles()
     fetch_meetings.run(config, client, tmp_path, now=SEPTEMBER)
     assert not any("/Portals/" in u for u in client.urls)
+
+
+class FakeManchesterMissingFiles(FakeManchesterFiles):
+    """CivicClerk's files answer HTTP 404."""
+
+    def get(self, url):
+        if "GetMeetingFileStream" in url:
+            self.urls.append(url)
+            raise FetchError(f"{url}: HTTP 404", 404)
+        return super().get(url)
+
+
+def test_agendas_that_fail_to_download_are_kept_and_given_up_after_three_runs(config, tmp_path):
+    for run in range(revize.TRIES):
+        status = fetch_meetings.run(config, FakeManchesterMissingFiles(), tmp_path, now=BEFORE + timedelta(hours=6 * run))
+        failing = [u for u in status["failed_files"] if "GetMeetingFileStream" in u]
+        assert failing and all(status["failed_files"][u]["tries"] == run + 1 for u in failing)
+        assert (run + 1 == revize.TRIES) == bool(revize.given_up_files(status["failed_files"]))
+    # Kept in the status file for the next run; none saved.
+    saved = json.loads((tmp_path / "meetings" / "status.json").read_text())["failed_files"]
+    assert saved == status["failed_files"]
+    assert not any(m.get("agendas") for m in meeting_store.load_store(tmp_path).values() if m["id"].startswith("civicclerk-"))
+
+
+def test_an_agenda_that_downloads_again_is_no_longer_kept_as_failed(config, tmp_path):
+    fetch_meetings.run(config, FakeManchesterMissingFiles(), tmp_path, now=BEFORE)
+    status = fetch_meetings.run(config, FakeManchesterFiles(), tmp_path, now=BEFORE + timedelta(hours=6))
+    assert not [u for u in status["failed_files"] if "GetMeetingFileStream" in u]

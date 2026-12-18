@@ -17,7 +17,7 @@ from conftest import TZ
 from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
-from pipeline import build_site, fetch_proudcity_meetings, listing_guard, pdftext, proudcity, wordfile, wordpress
+from pipeline import build_site, fetch_proudcity_meetings, listing_guard, pdftext, proudcity, revize, wordfile, wordpress
 from pipeline.config import load_config
 from pipeline.http import FetchError, Refused
 
@@ -728,6 +728,8 @@ def test_a_file_that_fails_to_download_has_its_page_read_again_a_few_times(confi
         status = fetch_proudcity_meetings.run(config, client, tmp_path, now=NOW.replace(hour=hour))
         assert status["pages_read"] == 1 and list(status["to_read"]) == left
         assert PLANNING_MINUTES not in client.urls   # saved already
+    # Kept with its tries, for the run record; a server error isn't one the record calls a file given up on.
+    assert status["failed_files"][PLANNING_PDF]["tries"] == fetch_proudcity_meetings.FILE_TRIES
     # Given up on, on the last try: the agenda's text is taken in its place.
     assert [a["converted_from"] for a in meeting(tmp_path, "planning-2026-11-10")["agendas"]] == ["html"]
     # Left until the post changes: then read again.
@@ -751,6 +753,8 @@ def test_an_attached_file_thats_gone_is_given_up_at_once(config, tmp_path):
     assert status["errors"] == [f"{PLANNING_PDF}: HTTP 404"] and status["to_read"] == {}
     found = meeting(tmp_path, "planning-2026-11-10")
     assert [a["converted_from"] for a in found["agendas"]] == ["html"] and found["minutes"]
+    # Kept as a file that failed on every try, for the run record (pipeline/document_gaps.py readers_health).
+    assert list(revize.given_up_files(status["failed_files"])) == [PLANNING_PDF]
 
 
 def test_a_refused_file_leaves_the_page_to_read_again(config, tmp_path):
