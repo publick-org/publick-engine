@@ -431,6 +431,32 @@ def opening_state(client, status="opening"):
     client.objects[("coverage", "state/ma.json")] = json.dumps(state).encode()
 
 
+def test_a_source_with_no_answer_yet_leaves_the_town_s_others(tmp_path):
+    waiting = "town/agendas/www.example.gov"
+    client = bucket(**{"switches.json": b"{}",
+                       "verify/ma/2557880.json": json.dumps({
+                           "format": "publick-archive-verify", "version": 1, "geoid": "2557880", "state": "MA",
+                           "at": "2026-12-20T04:00:00Z", "sources": {
+                               SID: {"passed": True, "checked": 5},
+                               waiting: {"passed": None, "checked": 1}}}).encode()})
+    opening_state(client)
+    problems = []
+    job.run("MA", ROWS, {}, lambda url: (holdings(), None), job.Store(client, "coverage"),
+            job.Store(client, "documents"), tmp_path / "out", TODAY, "2025-01-01", problems, 0, "https://files.example")
+    assert problems == []
+    state = json.loads(client.objects[("coverage", "state/ma.json")])
+    assert state["towns"]["2557880"]["sources"][SID]["status"] == "held"
+
+
+def test_a_verify_result_with_no_passed_is_left_out(tmp_path):
+    client = bucket(**{"switches.json": b"{}",
+                       "verify/ma/2557880.json": json.dumps({SID: {"checked": 5}}).encode()})
+    opening_state(client)
+    problems = []
+    job.read_verifications(job.Store(client, "coverage"), "ma", None, {"2557880"}, problems)
+    assert problems and "left out" in problems[0]
+
+
 def test_an_archive_only_source_held_once_verified(tmp_path):
     client = bucket(**{"switches.json": b"{}",
                        "verify/ma/2557880.json": json.dumps({

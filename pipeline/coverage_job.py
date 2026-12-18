@@ -258,9 +258,12 @@ def read_verifications(coverage: Store, st: str, previous: dict | None, observed
             if body.get("version") != VERIFY_VERSION:
                 return key, None, f"is version {body.get('version')}, not {VERIFY_VERSION}"
             at, body = body.get("at"), body.get("sources")
-        if not isinstance(body, dict) or not all(isinstance(v, dict) and isinstance(v.get("passed"), bool)
+        # passed is None for a source with too few documents to answer yet (archive_verify.verify()): kept, and
+        # not held (coverage_state holds only passed true), so it doesn't take the town's other sources with it.
+        if not isinstance(body, dict) or not all(isinstance(v, dict) and "passed" in v
+                                                 and (v["passed"] is None or isinstance(v["passed"], bool))
                                                  for v in body.values()):
-            return key, None, "isn't {source id: result}, each with passed true or false"
+            return key, None, "isn't {source id: result}, each with passed true, false or null"
         return key, {sid: {**v, "at": v.get("at") or at} if at or v.get("at") else v for sid, v in body.items()}, None
     with ThreadPoolExecutor(VERIFY_WORKERS) as pool:
         found = list(pool.map(read, keys))
