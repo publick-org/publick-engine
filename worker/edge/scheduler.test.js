@@ -119,7 +119,7 @@ const dispatches = () => calls.filter((c) => c.method === "POST" && c.url.endsWi
 
 test("dry: says what it would start, and touches neither GitHub nor the secrets", async () => {
   const s = scheduler({ env: { SCHEDULER_MODE: "dry" } });
-  for (const job of ["release", "engine", "daily", "recordings", "archive", "home"]) await s.run({ job, at: AT });
+  for (const job of ["release", "engine", "daily", "recordings", "archive", "coverage", "home"]) await s.run({ job, at: AT });
   assert.equal(calls.length, 0);
   assert.equal(s.asked.secrets, 0);
   assert.match(s.lines[0], /^DRY: would start publick-org\/publick-engine's release\.yml \(release at 2026-12-11 09:05 UTC\)$/);
@@ -134,12 +134,13 @@ test("anything but \"on\" is dry", async () => {
 
 test("starts each job's workflow in its repository", async () => {
   const s = scheduler();
-  for (const job of ["release", "engine", "recordings", "archive"]) await s.run({ job, at: AT });
+  for (const job of ["release", "engine", "recordings", "archive", "coverage"]) await s.run({ job, at: AT });
   assert.deepEqual(dispatches().map((c) => c.url.replace("https://api.github.com/repos/", "")), [
     "publick-org/publick-engine/actions/workflows/release.yml/dispatches",
     "publick-org/publick.org/actions/workflows/engine.yml/dispatches",
     "publick-org/publick.org/actions/workflows/recordings.yml/dispatches",
     "publick-org/publick.org/actions/workflows/archive.yml/dispatches",
+    "publick-org/publick.org/actions/workflows/coverage.yml/dispatches",
   ]);
   assert.deepEqual(dispatches()[0].body, { ref: "main" });
   assert.equal(dispatches()[0].headers.Authorization, "Bearer token");
@@ -362,6 +363,16 @@ test("the archive job starts archive.yml once a night, with its inputs' defaults
   assert.deepEqual(await scheduler({ db, env }).run({ job: "archive", at: "2026-12-11T02:41:00Z" }), { job: "archive", started: false });
   assert.deepEqual(dispatches().map((c) => [c.url.replace("https://api.github.com/repos/", ""), c.body]), [
     ["publick-org/publick.org/actions/workflows/archive.yml/dispatches", { ref: "main" }],
+  ]);
+});
+
+test("the coverage job starts coverage.yml once a night, for every state (its inputs' defaults), and defaults its name", async () => {
+  const db = fakeDb();
+  const env = { COVERAGE_WORKFLOW: undefined };
+  assert.deepEqual(await scheduler({ db, env }).run({ job: "coverage", at: "2026-12-19T04:17:00Z" }), { job: "coverage", started: true });
+  assert.deepEqual(await scheduler({ db, env }).run({ job: "coverage", at: "2026-12-19T04:17:00Z" }), { job: "coverage", started: false });
+  assert.deepEqual(dispatches().map((c) => [c.url.replace("https://api.github.com/repos/", ""), c.body]), [
+    ["publick-org/publick.org/actions/workflows/coverage.yml/dispatches", { ref: "main" }],
   ]);
 });
 
