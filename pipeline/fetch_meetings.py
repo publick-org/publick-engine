@@ -60,11 +60,11 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from pipeline import (agendacenter, civicclerk, civicplus, dnn, documents_missing, filelist, finalsite, ical, identity, legistar,
-                      meeting_sources, primegov, recording_meetings, schedule, wordfile)
+                      meeting_sources, primegov, recording_meetings, revize, schedule, wordfile)
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.files import save_json
-from pipeline.http import DOCUMENTS_MISSING, BrowserCheck, FetchError, RateLimited, Refused, note_failed_source, vendor_client
+from pipeline.http import DOCUMENTS_MISSING, DOWNLOADS_FAILING, BrowserCheck, FetchError, RateLimited, Refused, note_failed_source, vendor_client
 from pipeline.meeting_names import GOVERNING, distinct_words, words
 from pipeline.meeting_reader import errors_since
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, merge, record_change, save_document,
@@ -292,9 +292,10 @@ def fetch_agenda(client, meeting: dict, details: dict, storage, now: str, rechec
             content, converted = wordfile.to_pdf(content), "docx"
         if not content.startswith(b"%PDF"):
             raise FetchError(f"agenda {agenda_id} is not a PDF or a Word (.docx) file")
-    except FetchError:
+    except FetchError as e:
         if versions:
             return
+        e.file_url = details["agenda_url"]   # the file that failed, for the run's failed_files (run())
         raise
     source_url = details["agenda_url"]
     if packets and not converted:
@@ -1348,7 +1349,10 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     previous = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
     # Each calendar's last successful check, kept when a check fails.
     checked = {name: c for name, c in previous.get("calendars", {}).items()}
-    errors, failed = [], []
+    # The agendas that failed to download, by address, from one run to the next (revize.Tries): a file that fails on
+    # every try is reported (downloads_failing), where the run's errors are only warnings.
+    tries = revize.Tries(previous.get("failed_files"), today.isoformat())
+    errors, failed = list(tries.notes), []
     # The calendars whose site refused automated readers this run (a browser check or a network block), with the
     # boards they list: the site's freshness row and notes name them (pipeline/browser_checks.py).
     refused: dict[str, dict] = {}
@@ -1455,6 +1459,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             meeting["checked_at"] = stamp
         except Exception as e:  # one meeting's page doesn't stop the rest, or the save
             errors.append(str(e) if isinstance(e, FetchError) else f"{meeting['id']}: {e!r}")
+            failed_file(tries, e)
         pages += counted.asked > 0
 
     # A past listing's page, read once for the agenda it links, up to max_past_pages (PAST_PAGES) a run, apart
@@ -1501,6 +1506,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             if e.status in (404, 410):
                 meeting["agenda_link_checked"] = stamp
             errors.append(str(e))
+            failed_file(tries, e)
             # A refusal of the reader (a browser check) is never worked around, and a rate limit (or a 429 or 503
             # its retries didn't outlast) is waited out: a calendar with its own limit asks for no more this run.
             if (calendar.past_limit is not None
@@ -1516,6 +1522,16 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
     quiet = quiet_calendars(read, store, today.isoformat())
     for name, found in quiet.items():
         checked[name]["documents_missing"] = found
+    # An agenda saved now has worked, whatever failed before; those that failed on every try are the files that
+    # stopped downloading, judged by the town's own history (documents_missing.downloads_failing()).
+    for document in (d for m in store.values() for d in m.get("agendas", [])):
+        tries.worked(document.get("source_url") or "")
+    try:
+        downloads = documents_missing.downloads_failing(revize.given_up_files(tries.kept()), list(store.values()),
+                                                        today.isoformat())
+    except Exception as e:  # a record it can't judge never costs the run what it read
+        print(f"::warning::Couldn't judge whether the files have stopped downloading: {e!r}")
+        downloads = None
 
     filed: list[str] = []
     renamed = rename(store, town_calendars, aliases, config["town"]["name"], seen, recorded, filed)
@@ -1555,6 +1571,9 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         "agendas_revised": sum(h["field"] == "agenda" and h["at"] == stamp for m in store.values() for h in m.get("history", [])),
         "requests": getattr(client, "request_count", None),
         "errors": errors,
+        # Each agenda that failed to download, with its tries (revize.Tries): the run record reports those given up.
+        "failed_files": tries.kept(),
+        **({"downloads_failing": downloads} if downloads else {}),
         **({"errors_since": failing_since} if failing_since else {}),
         "failed_calendars": failed,
         **({"refused_calendars": refused} if refused else {}),
@@ -1589,6 +1608,13 @@ def quiet_calendars(read: list[Calendar], store: dict, today: str) -> dict[str, 
 
 # The boards a refused calendar is said to list (boards_listed()): those with a meeting from it within this many days.
 REFUSED_BOARDS_DAYS = 365
+
+
+def failed_file(tries: revize.Tries, error: Exception) -> None:
+    """Keep an agenda's failed download (fetch_agenda() names its address) among the run's failed_files."""
+    url = getattr(error, "file_url", None)
+    if url and isinstance(error, FetchError) and not isinstance(error, Refused):
+        tries.failed(url, error)
 
 
 def refused_hosts(error: Exception) -> list[str]:
@@ -1643,6 +1669,10 @@ def main() -> int:
     if status.get("documents_missing"):
         for name, found in status["documents_missing"].items():
             print(f"::error::{name}: {documents_missing.describe(found)}")
+        return 1
+    if status.get("downloads_failing"):
+        note_failed_source("meetings", "the meetings' calendars", kind=DOWNLOADS_FAILING)
+        print(f"::error::The meetings' calendars: {documents_missing.describe_downloads(status['downloads_failing'])}")
         return 1
     return 0
 

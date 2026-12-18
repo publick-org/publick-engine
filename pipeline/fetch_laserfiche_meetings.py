@@ -61,7 +61,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from pipeline import dates, laserfiche, meeting_reader
+from pipeline import dates, laserfiche, meeting_reader, revize
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -407,13 +407,16 @@ def read_copies(client, settings: dict, errors: list) -> dict | None:
 
 def save_documents(client, store: dict, storage, settings: dict, stamp: str, today: date,
                    blocked: dict | None, errors: list, copies: dict | None = None,
-                   viewer_blocked: dict | None = None) -> tuple[dict, Waiting, dict | None, dict | None]:
+                   viewer_blocked: dict | None = None,
+                   tries: revize.Tries | None = None) -> tuple[dict, Waiting, dict | None, dict | None]:
     """Save the meetings' agendas and minutes not saved yet, newest meeting first, up to max_documents_per_run
     files asked for: from the portal, unless download = false or it answered a download with a browser check, and
     otherwise from their copies on the town's website (copies), where it has them, or else from the portal's viewer
     (viewer_text, unless it answered with a browser check: viewer_blocked); one without any is linked only. Returns the
-    counts, what's left, and the browser checks met, the download's and the viewer's, if any was."""
+    counts, what's left, and the browser checks met, the download's and the viewer's, if any was. A download that
+    fails is kept in `tries` (revize.Tries), as given up on its FILE_TRIES-th failure."""
     counts, waiting = {"added": 0, "changed": 0}, Waiting()
+    tries = tries if tries is not None else revize.Tries({}, today.isoformat())
     limit, asked, refused, copies_refused, viewer_refused = settings.get("max_documents_per_run", 60), 0, False, False, False
     portal = settings.get("download", True)
     viewer = bool(settings.get("viewer_text")) and not portal
@@ -451,6 +454,8 @@ def save_documents(client, store: dict, storage, settings: dict, stamp: str, tod
                     why = save_viewer_text(client, meeting, kind, entry_id, storage, settings, stamp, counts)
                     if why:
                         linked[entry_id] = why
+                    else:
+                        tries.worked(laserfiche.viewer_url(settings, entry_id))
                     # An entry whose pages weren't known was given the most it could take; with its pages known now,
                     # what it didn't take is the run's again. (Not after a failed request: how many were made isn't.)
                     budget += needs - (counted + viewer_requests(meeting["entries"][entry_id]))
@@ -464,12 +469,14 @@ def save_documents(client, store: dict, storage, settings: dict, stamp: str, tod
                     errors.append(str(e))
                     entry = meeting["entries"][entry_id]
                     entry["tries"] = entry.get("tries", 0) + 1
+                    tries.failed(laserfiche.viewer_url(settings, entry_id), e, final=entry["tries"] >= FILE_TRIES)
                     if e.status in REFUSED:
                         viewer_refused = True
                         waiting.add(meeting["date"])
                 continue
             try:
                 save_file(client, meeting, kind, entry_id, storage, settings, stamp, counts, copy)
+                tries.worked(copy or laserfiche.file_url(settings, entry_id))
             except BrowserCheck as e:
                 if copy:
                     copies_refused = True
@@ -485,6 +492,7 @@ def save_documents(client, store: dict, storage, settings: dict, stamp: str, tod
                 errors.append(str(e))
                 entry = meeting["entries"][entry_id]
                 entry["tries"] = entry.get("tries", 0) + 1
+                tries.failed(copy or laserfiche.file_url(settings, entry_id), e, final=entry["tries"] >= FILE_TRIES)
                 if e.status in REFUSED:
                     # Asked again on the next run, not now.
                     if copy:
@@ -561,12 +569,14 @@ def read(job: Run) -> dict:
     if viewer_blocked and today.isoformat() >= viewer_blocked["until"]:
         viewer_blocked = None   # likewise: one entry is read from the viewer, to see whether it still checks
     counts, waiting = {"added": 0, "changed": 0}, Waiting()
+    tries = revize.Tries(previous.get("failed_files"), today.isoformat())
+    errors += tries.notes
     # The town's copies, read once a run where it has them: what the portal doesn't give is saved from them.
     copies = read_copies(client, settings, errors)
     from_viewer = settings.get("viewer_text") and not settings.get("download", True) and not viewer_blocked
     if (settings.get("download", True) and not blocked) or copies is not None or from_viewer:
         counts, waiting, blocked, viewer_blocked = save_documents(client, store, job.storage, settings, stamp, today,
-                                                                  blocked, errors, copies, viewer_blocked)
+                                                                  blocked, errors, copies, viewer_blocked, tries)
 
     unrecognized, undated = set(), set()
     for entry in skipped.values():
@@ -597,6 +607,8 @@ def read(job: Run) -> dict:
         "downloads_blocked": blocked,
         "viewer_blocked": viewer_blocked,
         "errors": errors,
+        # Each file that failed, with its tries (revize.Tries): the run record reports those given up.
+        "failed_files": tries.kept(),
         # Listings cut short by max_pages_per_run: where each stopped, and where it was to stop.
         "backlog": backlog,
         # Entries whose names give no date or no board, read again each run.
@@ -606,7 +618,7 @@ def read(job: Run) -> dict:
 
 
 READER = Reader("laserfiche_meetings", "laserfiche", "The town's Laserfiche repository", delay=2.0,
-                timeout=90.0, shared_pace=True, hidden=("skipped",),
+                timeout=90.0, shared_pace=True, hidden=("skipped", "failed_files"),
                 unplaced=("new_unrecognized", "No listed board for {name!r}"))
 
 

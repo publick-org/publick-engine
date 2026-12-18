@@ -69,7 +69,7 @@ from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-from pipeline import dates, finalsite, listing_guard, meeting_reader, proudcity, wordfile, wordpress
+from pipeline import dates, finalsite, listing_guard, meeting_reader, proudcity, revize, wordfile, wordpress
 from pipeline.meeting_reader import Reader, Run, new_names
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -120,8 +120,10 @@ def new_meeting(store: dict, post: dict, found: dict, info: dict, settings: dict
 class Saver:
     """Saves a meeting's agendas and minutes, counting what it saved."""
 
-    def __init__(self, client, storage, settings: dict, stamp: str):
+    def __init__(self, client, storage, settings: dict, stamp: str, tries: revize.Tries | None = None):
         self.client, self.storage, self.settings, self.stamp = client, storage, settings, stamp
+        # The files that failed, by address (revize.Tries), kept in the status's failed_files.
+        self.tries = tries or revize.Tries({}, stamp[:10])
         self.added = self.changed = 0
 
     @property
@@ -151,11 +153,12 @@ class Saver:
         # A Google Doc or Drive file that isn't shared publicly answers with a sign-in page: an error.
         return wordfile.as_pdf(self.client.get(url).content, url)
 
-    def site_file(self, meeting: dict, kind: str, file: dict, errors: list) -> str:
+    def site_file(self, meeting: dict, kind: str, file: dict, errors: list, last_try: bool = False) -> str:
         """An attached file of the meeting's page, unless the latest saved is from the same address. Returns
         "saved" (or saved before), "unreadable" for a file of a kind that isn't read (an old Word .doc) or one
         that's gone (HTTP 404, 410), or "failed" for a download that failed otherwise; either of those is
-        reported in `errors`, and not saved. A refusal (pipeline/http.py Refused) is raised."""
+        reported in `errors` and kept in `tries` (as given up on the `last_try`, or for a file that isn't read or is
+        gone), and not saved. A refusal (pipeline/http.py Refused) is raised."""
         field = "agendas" if kind == "agenda" else "minutes"
         docs = meeting.get(field, [])
         if docs and docs[-1]["source_url"] == file["url"]:
@@ -167,7 +170,10 @@ class Saver:
         except FetchError as e:
             # A file of a kind that isn't read, or gone, is the same next time; a failed download may not fail again.
             errors.append(str(e))
-            return "unreadable" if isinstance(e, wordfile.Unreadable) or e.status in (404, 410) else "failed"
+            unreadable = isinstance(e, wordfile.Unreadable) or e.status in (404, 410)
+            self.tries.failed(file["url"], e, final=unreadable or last_try)
+            return "unreadable" if unreadable else "failed"
+        self.tries.worked(file["url"])
         self.keep(meeting, kind, content, {
             "key": f"{proudcity.SOURCE}-{meeting['post_id']}", "title": file["file"], "source_url": file["url"],
             "original_filename": file["file"], **({"converted_from": converted} if converted else {})})
@@ -252,7 +258,7 @@ def read_page(client, store: dict, post: dict, settings: dict, saver: Saver, pen
 
     files = []
     if info["status"] != "cancelled":
-        agenda = saver.site_file(meeting, "agenda", found["agenda_file"], errors) if found["agenda_file"] else None
+        agenda = saver.site_file(meeting, "agenda", found["agenda_file"], errors, last_try) if found["agenda_file"] else None
         files.append(agenda)
         latest = (meeting.get("agendas") or [None])[-1]
         from_file = latest is not None and latest.get("converted_from") != "html"
@@ -264,7 +270,7 @@ def read_page(client, store: dict, post: dict, settings: dict, saver: Saver, pen
             saver.agenda_text(meeting, found["agenda_text"], post["link"])
     if settings.get("minutes", True):
         if found["minutes_file"]:
-            files.append(saver.site_file(meeting, "minutes", found["minutes_file"], errors))
+            files.append(saver.site_file(meeting, "minutes", found["minutes_file"], errors, last_try))
         for linked in found["linked_minutes"]:
             # exclude_pattern leaves out minutes of what isn't a board's meeting ("Executive Session Minutes").
             if linked["date"] < found["date"] and not proudcity.excluded(linked["label"], settings):
@@ -334,11 +340,13 @@ def attach_linked(store: dict, pending: dict, saver: Saver, limit: int, since: s
             continue
         try:
             saver.linked_minutes(meeting, url, link["linked_from"])
+            saver.tries.worked(url)
         except FetchError as e:
             # Tried again on the next runs, a few times: a timeout passes, a Doc not shared publicly may not. A file
             # of a kind that isn't read (an old Word .doc) isn't tried again.
             errors.append(str(e))
             link["tries"] = link.get("tries", 0) + 1
+            saver.tries.failed(url, e, final=link["tries"] >= LINKED_TRIES or isinstance(e, wordfile.Unreadable))
             if link["tries"] < LINKED_TRIES and not isinstance(e, wordfile.Unreadable):
                 continue
         del pending[url]
@@ -401,7 +409,8 @@ def read(job: Run) -> dict:
                            if not proudcity.excluded(p["title"], settings)})
 
     pending = dict(previous.get("linked_minutes", {}))
-    saver, errors, read, created, waiting = Saver(client, storage, settings, stamp), [], 0, 0, Waiting()
+    tries = revize.Tries(previous.get("failed_files"), today)
+    saver, errors, read, created, waiting = Saver(client, storage, settings, stamp, tries), list(tries.notes), 0, 0, Waiting()
     limit, page_limit = settings.get("max_documents_per_run", 60), settings.get("max_pages_per_run", 100)
     # Newest meeting first, by its title's date, or when it was changed for a title without one.
     for post in sorted(to_read.values(), key=lambda p: reading_order(p, today), reverse=True):
@@ -456,6 +465,8 @@ def read(job: Run) -> dict:
         # Minutes a packet links for a meeting not recorded: a board bodies doesn't name, or a meeting not read yet.
         "linked_minutes_unmatched": unmatched,
         "errors": errors,
+        # Each file that failed, with its tries (revize.Tries): the run record reports those given up.
+        "failed_files": tries.kept(),
         "to_read": to_read,
         "skipped": skipped,
         "linked_minutes": pending,
@@ -468,7 +479,7 @@ def read(job: Run) -> dict:
 
 
 READER = Reader("proudcity_meetings", "proudcity", "The city website's meetings", delay=2.0,
-                hidden=("to_read", "skipped", "linked_minutes"),
+                hidden=("to_read", "skipped", "linked_minutes", "failed_files"),
                 unplaced=("new_unrecognized", "No listed board for {name!r}"))
 
 

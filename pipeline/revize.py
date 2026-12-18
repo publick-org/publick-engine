@@ -656,13 +656,16 @@ class Tries:
         entry = self.entries.get(url)
         return bool(entry and entry["tries"] >= TRIES)
 
-    def failed(self, url: str, error: FetchError, file: bool = True) -> None:
+    def failed(self, url: str, error: FetchError, file: bool = True, final: bool = False) -> None:
         """Count a failed try, and keep what kind it was. Only a file can be gone for good: one of a kind that isn't
         read at once, one that answered 404 or 410 once it has failed its tries. A board's page or a detail page,
         given up, is always tried again a week on (the calendar's one request isn't counted here: it fails its run
-        every day it fails)."""
+        every day it fails). A `final` failure is the reader's last try of the address by its own count (a reader
+        that counts tries by notice or entry, not by address), so the address counts as having failed its tries."""
         before = self.entries.get(url)
         tries = (before or {"tries": 0})["tries"] + 1
+        if final:
+            tries = max(tries, TRIES)
         gone = file and (isinstance(error, wordfile.Unreadable)
                          or (error.status in (404, 410) and tries >= TRIES))
         self.entries[url] = {"tries": TRIES if gone else tries, "last": self.today, "gone": gone, "seen": self.today,

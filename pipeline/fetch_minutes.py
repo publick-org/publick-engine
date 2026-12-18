@@ -33,6 +33,11 @@ saved), newest first. What it leaves for a later run is
 counted in data/meetings/minutes_status.json, as "minutes_waiting" and
 "agendas_waiting" (pipeline.waiting).
 
+A file that fails to download is kept in the status's failed_files (pipeline/revize.py Tries), by address. One that
+has failed TRIES times in a row isn't asked for again until RETRY_GIVEN_UP_DAYS after its last try (for good, once
+it's gone: HTTP 404, 410), so a link that always fails doesn't take a place in each run's batch, nor count among
+the minutes waiting; it's reported where files given up stop the files from downloading (downloads_failing).
+
 Usage:
     python -m pipeline.fetch_minutes [--town gloucester]
 """
@@ -47,14 +52,14 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from pipeline import civicplus, meeting_status, packets, wordfile
+from pipeline import civicplus, documents_missing, meeting_status, packets, revize, wordfile
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import open_documents
 from pipeline.fetch_meetings import fetch_agenda, normalize_body
 from pipeline.files import save_json
 from pipeline.meeting_store import (add_document, load_store, meetings_dir, record_change, save_document, save_store,
                                     slugify, unique_slug)
-from pipeline.http import BrowserCheck, FetchError, Refused, vendor_client
+from pipeline.http import DOWNLOADS_FAILING, BrowserCheck, FetchError, Refused, note_failed_source, vendor_client
 from pipeline.waiting import Waiting
 
 
@@ -106,6 +111,15 @@ def new_meeting_from_archive(store: dict, item: dict, body: str, stamp: str) -> 
     return meeting
 
 
+def failed_tries(data_dir: Path, today: str) -> revize.Tries:
+    """The addresses that failed in the last run (minutes_status.json's failed_files), to go on counting."""
+    try:
+        last = json.loads((meetings_dir(data_dir) / STATUS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    return revize.Tries(last.get("failed_files") if isinstance(last, dict) else None, today)
+
+
 def download_document(client, item: dict, storage, stamp: str) -> dict:
     """Download a minutes file, save it as a PDF (a Word file as a PDF of its text), and return its record."""
     response = client.get(item["url"])
@@ -122,10 +136,12 @@ def download_document(client, item: dict, storage, stamp: str) -> dict:
                          **({"converted_from": converted} if converted else {}))
 
 
-def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+def run(config: dict, client, data_dir: Path, now: datetime | None = None, tries: revize.Tries | None = None) -> dict:
     tz = ZoneInfo(config["site"]["timezone"])
     now = now or datetime.now(tz)
     stamp = now.isoformat(timespec="seconds")
+    # The files that failed to download, by address, kept from run to run (`tries`, shared with run_linked()).
+    tries = tries if tries is not None else failed_tries(data_dir, now.date().isoformat())
     settings = config["archive"]
     # The Archive Center's site: [archive] base_url where [meetings] names none (a town whose other reader is a
     # portal), else [meetings]'.
@@ -150,11 +166,16 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
         for item in collection["items"]:
             if not item["date"] or item["date"] < since or item["id"] in known:
                 continue
+            tries.seen(item["url"])
+            if tries.given_up(item["url"]):
+                continue   # failed every try: asked for again a week after its last (revize.Tries)
             try:
                 doc = download_document(client, item, storage, stamp)
             except FetchError as e:
                 errors.append(str(e))
+                tries.failed(item["url"], e)
                 continue
+            tries.worked(item["url"])
             meeting = find_meeting(store, body, item["date"], item["title"], ambiguous)
             if meeting is None:
                 meeting = new_meeting_from_archive(store, item, body, stamp)
@@ -163,14 +184,15 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None) -> di
             known.add(item["id"])
             added += 1
 
-    agendas = save_agendas(config, client, collections, store, storage, stamp, errors) if settings.get("agendas_since") else {}
+    agendas = save_agendas(config, client, collections, store, storage, stamp, errors, tries) if settings.get("agendas_since") else {}
     packets_found = attach_packets(config, collections, store, str(settings.get("agendas_since") or since))
     save_store(data_dir, store, config)
     return {"minutes_added": added, "meetings_created": created, "meetings_redated": redated, **agendas, **read,
             # The packets the collections list apart from the agendas (pipeline/packets.py), and those skipped.
             "packets": packets_found,
             # Minutes that more than one meeting of their board that day could go with: check these by hand.
-            "ambiguous_minutes": ambiguous, "errors": errors}
+            "ambiguous_minutes": ambiguous, "errors": errors + tries.notes,
+            **({"failed_files": tries.kept()} if tries.kept() else {})}
 
 
 # How many collections a run reads in full ([archive] max_collections_per_run): none in a daily run, whose window
@@ -334,7 +356,7 @@ def posted_number(agenda: dict) -> int | None:
 
 
 def save_agendas(config: dict, client, collections: list[dict], store: dict, storage, stamp: str,
-                 errors: list[str]) -> dict:
+                 errors: list[str], tries: revize.Tries | None = None) -> dict:
     """Save the agenda collections' agendas dated on or after [archive] agendas_since, each as the
     agenda of its board's recorded meeting that day (archive_meeting), unless another source posted that
     meeting's agenda (posted_elsewhere, which holds when that source was recorded first: a town's daily run
@@ -347,6 +369,7 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
     The items are read in the order they were posted, so an agenda revised under a new number is the
     meeting's latest, and an older posting read afterwards isn't saved over it; one replaced under its own
     number is downloaded again in the days before the meeting (fetch_agenda's recheck)."""
+    tries = tries if tries is not None else revize.Tries({}, stamp[:10])
     settings = config["archive"]
     since = str(settings["agendas_since"])
     exclude = re.compile(settings["agenda_exclude"], re.I) if settings.get("agenda_exclude") else None
@@ -383,8 +406,11 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
         return not numbers or max(numbers) < int(item["id"])
 
     saved = {posted_number(a) for m in store.values() for a in m.get("agendas", [])}
-    new = sorted((w for w in wanted if int(w[0]["id"]) not in saved and to_save(*w)), key=lambda w: int(w[0]["id"]),
-                 reverse=True)
+    for item, _ in wanted:
+        tries.seen(item["url"])
+    # An agenda that failed every try waits a week after its last (revize.Tries), not taking a place in each batch.
+    new = sorted((w for w in wanted if int(w[0]["id"]) not in saved and not tries.given_up(w[0]["url"]) and to_save(*w)),
+                 key=lambda w: int(w[0]["id"]), reverse=True)
     batch = new[:settings.get("max_agendas_per_run", DEFAULT_MAX_AGENDAS_PER_RUN)]
     chosen = {w[0]["id"] for w in batch}
     left = Waiting()
@@ -397,6 +423,8 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
             continue
         meeting = archive_meeting(store, body, item["date"], item["title"])
         details = {"agenda_id": item["id"], "agenda_url": item["url"]}
+        if tries.given_up(item["url"]):
+            continue
         try:
             if meeting is None:
                 pending = new_meeting_from_archive({}, item, body, stamp)
@@ -408,6 +436,7 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
                 store[pending["id"]] = pending
                 created += 1
                 added += 1
+                tries.worked(item["url"])
                 continue
             numbers = [n for n in map(posted_number, meeting.get("agendas", [])) if n is not None]
             if numbers and max(numbers) > int(item["id"]):
@@ -415,8 +444,11 @@ def save_agendas(config: dict, client, collections: list[dict], store: dict, sto
             before = len(meeting.get("agendas", []))
             fetch_agenda(client, meeting, details, storage, stamp, recheck=True)
             added += len(meeting.get("agendas", [])) > before
+            tries.worked(item["url"])
         except FetchError as e:
             errors.append(str(e))
+            if getattr(e, "file_url", None) == item["url"]:
+                tries.failed(item["url"], e)
     return {"agendas_added": added, **left.status("agendas"), "meetings_created_from_agendas": created,
             "meetings_cancelled_from_agendas": marked, "agenda_items_undated": undated}
 
@@ -427,14 +459,17 @@ LINKED = {"agendacenter": "agenda_center", "civicclerk": "civicclerk", "legistar
           "filelist": "file_list"}
 
 
-def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None) -> dict:
+def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None,
+               tries: revize.Tries | None = None) -> dict:
     """Download the minutes that Agenda Center, CivicClerk, Legistar, PrimeGov and file list meetings link to,
     for meetings since each source's `since`, newest first, up to
     max_minutes_per_run (default 60) per source a run. Minutes republished under
-    a new number replace the old ones, and the change is recorded."""
+    a new number replace the old ones, and the change is recorded. A link that failed every try (`tries`,
+    revize.Tries) isn't in the batch, nor counted waiting, until a week after its last try."""
     tz = ZoneInfo(config["site"]["timezone"])
     now = now or datetime.now(tz)
     stamp = now.isoformat(timespec="seconds")
+    tries = tries if tries is not None else failed_tries(data_dir, now.date().isoformat())
     tables = {source: config["meetings"][table] for source, table in LINKED.items() if table in config["meetings"]}
     store = load_store(data_dir)
     storage = open_documents(config, data_dir)
@@ -449,6 +484,10 @@ def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None
                           and m["date"] >= settings["since"]
                           and minutes_id(m) not in {d["id"] for d in m.get("minutes", [])}),
                          key=lambda m: m["date"], reverse=True)
+        for meeting in waiting:
+            tries.seen(meeting["minutes_url"])
+        # A link that fails on every try would take a place in each run's batch, and keep the count above 0.
+        waiting = [m for m in waiting if not tries.given_up(m["minutes_url"])]
         # The first run can find months of minutes; the rest come on later runs.
         batch = waiting[:settings.get("max_minutes_per_run", 60)]
         for meeting in batch:
@@ -458,13 +497,16 @@ def run_linked(config: dict, client, data_dir: Path, now: datetime | None = None
                 doc = download_document(client, item, storage, stamp)
             except FetchError as e:
                 errors.append(str(e))
+                tries.failed(item["url"], e)
                 continue
+            tries.worked(item["url"])
             add_document(meeting, "minutes", "minutes", doc, stamp)
             added += 1
         for meeting in waiting[len(batch):]:
             left.add(meeting["date"])
     save_store(data_dir, store, config)
-    return {"minutes_added": added, **left.status("minutes"), "errors": errors}
+    return {"minutes_added": added, **left.status("minutes"), "errors": errors + tries.notes,
+            **({"failed_files": tries.kept()} if tries.kept() else {})}
 
 
 def main() -> int:
@@ -482,9 +524,11 @@ def main() -> int:
         return 0
     client = vendor_client(None, config["site"]["user_agent"], settings=config["meetings"], delay=3.0)
     summaries, failed = [], False
+    # The files that failed to download, kept from run to run: both readers count on the same record.
+    tries = failed_tries(args.data, datetime.now(ZoneInfo(config["site"]["timezone"])).date().isoformat())
     if "archive" in config:
         try:
-            summaries.append(run(config, client, args.data))
+            summaries.append(run(config, client, args.data, tries=tries))
         except FetchError as e:
             print(f"::error::Archive Center could not be fetched: {e}")
             failed = True
@@ -496,18 +540,33 @@ def main() -> int:
             last = last if isinstance(last, dict) else {}
             waiting = last.get("agendas_waiting") if isinstance(last.get("agendas_waiting"), int) else 0
             summaries.append({"agendas_waiting": waiting, "waiting_newest": last.get("agendas_newest") if waiting else None,
-                              "incomplete": True, "errors": [f"Archive Center could not be fetched: {e}"]})
+                              "incomplete": True, "errors": [f"Archive Center could not be fetched: {e}"],
+                              "failed_files": tries.kept()})
     # A collection page that couldn't be read fails the run (read_collections), its minutes saved all the same.
     failed = failed or any(s.get("collections_failed") for s in summaries)
     if linked:
-        summaries.append(run_linked(config, client, args.data))
-    write_status(args.data, summaries)
+        summaries.append(run_linked(config, client, args.data, tries=tries))
+    status = write_status(args.data, summaries)
+    # The files given up on, against the town's own record of what it saves (documents_missing.downloads_failing()).
+    try:
+        downloads = documents_missing.downloads_failing(revize.given_up_files(status["failed_files"]),
+                                                        list(load_store(args.data).values()), tries.today)
+    except Exception as e:  # a record it can't judge never costs the run what it read
+        print(f"::warning::Couldn't judge whether the files have stopped downloading: {e!r}")
+        downloads = None
+    if downloads:
+        status["downloads_failing"] = downloads
+        save_json(status_path, status)
     for summary in summaries:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps({k: v for k, v in summary.items() if k != "failed_files"}, indent=2))
         for note in summary.get("ambiguous_minutes", []):
             print(f"::warning::Minutes that more than one meeting could go with: {note}")
         for error in summary["errors"]:
             print(f"::warning::{error}")
+    if downloads:
+        note_failed_source("meetings", "the minutes' files", kind=DOWNLOADS_FAILING)
+        print(f"::error::The minutes' files: {documents_missing.describe_downloads(downloads)}")
+        failed = True
     return 1 if failed else 0
 
 
@@ -530,6 +589,8 @@ def write_status(data_dir: Path, summaries: list[dict], now: datetime | None = N
         "complete": not any(s.get("incomplete") for s in summaries),
         "ambiguous_minutes": [a for s in summaries for a in s.get("ambiguous_minutes", [])],
         "errors": [e for s in summaries for e in s["errors"]],
+        # The files that failed to download, with their tries (revize.Tries): the run record reports those given up.
+        "failed_files": {url: entry for s in summaries for url, entry in s.get("failed_files", {}).items()},
     }
     save_json(meetings_dir(data_dir) / STATUS_FILE, status)
     return status

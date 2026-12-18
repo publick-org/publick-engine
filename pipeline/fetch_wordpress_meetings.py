@@ -49,7 +49,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from pipeline import htmlfile, listing_guard, meeting_reader, tribe, wordfile, wordpress, wpdocs
+from pipeline import htmlfile, listing_guard, meeting_reader, revize, tribe, wordfile, wordpress, wpdocs
 from pipeline.meeting_reader import Reader, Run
 from pipeline.meeting_store import (add_document, merge, save_document, slugify,
                                     unique_slug)
@@ -153,8 +153,10 @@ def mark_gone(store: dict, listed: set, today: str, until: str, stamp: str, list
 class Saver:
     """Saves meetings' agendas and minutes from the library's documents, counting what it saved."""
 
-    def __init__(self, client, storage, settings: dict, stamp: str):
+    def __init__(self, client, storage, settings: dict, stamp: str, tries: revize.Tries | None = None):
         self.client, self.storage, self.settings, self.stamp = client, storage, settings, stamp
+        # The files that failed, by address (revize.Tries), kept in the status's failed_files.
+        self.tries = tries or revize.Tries({}, stamp[:10])
         self.added = self.changed = 0
 
     @property
@@ -320,12 +322,18 @@ def read_documents(client, store: dict, settings: dict, previous: dict, saver: S
             to_read[doc["id"]] = {"tries": tries.get(doc["id"], 0)}
             waiting.add(meeting["date"])
             continue
+        # Its file's address, or its page's for a document that's text or whose file isn't listed: only a file's
+        # failure is a download's (revize.given_up_files).
+        file_url = file_urls.get(doc["media_id"]) if doc["media_id"] else None
+        address = file_url or doc["link"]
         try:
             saver.document(meeting, doc, file_urls)
+            saver.tries.worked(address)
         except FetchError as e:
             stop_if_refused(e)
             errors.append(str(e))
             failed = tries.get(doc["id"], 0) + 1
+            saver.tries.failed(address, e, file=bool(file_url), final=failed >= TRIES)
             if failed < TRIES:
                 to_read[doc["id"]] = {"tries": failed}
                 continue
@@ -381,8 +389,9 @@ def read(job: Run) -> dict:
     listings.read(settings["site_url"], sum(1 for i in found["listed"] if store[i]["date"] >= max(since, recent)))
     mark_gone(store, found["listed"], max(today, start), until, stamp, listings, settings["site_url"])
 
-    errors, waiting = [], Waiting()
-    saver = Saver(client, storage, settings, stamp)
+    tries = revize.Tries(previous.get("failed_files"), today)
+    errors, waiting = list(tries.notes), Waiting()
+    saver = Saver(client, storage, settings, stamp, tries)
     documents, documents_error = {}, None
     if "documents" in settings:
         try:
@@ -418,6 +427,8 @@ def read(job: Run) -> dict:
         # Names filed under their category's board without naming it: [wordpress_meetings.bodies] can name them.
         "filed_by_category": dict(sorted(found["by_category"].items())),
         "errors": errors,
+        # Each file that failed, with its tries (revize.Tries): the run record reports those given up.
+        "failed_files": tries.kept(),
         **listings.status(),
         "documents_listed_at": documents.get("documents_listed_at"),
         # Documents whose meeting isn't recorded, by post id: read again once it is.
@@ -446,7 +457,7 @@ def document_warnings(status: dict) -> list[str]:
 
 
 READER = Reader("wordpress_meetings", "wordpress", "The city website's meetings", delay=2.0, shared_pace=True,
-                hidden=("to_read", "unmatched"),
+                hidden=("to_read", "unmatched", "failed_files"),
                 unplaced=("new_unlisted_categories", "An event category not in [wordpress_meetings.categories]: {name!r}"),
                 warnings=document_warnings,
                 errors=lambda status: [e for e in status["errors"] if e != status["documents_error"]],

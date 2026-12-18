@@ -15,7 +15,7 @@ from fakes import FIXTURES, FakeResponse, convert_with_another_fpdf2
 from test_wordfile import docx, p
 
 from pipeline import fetch_wordpress_meetings as fetch
-from pipeline import htmlfile, meeting_reader, meeting_sources, pdftext, proudcity, tribe, wpdocs
+from pipeline import htmlfile, meeting_reader, meeting_sources, pdftext, proudcity, revize, tribe, wpdocs
 from pipeline.config import load_config
 from pipeline.http import BrowserCheck, FetchError
 
@@ -518,6 +518,9 @@ def test_a_failing_documents_tries_are_kept_when_it_is_listed_again(config, tmp_
     assert status["to_read"] == {"90607": {"tries": 2}}
     status, _, _ = run(config, tmp_path, Failing(documents=docs), now=NOW.replace(day=19))
     assert status["to_read"] == {}
+    # Given up on, the file is kept as one that failed on every try, for the run record.
+    (url,) = status["failed_files"]
+    assert url.endswith("School_Agenda_111726.pdf") and list(revize.given_up_files(status["failed_files"])) == [url]
 
 
 def test_main_reports_and_stops(config, tmp_path, monkeypatch, capsys):
@@ -626,3 +629,21 @@ def test_the_config_is_checked(change, message):
     with pytest.raises(SystemExit, match=message):
         tribe.check({"slug": "brockton", "wordpress_meetings": settings})
     tribe.check({"slug": "brockton", "wordpress_meetings": copy.deepcopy(SETTINGS)})
+
+
+def test_a_document_whose_file_isnt_listed_isnt_a_failed_download(config, tmp_path):
+    class Unlisted(FakeSite):
+        def get(self, url):
+            response = super().get(url)
+            if urlsplit(url).path == "/wp-json/wp/v2/media":
+                media = [m for m in json.loads(response.content) if m["id"] != 90609]
+                return FakeResponse(json.dumps(media).encode(), response.headers)
+            return response
+    docs = saved("documents")
+    for day in (17, 18, 19):
+        next(d for d in docs if d["id"] == 90607)["modified"] = f"2026-11-{day}T09:00:00"
+        status, _, _ = run(config, tmp_path, Unlisted(documents=docs), now=NOW.replace(day=day))
+    # Given up on: kept against its page, as a page's failure, so it doesn't say the site's files stopped downloading.
+    assert status["to_read"] == {}
+    (url,) = status["failed_files"]
+    assert status["failed_files"][url]["file"] is False and revize.given_up_files(status["failed_files"]) == {}
