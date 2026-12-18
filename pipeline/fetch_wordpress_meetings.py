@@ -322,8 +322,10 @@ def read_documents(client, store: dict, settings: dict, previous: dict, saver: S
             to_read[doc["id"]] = {"tries": tries.get(doc["id"], 0)}
             waiting.add(meeting["date"])
             continue
-        # Its file's address, or its page's for a document that's text.
-        address = (file_urls.get(doc["media_id"]) if doc["media_id"] else None) or doc["link"]
+        # Its file's address, or its page's for a document that's text or whose file isn't listed: only a file's
+        # failure is a download's (revize.given_up_files).
+        file_url = file_urls.get(doc["media_id"]) if doc["media_id"] else None
+        address = file_url or doc["link"]
         try:
             saver.document(meeting, doc, file_urls)
             saver.tries.worked(address)
@@ -331,7 +333,7 @@ def read_documents(client, store: dict, settings: dict, previous: dict, saver: S
             stop_if_refused(e)
             errors.append(str(e))
             failed = tries.get(doc["id"], 0) + 1
-            saver.tries.failed(address, e, final=failed >= TRIES)
+            saver.tries.failed(address, e, file=bool(file_url), final=failed >= TRIES)
             if failed < TRIES:
                 to_read[doc["id"]] = {"tries": failed}
                 continue

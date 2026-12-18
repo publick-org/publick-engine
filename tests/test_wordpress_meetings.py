@@ -629,3 +629,21 @@ def test_the_config_is_checked(change, message):
     with pytest.raises(SystemExit, match=message):
         tribe.check({"slug": "brockton", "wordpress_meetings": settings})
     tribe.check({"slug": "brockton", "wordpress_meetings": copy.deepcopy(SETTINGS)})
+
+
+def test_a_document_whose_file_isnt_listed_isnt_a_failed_download(config, tmp_path):
+    class Unlisted(FakeSite):
+        def get(self, url):
+            response = super().get(url)
+            if urlsplit(url).path == "/wp-json/wp/v2/media":
+                media = [m for m in json.loads(response.content) if m["id"] != 90609]
+                return FakeResponse(json.dumps(media).encode(), response.headers)
+            return response
+    docs = saved("documents")
+    for day in (17, 18, 19):
+        next(d for d in docs if d["id"] == 90607)["modified"] = f"2026-11-{day}T09:00:00"
+        status, _, _ = run(config, tmp_path, Unlisted(documents=docs), now=NOW.replace(day=day))
+    # Given up on: kept against its page, as a page's failure, so it doesn't say the site's files stopped downloading.
+    assert status["to_read"] == {}
+    (url,) = status["failed_files"]
+    assert status["failed_files"][url]["file"] is False and revize.given_up_files(status["failed_files"]) == {}
