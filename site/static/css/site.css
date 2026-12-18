@@ -345,8 +345,10 @@ details.more-meetings { margin: 0; border-top: 0; border-bottom: 1px solid var(-
 /* The column fits the longest time, "12:00 PM" ("12:00 p. m." in Spanish), with room to spare;
    "time to be announced" may wrap. */
 :lang(es) .meeting-item { grid-template-columns: 6.75rem 1fr; }
+/* An item's meetings across years (item_thread.html) give the year: "May 28, 2027" is the widest, in both languages. */
+.meeting-list-years .meeting-item { grid-template-columns: 7.75rem 1fr; }
 .meeting-when .small { white-space: normal; }
-@media (max-width: 22rem) { .meeting-item, :lang(es) .meeting-item { grid-template-columns: 1fr; } }
+@media (max-width: 22rem) { .meeting-item, :lang(es) .meeting-item, .meeting-list-years .meeting-item { grid-template-columns: 1fr; } }
 
 /* Decisions: one block per meeting, its votes as a plain list. */
 .decision-list { margin: 0; padding: 0; list-style: none; }
