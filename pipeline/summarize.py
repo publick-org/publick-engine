@@ -2238,7 +2238,7 @@ def nothing() -> dict:
     """A run's counts when it made and sent nothing."""
     return {"summarized": 0, "collected": 0, "queued": 0, "queued_translations": 0, "laid_out": 0, "transcribed": 0,
             "translated": 0, "drafted_texts": 0, "remaining": 0, "failed": 0, "errors": [], "stopped": None,
-            "estimated_cost": 0.0, "month_cost": None, "input_tokens": 0, "output_tokens": 0}
+            "archive_decisions": 0, "estimated_cost": 0.0, "month_cost": None, "input_tokens": 0, "output_tokens": 0}
 
 
 class SummaryRun:
@@ -2274,6 +2274,8 @@ class SummaryRun:
         # The documents whose summary the batch made: one saved as an older prompt's version waits for the next batch.
         self.saved = set()
         self.translated, self.drafted_texts, self.laid_out, self.transcribed = 0, 0, 0, 0
+        # The archive's minutes whose decisions were read (pipeline/archive_decisions.py).
+        self.archive_decisions = 0
         # What choose() picks: the documents and translations to make, in order, and the older documents among them.
         self.work, self.older, self.resummarized, self.waiting_count = [], set(), set(), 0
         self.batching, self.batching_translations = False, False
@@ -2974,7 +2976,7 @@ class SummaryRun:
                 "transcribed": self.transcribed, "translated": self.translated + self.collected_translations,
                 "drafted_texts": self.drafted_texts, "remaining": max(self.waiting_count - self.done, 0),
                 "failed": self.failed, "errors": self.errors, "stopped": self.stopped,
-                "estimated_cost": round(self.spent, 2), "month_cost": round(self.log.month_cost(), 2), **self.tokens}
+                "archive_decisions": self.archive_decisions, "estimated_cost": round(self.spent, 2), "month_cost": round(self.log.month_cost(), 2), **self.tokens}
 
 
 def run(config: dict, client, data_dir: Path, limit: int, now: datetime | None = None,
@@ -3004,11 +3006,15 @@ def run(config: dict, client, data_dir: Path, limit: int, now: datetime | None =
         steps.translate_summaries(only_new=False)
     steps.send_queued()
     steps.transcribe_scans()
+    # The decisions of the archive's minutes, after everything else, from what's left of the budget.
+    from pipeline import archive_decisions
+    archive_decisions.read(steps)
     return steps.result()
 
 
 # What a run made, or sent to be made: a run that made any of these didn't fail.
-MADE = ("summarized", "queued", "queued_translations", "transcribed", "translated", "drafted_texts")
+MADE = ("summarized", "queued", "queued_translations", "transcribed", "translated", "drafted_texts",
+        "archive_decisions")
 
 
 def exit_status(summary: dict, collecting: bool = False) -> int:

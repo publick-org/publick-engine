@@ -417,12 +417,15 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     @server.tool(title="Search decisions", annotations=read_only("Search decisions"),
                  description="Decisions taken at meetings (votes, approvals, recommendations) that "
                              "contain all the words in text, newest first, each with its town, board, "
-                             "meeting page and the record it was read from (minutes, agenda or recording), and "
+                             "meeting page and the record it was read from (minutes, agenda or recording; from "
+                             "archive: minutes from the town's archive, with no meeting page), and "
                              "that document's id (document) for get_document_text, to read it before quoting where "
                              "the town's archive holds its text. "
                              "The place to look for what was decided. "
                              + ("" if one_town else "Narrow it to a town (town) or a state (state, ma). ")
                              + "kind: decided, recommended or procedural; dates as YYYY-MM-DD. "
+                             "A town's decisions may not go back as far as its archive: for one town, earlier "
+                             "says where they begin, and search_documents with kind minutes searches before. "
                              "towns_searched counts the towns whose decisions were read"
                              + ("." if one_town else
                                 "; by_town gives each town with a match (most first, at most 50, with how many and "

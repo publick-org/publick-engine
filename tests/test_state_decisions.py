@@ -56,7 +56,7 @@ class Reader(mq.SiteReader):
 
     def __init__(self, towns=SITES, files=None, **kw):
         super().__init__(**kw)
-        self.slugs, self.reads = list(towns), []
+        self.slugs, self.reads, self.archive_files = list(towns), [], {}
         self.files = files if files is not None else {s: csv_of(s, r) for s, r in TONIGHT.items()}
         self.files.setdefault("delta-ma", csv_of("delta-ma", [("2026-12-09", "Select Board", "decided",
                                                                "Approved a short-term rental cap.")]))
@@ -65,6 +65,11 @@ class Reader(mq.SiteReader):
         return [mq.Town(s, f"https://{s}.publick.org/") for s in self.slugs]
 
     def read(self, town, path):
+        if path == mq.ARCHIVE_DECISIONS_PATH:
+            # Each site's archive-decisions.csv, which these have none of (archive_files gives some).
+            if town.slug not in self.archive_files:
+                raise FileNotFoundError(town.slug)
+            return self.archive_files[town.slug]
         assert path == mq.DECISIONS_PATH
         self.reads.append(town.slug)
         if town.slug not in self.files:
@@ -432,23 +437,38 @@ def test_fetch_decisions_saves_a_sites_file_with_a_cap(tmp_path, monkeypatch):
                 yield self.body[i:i + n]
 
     answers = {}
+    site = "https://alpha-ma.publick.org/meetings/data/"
 
     class Session:
         def get(self, url, timeout, stream):
-            assert url == "https://alpha-ma.publick.org/meetings/data/decisions.csv" and stream
-            return answers["next"]
+            assert url in (site + "decisions.csv", site + "archive-decisions.csv") and stream
+            return answers.get(url[len(site):], Response(404))
 
     monkeypatch.setattr(job, "_session", lambda: Session())
     path = tmp_path / "alpha-ma.csv"
-    answers["next"] = Response(200, b"a,b\n")
+    answers["decisions.csv"] = Response(200, b"a,b\n")
     assert job.fetch_decisions("https://alpha-ma.publick.org/", path) is None and path.read_bytes() == b"a,b\n"
     path.unlink()
-    answers["next"] = Response(404)
+    answers["decisions.csv"] = Response(404)
     assert job.fetch_decisions("https://alpha-ma.publick.org", path) == job.MISSING
-    answers["next"] = Response(500)
+    answers["decisions.csv"] = Response(500)
     assert job.fetch_decisions("https://alpha-ma.publick.org", path) == "HTTP 500"
+    # The archive's decisions: after the site's, without their header; alone where the site has none.
+    answers["decisions.csv"] = Response(200, b"a,b\r\n1,2\r\n")
+    answers["archive-decisions.csv"] = Response(200, b"a,b\r\n3,4\r\n")
+    assert job.fetch_decisions("https://alpha-ma.publick.org", path) is None
+    assert path.read_bytes() == b"a,b\r\n1,2\r\n3,4\n"
+    path.unlink()
+    answers["decisions.csv"] = Response(404)
+    assert job.fetch_decisions("https://alpha-ma.publick.org", path) is None
+    assert path.read_bytes() == b"a,b\r\n3,4\r\n"
+    path.unlink()
+    # The archive's that can't be fetched is the town's decisions that can't be.
+    answers["decisions.csv"] = Response(200, b"a,b\n")
+    answers["archive-decisions.csv"] = Response(503)
+    assert job.fetch_decisions("https://alpha-ma.publick.org", path) == "HTTP 503"
+    del answers["archive-decisions.csv"]
     monkeypatch.setattr(job, "MAX_DECISIONS_BYTES", 3)
-    answers["next"] = Response(200, b"a,b\n")
     assert job.fetch_decisions("https://alpha-ma.publick.org", path) == "longer than 3 bytes"
     assert list(tmp_path.iterdir()) == []
 

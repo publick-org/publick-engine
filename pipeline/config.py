@@ -140,7 +140,7 @@ LAYER_KEYS = {
     "housing": {"bps_region": str, "bps_prefix": str, "bps_state": str, "state_geo": str, "shi_url": str},
     "labor": {"state_series": str, "bulk_file": str},
     "schools": {"portal": str},
-    "document_archive": {"since": str, "max_per_run": int},
+    "document_archive": {"since": str, "max_per_run": int, "decisions_since": str},
     # The record of matters (pipeline/matters.py): whether it's kept, and the first meeting date it reads.
     "matters": {"mode": ("off", "shadow", "on"), "since": str},
     # How many of a board's recent meetings with no recording found give its pages the line saying so

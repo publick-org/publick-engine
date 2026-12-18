@@ -86,7 +86,7 @@ class FakeReader(mq.SiteReader):
     def sites(self):
         return [t for t in self.towns() if t.site]
 
-    def _get(self, url):
+    def _get(self, url, cache=None, keep_missing=False):
         slug, path = url.removeprefix("https://").split(".publick.org", 1)
         self.reads.append((slug, path))
         body = self.files.get((slug, path))
@@ -818,3 +818,42 @@ def test_server_offers_the_staff_memo_prompt(scope):
                     await client.get_prompt("staff_memo", {"town": name, "matter": matter})
 
     asyncio.run(run())
+
+
+ARCHIVE_HEAD = CSV_HEAD.rstrip("\n") + ",document_sha256\n"
+
+
+def test_a_towns_decisions_include_those_read_from_its_archives_minutes():
+    reader = FakeReader()
+    reader.files[("gloucester-ma", mq.ARCHIVE_DECISIONS_PATH)] = ARCHIVE_HEAD \
+        + "2025-03-04,Planning Board,decided,Approved the harbor rental plan.,,https://town/a.pdf,archive,," + "d" * 64 + "\n"
+    got = mq.Meetings(reader, mq.Scope(town="gloucester-ma"), today=date(2026, 12, 9)).search_decisions("rental")
+    assert [(d["date"], d["from"]) for d in got["decisions"]] == [("2026-12-08", "minutes"), ("2025-03-04", "archive")]
+    old = got["decisions"][1]
+    assert old["meeting_page"] is None and old["record"] == "https://town/a.pdf" and old["document"] == "d" * 64
+    assert "archive" in got["note"]
+    # A state's search reads both files of each town too.
+    assert make().search_decisions("harbor rental", state="ma")["count"] == 0
+    m = mq.Meetings(reader, today=date(2026, 12, 9))
+    assert [d["date"] for d in m.search_decisions("harbor rental", state="ma")["decisions"]] == ["2025-03-04"]
+
+
+def test_a_search_before_a_towns_first_decision_points_to_its_minutes():
+    m = make(mq.Scope(town="gloucester-ma"))
+    got = m.search_decisions("rental", date_from="2025-01-01")
+    assert got["earlier"] == {"decisions_from": "2026-12-08", "why": mq.EARLIER_NOTE}
+    # From the first decision on, or with no start, there's nothing to point to.
+    assert "earlier" not in m.search_decisions("rental", date_from="2026-12-08")
+    assert "earlier" not in m.search_decisions("rental")
+    # A search that ends before it, too.
+    assert m.search_decisions("rental", date_to="2026-01-01")["earlier"]["decisions_from"] == "2026-12-08"
+    # A town with no decisions at all says so.
+    reader = FakeReader()
+    del reader.files[("gloucester-ma", mq.DECISIONS_PATH)]
+    none = mq.Meetings(reader, mq.Scope(town="gloucester-ma"), today=date(2026, 12, 9)).search_decisions("rental")
+    assert none["count"] == 0 and none["earlier"] == {"decisions_from": None, "why": mq.NONE_YET_NOTE}
+    # Unread decisions say nothing of where they begin, and a state's search has no one town to point to.
+    reader = FakeReader()
+    reader.files[("gloucester-ma", mq.DECISIONS_PATH)] = mq.QueryError("unreadable")
+    assert "earlier" not in mq.Meetings(reader, mq.Scope(town="gloucester-ma")).search_decisions("rental", date_from="2020-01-01")
+    assert "earlier" not in make().search_decisions("pfas", state="ma", date_from="2020-01-01")

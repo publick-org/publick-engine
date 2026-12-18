@@ -15,6 +15,7 @@ another language), review (a translation's or a draft's meaning reviewed), diges
 subject chosen and written, pipeline/digest_subject.py, with the issue's Monday, "issue"), recording (a part of a
 meeting's video transcribed by Gemini, pipeline/youtube.py, with the recording's id as its "doc"), matters and
 matters-relook (a request for the town's record of matters, pipeline/matters.py, a matters line with its "phase"),
+archive-decisions (the decisions read from minutes in the town's document archive, pipeline/archive_decisions.py),
 failed (one that
 stopped early, or whose result couldn't be read or saved), or seed (the month's costs from before its log,
 below). A translation's, draft's, or review's line also has its language, "lang". key names the
@@ -122,7 +123,7 @@ made from the month's lines after each line, in the form it has always had: cost
 each document's latest summary this month, replaced_cost for the earlier summaries of a document
 made again this month, failed_cost, transcript_cost, and translation_cost and translations
 (translations, their reviews, and drafts; each document's translation into a language counts once,
-and a batch of drafts as one), digest_cost, recording_cost, and matters_cost. matters_cost isn't in COSTS: the
+and a batch of drafts as one), digest_cost, recording_cost, archive_decisions_cost, and matters_cost. matters_cost isn't in COSTS: the
 record of matters has caps of its own (pipeline/matters.py), so what it costs doesn't count toward a month's
 summaries' budget or the network's total. Making it reads the one month's lines, never the summaries. A month
 with no lines keeps its row as it is, as do the months before the town had a log.
@@ -171,14 +172,18 @@ RUNS = "runs"
 # What each month cost, made from the lines; the network reads it (pipeline/network.py's town_ledger).
 LEDGER = "summary-costs.json"
 # What a month's row of the ledger counts as paid for.
-COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost")
+COSTS = ("cost", "failed_cost", "transcript_cost", "translation_cost", "replaced_cost", "digest_cost", "recording_cost",
+         "archive_decisions_cost")
 # The kinds of line that count as translation_cost.
 TRANSLATING = ("translation", "draft", "review")
 # The record of matters' requests (pipeline/matters.py): counted in the row as matters_cost, which isn't in COSTS.
 MATTERS_KINDS = ("matters", "matters-relook")
+# The decisions read from archived minutes (pipeline/archive_decisions.py): counted as archive_decisions_cost.
+ARCHIVE_DECISIONS = "archive-decisions"
 # A batch sent, before any of its requests is paid for (the module docstring): counted nowhere.
 SENT = "batch-sent"
-KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording", SENT) + TRANSLATING + MATTERS_KINDS
+KINDS = ("summary", "part", "transcript", "failed", "seed", "digest", "recording", ARCHIVE_DECISIONS,
+         SENT) + TRANSLATING + MATTERS_KINDS
 # What a request cost and the tokens it took, which records saved in the town's data folder don't carry:
 # its lines in the log hold them (the module docstring).
 ON_RECORDS = ("cost", "usage", "replaced_cost", "transcript_cost", "transcript_usage")
@@ -800,6 +805,8 @@ def totals(entries: list[dict]) -> dict:
             paid["digest_cost"] += cost
         elif kind == "recording":
             paid["recording_cost"] += cost
+        elif kind == ARCHIVE_DECISIONS:
+            paid["archive_decisions_cost"] += cost
         elif kind in MATTERS_KINDS:
             matters += cost
         else:
@@ -812,7 +819,7 @@ def totals(entries: list[dict]) -> dict:
     row = {"cost": round(sum(latest.values()) + paid["cost"], 4), "documents": len(latest)}
     if translated or drafts or paid["translation_cost"]:
         row.update(translation_cost=round(paid["translation_cost"], 4), translations=len(translated) + drafts)
-    for key in ("failed_cost", "transcript_cost", "replaced_cost", "digest_cost", "recording_cost"):
+    for key in ("failed_cost", "transcript_cost", "replaced_cost", "digest_cost", "recording_cost", "archive_decisions_cost"):
         if paid[key]:
             row[key] = round(paid[key], 4)
     if matters:
