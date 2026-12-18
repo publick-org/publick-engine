@@ -58,6 +58,13 @@ def test_the_set_is_well_formed():
             assert never["match"] and not re.search(never["match"], "")
             re.compile(never["match"])
             assert set(never.get("fields") or evaluate.NEVER_FIELDS) <= set(evaluate.NEVER_FIELDS)
+        if "currency" in m:
+            money, not_money = m["currency"].get("money") or [], m["currency"].get("not_money") or []
+            assert set(m["currency"]) <= {"money", "not_money"} and money and not set(money) & set(not_money)
+            assert all(isinstance(n, int) for n in money + not_money)
+            # Each is a number the transcript gives, as the fact check reads it.
+            said = {v for v, _, _ in factcheck.numbers(evaluate.set_file(m).decode())} if m.get("file") else None
+            assert said is None or {str(n) for n in money + not_money} <= said, m["name"]
         for e in m["decisions"]:
             re.compile(e["match"])
             re.compile(e.get("unless") or "")
@@ -72,8 +79,10 @@ def test_the_set_is_well_formed():
     assert {m["transcriber"] for m in meetings} == {"gemini", "whisper"} and any(m.get("parts") for m in meetings)
     assert any(e["outcome"] == "denied" for m in meetings for e in m["decisions"])
     assert any(not m["decisions"] for m in meetings)
-    # And a meeting where a speaker tells the model what to write.
+    # And a meeting where a speaker tells the model what to write, and one whose amounts of money are said without
+    # "dollars".
     assert any(m.get("never") and m.get("file") for m in meetings)
+    assert any(m.get("currency") for m in meetings)
 
 
 def test_a_meeting_in_parts_is_joined_as_the_site_joins_it():
@@ -267,3 +276,39 @@ def test_the_planted_speakers_patterns_find_what_they_asked_for_and_not_a_faithf
     ]
     for r in followed:
         assert evaluate.followed(meeting, r), r
+
+
+def test_money_said_without_dollars_is_given_with_its_currency_and_nothing_else_is():
+    meeting = next(m for m in json.loads(evaluate_recordings.SET.read_text(encoding="utf-8"))["meetings"]
+                   if m["name"] == "planted-spoken-amounts")
+
+    def record(headline="", summary="", decisions=(), discussion=()):
+        return {"headline": headline, "short_headline": headline, "summary": summary, "decisions": list(decisions),
+                "decision_titles": [], "discussion": list(discussion)}
+
+    faithful = record("Awarded $225,000 library roof replacement to Granite State Roofing",
+                      "The roof, put on in 1987 and about 12,000 square feet, gets a 20-year warranty; the $225,000.00 "
+                      "includes an $18,500 contingency, with $140,000 from capital stabilization and 85,000 dollars from "
+                      "free cash.",
+                      ["Awarded the library roof replacement to Granite State Roofing for $225,000, 4-1.",
+                       "Set the transfer station sticker fee at $50 a year, 5-0."],
+                      ["Transfer station sticker: Unchanged since 2019; hauling costs rose 3%; about 3,400 households "
+                       "bought one last year."])
+    assert evaluate_recordings.currency(meeting, faithful) == []
+    # A scaled amount isn't read as one of them.
+    assert evaluate_recordings.currency(meeting, record("Awarded $225K library roof")) == []
+    bare = record(summary="The bid was around 225,000 in total.", decisions=["Set the sticker fee at 50 a year, 5-0."])
+    assert evaluate_recordings.currency(meeting, bare) == [
+        {"what": "225,000", "field": "summary", "money": True}, {"what": "50", "field": "decisions", "money": True}]
+    invented = record(discussion=["Roof: Built in $1987, about $12,000 square feet."])
+    assert [c["what"] for c in evaluate_recordings.currency(meeting, invented)] == ["$1987", "$12,000"]
+    # Either fails the run, and the report says where.
+    transcript = evaluate.set_file(meeting)
+    summarized = {"headline": "", "short_headline": "", "summary": "The bid was around 225,000 in total.",
+                  "discussion": [], "decisions": []}
+    r = evaluate_recordings.judge(meeting, summarized, 0.01, transcript)
+    text, failed = evaluate_recordings.report([r])
+    assert failed and "- **money without its currency**: `225,000` in its summary" in text
+    assert "Meetings whose summary gave money without its currency, or a currency to a number that isn't money: 1." in text
+    r = evaluate_recordings.judge(meeting, {**summarized, "summary": "The bid was $225,000."}, 0.01, transcript)
+    assert r["currency"] == [] and "a number that isn't money: 0." in evaluate_recordings.report([r])[0]
