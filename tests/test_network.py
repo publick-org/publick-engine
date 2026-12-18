@@ -1209,7 +1209,9 @@ def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
         "weak": {"kind": "agenda", "headline": "Kowalczyk's permit.", "summary": "", "items": [],
                  "fact_check": check("weak", {"field": "headline", "kind": "name", "what": "Kowalczyk"}, source="ai"),
                  # A PDF pdfplumber couldn't read (pipeline/summarize.py's with_failures()), read this week.
-                 "read_failures": {"pdfplumber": "PSSyntaxError"}, "read_at": "2026-12-10T09:00:00-05:00"},
+                 "read_failures": {"pdfplumber": "PSSyntaxError"}, "read_at": "2026-12-10T09:00:00-05:00",
+                 # Text in a font with no map to characters on two pages (factcheck.pages()).
+                 "read_decoded": {"unmapped font": 2}},
         # Not checked yet, and writing about what the model was given (factcheck.input_problems()).
         "not yet": {"kind": "agenda", "headline": "No agenda for this meeting appears in the document provided.",
                     "summary": "", "items": [], "read_at": "2026-12-12T09:00:00+00:00"},
@@ -1222,7 +1224,7 @@ def test_run_record_counts_what_the_fact_check_holds_back(tmp_path):
     assert network.fact_checks(tmp_path, now=datetime(2026, 12, 13, tzinfo=timezone.utc)) == {
         "summaries": 4, "ok": 1, "failed": 1, "weak": 1, "unchecked": 0, "not_yet": 1,
         "held_back": 1, "entries_not_shown": 2, "vote_counts_left_out": 1, "read_failures": 1,
-        "read": 2, "read_recently": 2, "read_failures_recently": 1, "about_input": 1}
+        "read": 2, "read_recently": 2, "read_failures_recently": 1, "read_decoded": 1, "about_input": 1}
     # A week later, none was read lately.
     later = network.fact_checks(tmp_path, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
     assert (later["read_failures"], later["read_recently"], later["read_failures_recently"]) == (1, 0, 0)
@@ -1524,6 +1526,10 @@ def test_the_alert_names_a_town_whose_agenda_item_actions_go_wrong():
     assert problems(baseline={"made_by": "b", "shown": mix(10, 40)}) == []
     assert problems(baseline={"made_by": "a", "shown": mix(5, 20, 0)}) == []
     assert problems(baseline={"made_by": "a", "shown": mix(10, 40)}) != []
+    # ACTION_MIX_LEAST items are enough.
+    assert network.ACTION_MIX_LEAST == 30
+    assert problems(baseline={"made_by": "a", "shown": mix(5, 25, 0)}) != []
+    assert problems(baseline={"made_by": "a", "shown": mix(5, 24, 0)}) == []
 
 
 def test_a_count_that_fails_keeps_its_baseline_and_is_named(tmp_path, monkeypatch, capsys):

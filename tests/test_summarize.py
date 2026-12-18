@@ -621,6 +621,20 @@ def test_a_pdf_a_library_cant_read_is_noted_in_its_record_and_counted(tmp_path, 
     assert network.fact_checks(tmp_path)["read_failures"] == 0
 
 
+def test_a_record_counts_the_pages_a_reading_of_its_text_changed():
+    """The pages the fact check's text reading changed (factcheck.pages()) are kept in the record where it read the
+    text, and cleared when a new reading changes none; a record whose text it didn't read keeps what it had."""
+    from pipeline import pdftext
+    pdf = pdftext.Pdf(b"")
+    pdf.read.add("fact check's text")
+    pdf.decoded = {"unmapped font": 2}
+    record = summarize.with_failures({"headline": ""}, pdf, kept=True, at=FETCHED_AT)
+    assert record["read_decoded"] == {"unmapped font": 2}
+    pdf.decoded = {}
+    assert "read_decoded" not in summarize.with_failures(record, pdf, kept=True, at=FETCHED_AT)
+    assert summarize.with_failures(record, pdftext.Pdf(b""), kept=True, at=FETCHED_AT)["read_decoded"] == {"unmapped font": 2}
+
+
 def test_a_failure_a_later_reading_doesnt_meet_again_is_cleared(tmp_path):
     """A record whose text is current, read again for its fact check: the readings that now work drop their failures;
     one that isn't done again keeps its own, not known to be past."""
