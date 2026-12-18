@@ -1113,6 +1113,48 @@ def agenda_problems(text: str, noted: bool = True) -> list[tuple]:
     return [(p["kind"], p["what"], p.get("agenda")) for p in factcheck.against_agenda(text, factcheck.Agenda(AGENDA), noted)]
 
 
+def test_a_recordings_amount_said_without_dollars_is_found_with_its_currency():
+    # A speaker gives an amount the meeting shows is money without "dollars", and the summary gives it with its
+    # currency: "$50" is the transcript's "50", in the summary and beside its decision's quote, as "$225,000" is its
+    # "225,000".
+    doc = ("[0:01:00] The lowest bid was Granite State Roofing, at 225,000 in total.\n"
+           "[0:05:10] The Town Administrator recommends setting the sticker at 50 a year.\n"
+           "[0:06:20] Motion to set the transfer station sticker fee at 50 a year. All in favor? Aye. The motion carries "
+           "five to zero.")
+    record = {"headline": "Transfer station sticker set at $50 a year.",
+              "summary": "The lowest roof bid was Granite State Roofing's, at $225,000 in total.",
+              "decisions": ["Set the transfer station sticker fee at $50 a year, 5-0."],
+              "decision_evidence": [{"outcome": "approved", "quote": "Motion to set the transfer station sticker fee at 50 "
+                                     "a year. All in favor? Aye. The motion carries five to zero."}],
+              "discussion": []}
+    fc = factcheck.check(record, "recording", [doc])
+    assert fc["result"] == "ok" and fc["problems"] == [], fc["problems"]
+    # A number the transcript doesn't have is still held back, with "$" or without.
+    wrong = {**record, "decisions": ["Set the transfer station sticker fee at $60 a year, 5-0."]}
+    assert ("decisions", "number", "60") in [(p["field"], p["kind"], p["what"])
+                                            for p in factcheck.check(wrong, "recording", [doc])["problems"]]
+    # A number the transcript gives as a measure or a count, or with no word of money near it, isn't money: "$3" for
+    # "3 percent", "$20" for a "20-year" warranty, "$12" for a road's 12 potholes.
+    said = (doc + "\n[0:07:00] The hauling contract went up 3 percent. The roof bid has a 20-year warranty."
+            "\n[0:08:00] The highway crew filled 12 potholes on Elm Street this month.")
+    for text, what in (("The hauling contract rose $3.", "3"), ("The roof has a $20 warranty.", "20"),
+                       ("The crew spent $12 on Elm Street.", "12")):
+        problems = factcheck.check({**record, "summary": text}, "recording", [said])["problems"]
+        assert ("summary", "number", what) in [(p["field"], p["kind"], p["what"]) for p in problems], text
+    for text, money in (("Granite State's bid, at 225,000 in total", {"225000"}), ("the fee at 50 a year", {"50"}),
+                        ("the bid has a 20-year warranty", set()), ("the contract went up 3 percent", set()),
+                        ("the fee is for 340 households", set()), ("the crew filled 12 potholes", set()),
+                        ("a $7 fee and 9 dollars more", {"7", "9"})):
+        assert factcheck.spoken_money(text) == money, text
+    # Minutes write money with "$": a summary's "$50" isn't their "50" of something else.
+    minutes = {**record, "decision_evidence": [{"outcome": "approved", "quote": "Motion to set the transfer station "
+                                                "sticker fee at 50 a year. The motion carries 5-0."}]}
+    pages = ["Motion to set the transfer station sticker fee at 50 a year. The motion carries 5-0. The lowest roof bid "
+             "was Granite State Roofing, at 225,000 in total."]
+    assert ("headline", "number", "50") in [(p["field"], p["kind"], p["what"])
+                                           for p in factcheck.check(minutes, "minutes", pages)["problems"]]
+
+
 def test_a_recordings_amounts_are_held_to_the_agenda():
     # The chair said $7,881,647 before the clerk read the order: the summary has what the transcript has.
     assert agenda_problems("Approved $7,881,647 in borrowing for the Frost Elementary School roof replacement.") == [
@@ -1873,6 +1915,62 @@ def test_an_items_consent_section_stands_where_its_heading_is_the_agendas():
     unread = {**record, "fact_check": {**record["fact_check"], "source": "none"}}
     assert "item_sections" not in factcheck.shown(unread, unread, "agenda")
     assert "item_sections" not in factcheck.shown({k: v for k, v in record.items() if k != "fact_check"}, None, "agenda")
+
+
+PAWTUCKET_AGENDA = """CITY COUNCIL MEETING
+*CONSENT AGENDA (*Denotes all items on the Consent Agenda)
+*CORRESPONDENCE:
+*1. A resident's request for a pedestrian signal light at Newport Avenue.
+*2. Piccadilly LLC Tax Stabilization Agreement Request for 30 Beecher Street - TO BE REFERRED TO THE FINANCE COMMITTEE
+*3. Notice from the Office of Water Resources.
+PETITIONS:
+4. Petition for relocation of poles at Daggett Ave.
+5. Traffic issues on Roosevelt Avenue
+"""
+
+
+def test_a_consent_items_action_stands_by_its_consent_agendas_heading():
+    """A consent item the summary gives no action words of its own is checked by its consent agenda's heading, as the
+    summary gives it for its section: whether the agenda heads its consent agenda or stars each item with a legend
+    (Pawtucket's City Council, 2026-11-10), its vote or information stands, as it would with the heading as its words.
+    The heading doesn't say an item is referred, so a referral given no words is still taken away; nor does a heading
+    that isn't a consent agenda's, one the agenda doesn't have, or an item not on the consent agenda lend it any."""
+    starred = "*CONSENT AGENDA (*Denotes all items on the Consent Agenda)"
+    record = {"kind": "agenda", "headline": "Pedestrian signal.", "summary": "",
+              "items": ["Pedestrian signal light request", "Piccadilly tax stabilization", "Water Resources notice",
+                        "Daggett Ave. poles", "Roosevelt Avenue traffic"],
+              "item_actions": ["information", "referred", "vote", "vote", "information"],
+              "item_action_words": ["", "", " ", "", ""],
+              "item_sections": ["consent", "consent", "consent", "none", "none"],
+              "item_section_words": [starred, starred, starred, "", ""]}
+    record["fact_check"] = factcheck.check(record, "agenda", [PAWTUCKET_AGENDA])
+    taken = [p["entry"] for p in record["fact_check"]["problems"] if p["field"] == "item_actions"]
+    assert taken == [2, 4, 5]
+    assert record["fact_check"]["item_action_version"] == factcheck.ITEM_ACTION_VERSION
+    assert factcheck.shown(record, record, "agenda")["item_actions"] == [
+        "information", "unstated", "vote", "unstated", "unstated"]
+    # Nor does it bear out a vote or information whose own phrase says the item is referred or heard.
+    phrased = {**record, "item_actions": ["vote", "information", "vote", "vote", "information"],
+               "items": ["Piccadilly tax stabilization, referred to the Finance Committee", "Notice of a public hearing",
+                         *record["items"][2:]]}
+    assert [p["entry"] for p in factcheck.item_action_problems(phrased, factcheck.letters_only(PAWTUCKET_AGENDA))][:2] == [1, 2]
+    # The words it gives are checked as they are, never put back with the heading.
+    assert factcheck.action_words(record, 1) == starred
+    given = {**record, "item_action_words": ["Approve", "", "", "", ""]}
+    assert factcheck.action_words(given, 0) == "Approve"
+    assert 1 in [p["entry"] for p in factcheck.item_action_problems(given, factcheck.letters_only(PAWTUCKET_AGENDA))]
+    # A heading the agenda doesn't have, one of items taken off the consent agenda, and one the summary gives for an
+    # item it doesn't list on the consent agenda: none bears out the item's action.
+    for sections, heading in ((["consent"], "CONSENT CALENDAR"), (["consent"], "Items Removed from Consent Agenda"),
+                              (["regular"], starred)):
+        other = {**record, "items": record["items"][:1], "item_actions": ["vote"], "item_action_words": [""],
+                 "item_sections": sections, "item_section_words": [heading]}
+        assert factcheck.item_action_problems(other, factcheck.letters_only(PAWTUCKET_AGENDA + "Items Removed from "
+                                                                            "Consent Agenda\n")) != []
+    # A heading with a number in the agenda's outline ("6. Consent Agenda") is one too.
+    headed = {**record, "items": ["Sign at 85 South State Street"], "item_actions": ["vote"], "item_action_words": [""],
+              "item_sections": ["consent"], "item_section_words": ["6. Consent Agenda"]}
+    assert factcheck.item_action_problems(headed, factcheck.letters_only("6. Consent Agenda\nA. 85 South State St.\n")) == []
 
 
 def test_an_item_held_back_takes_its_section_with_it():

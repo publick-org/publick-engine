@@ -176,7 +176,8 @@ ITEM_ACTIONS = ("vote", "hearing", "continued", "referred", "information", "unst
 ITEM_SECTIONS = ("consent", "hearing", "regular", "none")
 
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
-# that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()); and its
+# that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems(), which takes
+# a consent item's heading where its words are left empty, action_words()); and its
 # section (ITEM_SECTIONS) and that section's heading as the agenda writes it, which the fact check looks for in the
 # agenda where the section is consent (item_section_problems()), and is given only for a consent item.
 ITEM_LABELS = """
@@ -408,7 +409,9 @@ Return:
         # page to link its moment in the recording, where the time is checked against the transcript
         # (pipeline/moments.py). remake_since: the two weeks before it, as for version 5.
         # Version 7: a short headline, for a list's row (short_headline_label()); remake_since: the two weeks the home
-        # page's "What happened" lists (home_happened.DAYS), as for version 6.
+        # page's "What happened" lists (home_happened.DAYS), as for version 6. The line asking for an amount's currency
+        # where the meeting shows it's money, though the speaker doesn't say "dollars", was added without a bump: a
+        # summary made before it gives the amount as said, which the fact check passed (tests/test_prompt_versions.py).
         "version": 7,
         "remake_since": "2026-11-24",
         "folder": "transcripts",
@@ -426,6 +429,7 @@ Return:
 - Do not say which member said or argued what: the transcript does not show reliably who is speaking. Do not name members of the public.
 - A figure that is an estimate or a claim, not a decision, is said to be whose it is: a presentation's, by the presenter's role (the town manager's, staff's, the developer's) only where the presenter says who they are; or public speakers', during public comment. Never by any person's name.
 - Give figures, dates, and names as the transcript writes them. Never work out a date ("next Tuesday" stays as said) or convert a figure.
+- Give an amount the meeting shows is money (a bid, a price, a cost, a budget, a grant, a fee, a salary, a tax) with its currency ("$225,000"), even where the speaker doesn't say "dollars". Give no currency to a number that isn't money: a vote, a count, a size or other measure, a year, a time, or a percentage. A quote keeps the transcript's words as they are.
 - Spell a member's name as the list of members gives it where the transcript mishears it; other names as the transcript has them.
 
 """ + document_is_data("summarize") + """ A decision is one the transcript records the board making at this \

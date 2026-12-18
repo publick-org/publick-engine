@@ -19,7 +19,7 @@ process, so one town's failure never stops the next. A run that fetches also
 writes its result to the town's data/run.json, committed with the data, which
 the network's status page reads; one that publishes without fetching (a push,
 a rebuild) records that it did in the same file. report writes one table of every town in the
-run. A run that fetches doesn't fail when a town does: behind lists the towns
+run, and a line counting the agenda item actions the fact check took away in its towns. A run that fetches doesn't fail when a town does: behind lists the towns
 without a good update (published, with fresh data) in the last day or so, and
 those whose figure checks keep failing, or whose run counted many listings filed anew by their
 title or agenda item actions going wrong (filed_by_title(), agenda_actions()), or document libraries whose names
@@ -1781,7 +1781,7 @@ ACTIONS_LEAST = 20
 ONE_ACTION_TOWN_SHARE = 0.8
 ONE_ACTION_AGENDAS = 5
 ACTION_MIX_MOVE = 0.2
-ACTION_MIX_LEAST = 30
+ACTION_MIX_LEAST = 50
 ACTION_MIX_WATCHED = ("referred", "vote")
 
 
@@ -3014,7 +3014,30 @@ def report(reports: Path) -> tuple[str, bool]:
     nothing_published = bool(results) and len(unpublished) == len(results)
     if nothing_published:
         heading += "\n\nNo town in this run was published: every site still shows its version from before."
-    return f"## {heading}\n\n" + "\n".join(lines) + "\n", not failed and not nothing_published
+    taken = actions_taken_line(results)
+    return (f"## {heading}\n\n" + "\n".join(lines) + "\n" + (f"\n{taken}\n" if taken else ""),
+            not failed and not nothing_published)
+
+
+# The most towns actions_taken_line() names, those whose agendas had the most item actions taken away.
+ACTIONS_TAKEN_NAMED = 5
+
+
+def actions_taken_line(results: list[dict]) -> str | None:
+    """One line under the run's table: of the agenda item actions the towns in the run gave in the last ACTIONS_DAYS
+    (each run record's agenda_actions()), how many the fact check took away, summed over the towns, and the towns with
+    the most. An action taken away leaves its item shown without it, and an agenda with too few left isn't grouped at
+    all, which no town's own alert says until most of its actions are taken away (ACTIONS_TAKEN_SHARE). None where no
+    town in the run counted any."""
+    counted = [(r["folder"], r["agenda_actions"]) for r in results if isinstance(r.get("agenda_actions"), dict)]
+    given = sum(c.get("given") or 0 for _, c in counted)
+    if not given:
+        return None
+    taken = sorted(((c.get("taken_away") or 0, folder) for folder, c in counted), key=lambda t: (-t[0], t[1]))
+    most = [f"{folder} ({n})" for n, folder in taken[:ACTIONS_TAKEN_NAMED] if n]
+    return (f"Agenda item actions, last {ACTIONS_DAYS} days: {sum(n for n, _ in taken)} of {given} given taken away by "
+            f"the check, in {sum(1 for n, _ in taken if n)} of {len(counted)} towns" + (f"; most: {', '.join(most)}" if most else "")
+            + ".")
 
 
 def fetched(record: dict) -> bool:

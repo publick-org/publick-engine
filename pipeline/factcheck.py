@@ -191,15 +191,17 @@ VERSION = 17
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
 # out, listed (unlisted()). 2: each decision's time in the recording, kept
 # where the transcript has it by the decision's quote (pipeline/moments.py). 3: an item put off to a date before the
-# meeting's (put_off_before()).
-RECORDING_VERSION = 3
+# meeting's (put_off_before()). 4: an amount given with "$" found where a speaker says it without "dollars", with a
+# money word near it (spoken_money()).
+RECORDING_VERSION = 4
 # What only an agenda's item actions are checked for (item_action_problems()): an agenda with item actions is checked
 # again when it changes, and no other summary is. 1: an item put off to a later meeting ("Cont. to 12/8/2026") is
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
 # value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
-# characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()).
-# 3: "Table to the next meeting", "postpone to 12/8" put an item off (PUT_OFF).
-ITEM_ACTION_VERSION = 3
+# characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()). 3: a
+# consent item given no words of its own is checked by its consent agenda's heading (action_words()). 4: "Table to the
+# next meeting", "postpone to 12/8" put an item off (PUT_OFF).
+ITEM_ACTION_VERSION = 4
 # What only an agenda's item sections (summarize.ITEM_SECTIONS) are checked for (item_section_problems()): an agenda
 # with item sections is checked again when it changes, and no other summary is. 1: a consent section's heading words
 # found in the agenda, and naming a consent agenda (pipeline/consent.py on_consent()).
@@ -385,6 +387,33 @@ def money(text: str) -> set[str]:
         before, after = text[max(0, m.start() - 3):m.start()], text[m.end():m.end() + 9]
         if "$" in before or re.fullmatch(r"\d{1,3}(?:,\d{3})*\.\d\d", m.group(0)) or re.match(r"\s*dollars", after, re.I):
             found.add(value(m.group(0)))
+    return found
+
+
+# A word that says a number a speaker gives near it is money, said without "dollars" ("the sticker fee at 50 a year",
+# "the lowest bid, at 225,000"), within SPOKEN_BEFORE characters before it or SPOKEN_AFTER after.
+MONEY_WORD = re.compile(r"\b(?:bids?|cost(?:s|ing)?|pric(?:e|es|ed|ing)|fees?|fines?|budget(?:s|ed)?|grants?|salar(?:y|ies)|"
+                        r"wages?|pa(?:y|ys|id|ying|yment|yments)|spen[dt]|spending|fund(?:s|ed|ing)?|appropriat\w*|tax(?:es)?|"
+                        r"levy|stipends?|contracts?|invoices?|donations?|revenues?|charg(?:e|es|ed|ing)|purchas\w*|amount|"
+                        r"sum|rebates?|refunds?|deposits?|dues|rent|loans?|bonds?|borrow\w*|money|cash|dollars?)\b", re.I)
+SPOKEN_BEFORE, SPOKEN_AFTER = 60, 30
+# A number that's a measure or a count, by the word after it ("3 percent", "a 20-year warranty", "340 households"):
+# not money, whatever is near it.
+MEASURE_AFTER = re.compile(r"\s*(?:-\s*)?(?:%|(?:per\s*cents?|percent(?:age)?|years?|yrs?|months?|weeks?|days?|hours?|"
+                           r"minutes?|seconds?|feet|foot|ft|square|sq|acres?|miles?|inch(?:es)?|yards?|meters?|"
+                           r"households?|homes?|houses?|people|persons?|residents?|members?|students?|units?|lots?|"
+                           r"votes?|times|spaces?|beds?|cars?|vehicles?|trees?|signatures?|degrees?|points?|stories|"
+                           r"floors?|o'clock|[ap]\.?m\b)\b)", re.I)
+
+
+def spoken_money(text: str) -> set[str]:
+    """A transcript's amounts of money: its money(), and each number a speaker gives without "dollars" with a money word
+    near it (MONEY_WORD), that isn't a measure or a count (MEASURE_AFTER)."""
+    found = money(text)
+    for v, s, e in numbers(text):
+        if v not in found and not MEASURE_AFTER.match(text, e) and (
+                MONEY_WORD.search(text, max(0, s - SPOKEN_BEFORE), s) or MONEY_WORD.search(text, e, e + SPOKEN_AFTER)):
+            found.add(v)
     return found
 
 
@@ -725,7 +754,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         pages = None
     else:
         return {"version": VERSION, "source": "none", "result": "unchecked", "problems": []}
-    found = facts(doc)
+    found = facts(doc, spoken=kind == "recording")
     on_agenda = Agenda(agenda) if kind == "recording" and agenda and agenda.strip() else None
     problems = []
     for field in FIELDS[kind]:
@@ -761,7 +790,7 @@ def check(record: dict, kind: str, pages: list[str] | None, words: frozenset = f
         outcomes = []
         for i, (text, evidence) in enumerate(zip(record.get("decisions") or [], record["decision_evidence"], strict=False)):
             whole = {p["what"] for p in problems if p.get("entry") == i + 1 and p["field"] == "decisions"}
-            found = anchored(text, evidence or {}, located, words, whole)
+            found = anchored(text, evidence or {}, located, words, whole, spoken=kind == "recording")
             if kind == "recording":
                 found += recounted((evidence or {}).get("quote") or "", located, body)
             problems += [{"field": "decisions", "entry": i + 1, **p} for p in found]
@@ -849,9 +878,11 @@ SPACED_THOUSANDS = re.compile(r"\$\s*\d{1,3}(?:,[^\S\n]+\d{3})+" + SPACED_CENTS 
                               r"|(?<![\d,])\d{1,3}(?:,[^\S\n]+\d{3}){2,}(?!\d)")
 
 
-def facts(doc: str) -> tuple:
+def facts(doc: str, spoken: bool = False) -> tuple:
     """What check_text() looks for in a document (or a passage of one): its numbers, amounts,
-    text without spaces, dates, money, and scaled amounts."""
+    text without spaces, dates, money, and scaled amounts. spoken: a recording's transcript, whose money is also what a
+    speaker gives without "dollars" (spoken_money()), which the summary gives with its currency ("the sticker fee at 50
+    a year" is "$50"). An amount of $1,000 or more is found wherever it is (number_found()), "$" or not."""
     # Numbers some PDFs' text breaks up ("$14,000,0 00", "$12, 931, 640", a space after each thousands comma) are
     # read joined too.
     joined = re.sub(r"(\d,\d{1,2})\s+(\d)", r"\1\2", doc)
@@ -862,7 +893,7 @@ def facts(doc: str) -> tuple:
     text = squashed(doc) + ("\0" + squashed(unbroken) if broken else "")
     return ({v for v, _, _ in numbers(doc)} | {v for v, _, _ in numbers(joined)},
             sorted(set(amounts(doc)) | set(amounts(joined))), text, document_dates(doc),
-            money(doc) | money(joined), scaled_amounts(doc))
+            (spoken_money if spoken else money)(doc) | money(joined), scaled_amounts(doc))
 
 
 # ---- Decisions anchored to the minutes -----------------------------------------------
@@ -1675,11 +1706,12 @@ def who_moved(text: str, region: str) -> list[dict]:
     return problems
 
 
-def anchored(text: str, evidence: dict, located: Located, words: frozenset, whole: set) -> list[dict]:
+def anchored(text: str, evidence: dict, located: Located, words: frozenset, whole: set, spoken: bool = False) -> list[dict]:
     """What's wrong with one decision's evidence: its quote isn't in the minutes, its numbers or
     names aren't near the quote (whole: what isn't in the minutes at all, already a problem), its
     vote count isn't in the passage that holds its result, who moved or seconded it isn't who the
-    minutes say, or its outcome doesn't agree with its wording, the quote, or how the motion ended."""
+    minutes say, or its outcome doesn't agree with its wording, the quote, or how the motion ended. spoken: the minutes
+    are a recording's transcript (facts())."""
     quote, outcome = (evidence.get("quote") or "").strip(), evidence.get("outcome") or ""
     problems = []
     places = located.find(quote) if quote else []
@@ -1691,7 +1723,7 @@ def anchored(text: str, evidence: dict, located: Located, words: frozenset, whol
         # To AFTER past the quote, or to the end of its passage: the order a vote adopted, after the vote
         # (Salem's council: "adopted by a Roll Call Vote of 10-0-1. ... ORDERED ... TOTAL: $9117.71").
         near = doc[max(0, s - BEFORE):e + max(AFTER, len(passage(doc, e, quote)))]
-        found = facts(near)
+        found = facts(near, spoken)
         missing = {p["what"] for p in check_text(text, near, *found[:3], words, *found[3:]) if p["kind"] != "tally"} - whole
         away = missing if away is None else away & missing
         if not away:
@@ -2162,6 +2194,24 @@ def in_agenda(words: str, text: str, pages: list[str] | None) -> bool:
                for page in pages)
 
 
+def action_words(record: dict, i: int) -> str:
+    """The words an agenda's item i (from 0) is checked by (item_action_problems()): those its summary gives for its
+    action, or, for an item it gives none and lists on a consent agenda, that agenda's heading as the summary gives it for
+    its section (summarize.ITEM_SECTIONS's section_words), where the heading names a consent agenda (consent.on_consent()).
+    The prompt asks for a section's words where the item has no note of its own, and a consent item's heading is the one
+    the model most often leaves out ("*CONSENT AGENDA (*Denotes all items on the Consent Agenda)" over items each
+    starred): it's the same heading, checked as an item's words are, so a referral or hearing still isn't borne out by
+    it. Which items are on the consent agenda is the summary's reading, as the page folds them by (pipeline/consent.py),
+    measured against agendas read by hand (evals/agendas.json)."""
+    said = record.get("item_action_words") or []
+    words = said[i] if i < len(said) else ""
+    if words.strip():
+        return words
+    sections, headings = record.get("item_sections") or [], record.get("item_section_words") or []
+    heading = headings[i] if i < len(headings) else ""
+    return heading if i < len(sections) and sections[i] == "consent" and consent.on_consent(heading) else words
+
+
 def item_action_problems(record: dict, doc: str, meeting_date: str | None = None,
                          pages: list[str] | None = None) -> list[dict]:
     """Each agenda item whose action (summarize.ITEM_ACTIONS) the agenda's text doesn't bear out: the words the
@@ -2171,7 +2221,8 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
     that say the item is placed on file, or for information, or that propose to put off an item that's a public hearing). Words are found as in_agenda() finds them, a form's label
     and value on one of pages (the agenda's text by page, where it has them). A date in a continued item's or a hearing's words is read
     against the meeting's (meeting_date): "Continued to November 24" on November 24's agenda is a hearing that night. Noted ("action"), never failed:
-    the item is shown, without its action (shown())."""
+    the item is shown, without its action (shown()). A consent item given no words is checked by its consent agenda's
+    heading (action_words())."""
     actions, said = record.get("item_actions") or [], record.get("item_action_words") or []
     items = record.get("items") or []
     text = letters_only(doc)
@@ -2179,10 +2230,13 @@ def item_action_problems(record: dict, doc: str, meeting_date: str | None = None
     for i, action in enumerate(actions):
         if action == "unstated":
             continue
-        words = said[i] if i < len(said) else ""
+        words = action_words(record, i)
         # Words for a vote or for information that say the item is sent on or heard ("refer O&A" given for a vote)
-        # say another action.
-        says = {a for a, p in SAYS_ACTION.items() if p.search(words)} | ({"continued"} if puts_off(words, meeting_date) else set())
+        # say another action. Where the consent heading stands in for the item's words, which says neither, so does
+        # the item's phrase ("Tax stabilization request, referred to the Finance Committee" given for a vote).
+        lent = words != (said[i] if i < len(said) else "")
+        says = {a for text in (words, items[i] if lent and i < len(items) else "") for a, p in SAYS_ACTION.items()
+                if p.search(text)} | ({"continued"} if puts_off(words, meeting_date) else set())
         short = len(letters_only(words)) < ACTION_WORDS_PLAIN and words != words.upper()
         if (len(letters_only(words)) < ACTION_WORDS_LEAST or short or not in_agenda(words, text, pages)
                 or (action in ("referred", "continued") and action not in says)
