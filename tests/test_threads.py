@@ -155,6 +155,9 @@ def test_the_line_on_the_meeting_page_and_the_numbers_page(tmp_path):
     assert "Also at" in line and re.search(r'<a href="/meetings/20[^"]+/">', line)
     item = (site / "meetings" / "items" / "ph26-99" / "index.html").read_text()
     assert "PH2026-099" in item and item.count('class="meeting-item"') >= 3
+    # Dates that give the year get the wider column (site.css), only where the meetings span years.
+    years = set(re.findall(r'<span class="meeting-when"><time datetime="(\d{4})', item))
+    assert years and ("meeting-list-years" in item) == (len(years) > 1)
 
 
 def test_how_many_more_links_the_numbers_page_only_where_it_has_them_all():
@@ -171,3 +174,27 @@ def test_how_many_more_links_the_numbers_page_only_where_it_has_them_all():
     # A town whose pages don't have the numbers' pages links none.
     assert threads.attach(ms, "Gloucester", pages_built=False) == []
     assert ms[-2]["minutes_summary"]["decisions"][0].also["thread"] is None
+
+
+def test_an_items_page_widens_its_date_column_only_where_the_dates_give_the_year():
+    """item_thread.html, with a stand-in for base.html: meetings across years show "Dec 15, 2026" and get the wider
+    column (site.css's meeting-list-years); those in one year show "Dec 15" in the usual one."""
+    from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+    from pipeline import build_site
+    env = Environment(loader=ChoiceLoader([DictLoader({"base.html": "{% block content %}{% endblock %}"}),
+                                           FileSystemLoader(build_site.SITE_DIR / "templates")]),
+                      autoescape=True, extensions=["jinja2.ext.i18n"])
+    env.install_null_translations(newstyle=True)
+    env.filters["date"] = build_site.format_date
+    town = {"name": "Quincy", "state_abbr": "MA"}
+
+    def page(*dates):
+        rows = [{"meeting": {"date": d, "url": f"/meetings/{d}/", "body": "Zoning Board of Appeals"}, "lines": []}
+                for d in dates]
+        return env.get_template("item_thread.html").render(
+            thread={"number": "ZBA26-51", "rows": rows, "years": len({d[:4] for d in dates}) > 1}, town=town)
+
+    across = page("2026-12-15", "2027-01-12")
+    assert "meeting-list-years" in across and "Jan 12, 2027" in across
+    within = page("2026-11-10", "2026-12-15")
+    assert "meeting-list-years" not in within and ">Dec 15<" in within

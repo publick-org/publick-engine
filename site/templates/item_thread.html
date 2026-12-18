@@ -15,7 +15,7 @@
 </nav>
 <h1>{% trans number=t.number %}Item {{ number }}{% endtrans %}</h1>
 <p class="lede">{{ _("The meetings whose agenda or minutes give this number, oldest first.") }}</p>
-<ul class="meeting-list">
+<ul class="meeting-list{% if t.years %} meeting-list-years{% endif %}">
   {% for r in t.rows %}
   {% set m = r.meeting %}
   <li class="meeting-item">
