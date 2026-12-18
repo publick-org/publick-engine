@@ -8,6 +8,7 @@
 //   daily       a daily run of the network workflow (WORKFLOW), and any new sitemap submitted to Search Console;
 //   recordings  the recordings run (RECORDINGS_WORKFLOW);
 //   archive     the nightly document archive run (ARCHIVE_WORKFLOW), with its inputs' defaults;
+//   coverage    the nightly archive coverage run (COVERAGE_WORKFLOW), for every state, as its inputs' defaults give;
 //   home        the network workflow's home check (WORKFLOW with home_check, never daily): publick.org's homepage
 //               rebuilt if a town launched since its last build. A town goes live in its first fetches on AWS Batch,
 //               which no network run follows, so without it the homepage would list the town only the next morning.
@@ -38,8 +39,8 @@
 //
 // makeScheduler({ env, secrets, enqueue, marks, now, log, sleep }) takes the environment (SCHEDULER_MODE,
 // REPOSITORY, WORKFLOW, BRANCH, ENGINE_REPOSITORY, RELEASE_WORKFLOW, ENGINE_WORKFLOW, RECORDINGS_WORKFLOW,
-// ARCHIVE_WORKFLOW, ALERT_ASSIGNEE, and optionally SITEMAP_URL, SEARCH_CONSOLE_SITE and UPTIME_PATH); secrets(), which gives
-// {github, searchConsole}: the GitHub token, or a GitHub App's key as JSON (githubToken), and the Search Console
+// ARCHIVE_WORKFLOW, ALERT_ASSIGNEE, and optionally COVERAGE_WORKFLOW, SITEMAP_URL, SEARCH_CONSOLE_SITE and
+// UPTIME_PATH); secrets(), which gives {github, searchConsole}: the GitHub token, or a GitHub App's key as JSON (githubToken), and the Search Console
 // service account's JSON key, either empty if not set; enqueue(bodies), which puts up to QUEUE_BATCH messages on
 // the uptime queue and throws if any isn't taken; the marks (makeMarks); the clock; the log; and a wait.
 import { createPrivateKey, createSign } from "node:crypto";
@@ -48,7 +49,7 @@ import { RETRY_MS, reportDown, siteHosts, startHomeCheck, startRun, startWorkflo
 import { submitSitemaps } from "../search.js";
 import { pool } from "./forms.mjs";
 
-export const JOBS = ["release", "engine", "daily", "recordings", "archive", "home", "uptime"];
+export const JOBS = ["release", "engine", "daily", "recordings", "archive", "coverage", "home", "uptime"];
 // Hosts in one uptime message, and checked at once within it.
 export const UPTIME_BATCH = 50;
 export const CHECKS_AT_ONCE = 10;
@@ -243,6 +244,8 @@ export function makeScheduler({ env, secrets, enqueue, marks, now = () => new Da
                   start: (e) => startWorkflow(e, e.REPOSITORY, e.RECORDINGS_WORKFLOW || "recordings.yml") },
     archive: { what: `${env.REPOSITORY}'s ${env.ARCHIVE_WORKFLOW || "archive.yml"}`,
                start: (e) => startWorkflow(e, e.REPOSITORY, e.ARCHIVE_WORKFLOW || "archive.yml") },
+    coverage: { what: `${env.REPOSITORY}'s ${env.COVERAGE_WORKFLOW || "coverage.yml"}`,
+                start: (e) => startWorkflow(e, e.REPOSITORY, e.COVERAGE_WORKFLOW || "coverage.yml") },
     daily: { what: `a daily run of ${env.REPOSITORY}'s ${env.WORKFLOW}`, start: (e) => startRun(e) },
     home: { what: `a home check of ${env.REPOSITORY}'s ${env.WORKFLOW}`, start: (e) => startHomeCheck(e) },
   };
