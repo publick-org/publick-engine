@@ -89,7 +89,9 @@ def test_on_the_states_coverage_files_add_their_archive_only_towns(monkeypatch):
     # town's own server needs only the sitemap.
     reader.towns()
     assert reader.sites() == [t for t in reader.towns() if t.site]
-    assert sorted(s.calls) == ["https://files.example.org/coverage/ct.json",
+    assert sorted(s.calls) == ["https://files.example.org/archive-only/ct/listed.json",
+                               "https://files.example.org/archive-only/ma/listed.json",
+                               "https://files.example.org/coverage/ct.json",
                                "https://files.example.org/coverage/ma.json", "https://publick.org/sitemap.xml"]
     listed = mq.Meetings(reader).list_towns("ma")
     assert listed["towns"][1] == {"town": "rockport-ma", "state": "MA", "site": None, "archive": ARCHIVE}
@@ -103,13 +105,60 @@ def test_a_coverage_file_that_cant_be_read_leaves_the_sites_listed_and_isnt_aske
         calls.append(url)
         if "coverage" in url:
             return Response(b"", 503)
-        return Response(s.files[url])
+        return Session.get(s, url, timeout)
 
     s.get = failing
     reader = mq.SiteReader(session=s, files="https://files.example.org", archive_only=True)
     assert [t.slug for t in reader.towns()] == ["bristol-ct", "gloucester-ma"]
     reader.towns()
     assert sum("coverage" in c for c in calls) == 2
+
+
+def listed(state, *towns, **fields):
+    return json.dumps({"format": "publick-archive-listed", "version": 1, "state": state,
+                       "towns": [{"slug": slug, "archive": archive} for slug, archive in towns], **fields}).encode()
+
+
+def test_a_town_listed_since_the_coverage_file_was_written_is_added_from_the_states_listed_file():
+    essex = "https://files.example.org/archive-only/ma/2521000/archive/"
+    other = "https://files.example.org/archive-only/ma/9999999/archive/"
+    s = session()
+    s.files["https://files.example.org/archive-only/ma/listed.json"] = listed(
+        "ma", ("essex-ma", essex), ("rockport-ma", other), ("gloucester-ma", essex), ("ipswich-nh", essex),
+        ("hamilton-ma", "http://files.example.org/x/archive/"))
+    reader = mq.SiteReader(session=s, files="https://files.example.org", archive_only=True)
+    # The coverage file's entry wins for a town both name, a site's name is never listed, and an entry the coverage
+    # file's rules refuse is left out.
+    assert [(t.slug, t.site, t.archive) for t in reader.towns()] == [
+        ("bristol-ct", "https://bristol-ct.publick.org/", None), ("essex-ma", "", essex),
+        ("gloucester-ma", "https://gloucester-ma.publick.org/", None), ("rockport-ma", "", ARCHIVE)]
+    reader.towns()
+    assert s.calls.count("https://files.example.org/archive-only/ma/listed.json") == 1
+    # A file that isn't one, or is another state's, adds nothing.
+    for bad in (b"not json", b"[]", listed("ct", ("essex-ma", essex)), listed("ma", ("essex-ma", essex), version=2),
+                json.dumps({"format": "publick-archive-listed", "version": 1, "state": "ma", "towns": {}}).encode()):
+        assert mq.archive_listed_towns(bad, "ma") == []
+    # Off, it isn't read.
+    s = session()
+    mq.SiteReader(session=s, files="https://files.example.org", archive_only=False).towns()
+    assert not any("listed" in c for c in s.calls)
+
+
+def test_a_listed_file_that_cant_be_read_adds_nothing_and_isnt_asked_again_at_once():
+    s = session()
+    calls = []
+
+    def failing(url, timeout):
+        calls.append(url)
+        if "listed" in url:
+            return Response(b"", 503)
+        return Session.get(s, url, timeout)
+
+    s.get = failing
+    reader = mq.SiteReader(session=s, files="https://files.example.org", archive_only=True)
+    assert [t.slug for t in reader.towns()] == ["bristol-ct", "gloucester-ma", "rockport-ma"]
+    reader.towns()
+    assert sum("listed" in c for c in calls) == 2
 
 
 def test_a_site_that_went_live_since_the_file_was_written_is_the_sites():

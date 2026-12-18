@@ -149,8 +149,8 @@ def test_a_config_from_the_helpers_reading_loads_with_its_readers_and_nothing_fo
     # The bucket and the archive's since are the network's layer's, left out where the same.
     assert config["storage"] == {"prefix": "archive-only/ma/2505595"}
     assert "since" not in config["document_archive"]
-    # Read again weekly: the listing pass is what finds a town with no site's new documents.
-    assert config["document_archive"]["relist_days"] == archive_listing.RELIST_DAYS
+    # Read again daily: the listing pass is what finds a town with no site's new documents.
+    assert config["document_archive"]["relist_days"] == archive_listing.ARCHIVE_ONLY_RELIST_DAYS == 1
     assert config["town"]["state_abbr"] == "MA" and config["site"]["user_agent"]
     # No site's tables: no sections, no summaries, no domain.
     assert not {"sections", "summaries", "digest", "freshness"} & set(config)
@@ -172,7 +172,7 @@ def test_a_since_other_than_the_networks_is_written(network):  # noqa: F811
     town = {**beverly_entry(), "since": "2024-07-01"}
     found = archive_only.detect(town, FakeClient(city_pages()), network, today=TODAY)
     assert tomllib.loads(archive_only.config_text(town, found))["document_archive"] == {
-        "since": "2024-07-01", "relist_days": archive_listing.RELIST_DAYS}
+        "since": "2024-07-01", "relist_days": archive_listing.ARCHIVE_ONLY_RELIST_DAYS}
 
 
 def test_only_the_readers_its_sources_name_are_kept(network):  # noqa: F811

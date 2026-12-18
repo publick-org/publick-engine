@@ -18,7 +18,10 @@ site of their own whose document archive holds a source: each state's public cov
 address, for each state the sites are in. A name the sitemap has is a site's, never an archive-only town's (a site
 that went live since the file was written). Such a town has an archive and no site files: the archive tools
 (pipeline/archive_query.py) read its archive, and the tools that read a site's files say it has none. A state's
-file is kept COVERAGE_TTL seconds, and one that couldn't be read isn't asked for again for FAILED_TTL. Off, the
+file is kept COVERAGE_TTL seconds, and one that couldn't be read isn't asked for again for FAILED_TTL. A town
+listed since the coverage file was written is in the state's listed file too (<files>/archive-only/<st>/listed.json,
+format publick-archive-listed: each town's slug and archive), kept LISTED_TTL seconds, so it's answered for within
+minutes of its archive's first listing; the coverage file's entry wins where both name a town. Off, the
 town list is the sitemap's alone. sites() is the sitemap's list either way: what a town's own server needs.
 
 A Scope narrows every answer to one town or one state: a server for gloucester-ma answers only about
@@ -68,6 +71,9 @@ ARCHIVE_HELD = ("held", "held_scanned")
 # How long a state's coverage file is kept (it's written nightly), how long one that couldn't be read waits before
 # it's asked for again, how many are kept, and the longest one read may take.
 COVERAGE_TTL, FAILED_TTL, COVERAGE_FILES, COVERAGE_TIMEOUT = 3600, 60, 64, 5
+# The archive-only towns whose archive was listed, written as each is (archive-only/<st>/listed.json), and how long
+# one is kept: a town is answered for soon after its first listing, before the nightly coverage file names it.
+LISTED_FORMAT, LISTED_VERSION, LISTED_TTL = "publick-archive-listed", 1, 600
 USER_AGENT = "Publick meetings query (+https://publick.org)"
 
 MEETINGS_PATH = "/data/meetings.json"
@@ -170,17 +176,34 @@ def archive_only_towns(body: bytes, state: str) -> list[Town]:
         return []
     if not isinstance(data, dict) or data.get("format") != COVERAGE_FORMAT or not isinstance(data.get("towns"), list):
         return []
-    found = []
-    for t in data["towns"]:
-        if not isinstance(t, dict) or t.get("site") or t.get("status") not in ARCHIVE_HELD:
-            continue
-        slug, archive = t.get("slug"), t.get("archive")
-        if not isinstance(slug, str) or not TOWN_SLUG.fullmatch(slug) or slug[-2:] != state:
-            continue
-        if not isinstance(archive, str) or not archive.startswith("https://") or not archive.endswith("/archive/"):
-            continue
-        found.append(Town(slug, "", archive))
-    return found
+    return [town for t in data["towns"]
+            if isinstance(t, dict) and t.get("status") in ARCHIVE_HELD and (town := archive_town(t, state))]
+
+
+def archive_town(t: dict, state: str) -> Town | None:
+    """An archive-only town from a state file's entry: a town of the state's name, its archive an https address
+    ending /archive/, and no site; else None."""
+    if not isinstance(t, dict) or t.get("site"):
+        return None
+    slug, archive = t.get("slug"), t.get("archive")
+    if not isinstance(slug, str) or not TOWN_SLUG.fullmatch(slug) or slug[-2:] != state:
+        return None
+    if not isinstance(archive, str) or not archive.startswith("https://") or not archive.endswith("/archive/"):
+        return None
+    return Town(slug, "", archive)
+
+
+def archive_listed_towns(body: bytes, state: str) -> list[Town]:
+    """The towns a state's listed file gives (archive-only/<st>/listed.json), read as the coverage file's are. A file
+    that isn't one, or is another state's, gives none."""
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if (not isinstance(data, dict) or data.get("format") != LISTED_FORMAT or data.get("version") != LISTED_VERSION
+            or data.get("state") != state or not isinstance(data.get("towns"), list)):
+        return []
+    return [town for t in data["towns"] if (town := archive_town(t, state))]
 
 
 def no_site(town: Town) -> QueryError:
@@ -305,6 +328,9 @@ class SiteReader:
         # The states' coverage files, parsed, and those that couldn't be read just now.
         self._coverage = _Cache(COVERAGE_TTL, COVERAGE_FILES)
         self._failed = _Cache(FAILED_TTL, COVERAGE_FILES)
+        # The states' listed files, the same way.
+        self._listed = _Cache(LISTED_TTL, COVERAGE_FILES)
+        self._listed_failed = _Cache(FAILED_TTL, COVERAGE_FILES)
 
     def _get(self, url: str, cache: _Cache | None = None, keep_missing: bool = False) -> bytes:
         cache = cache or self._cache
@@ -358,29 +384,42 @@ class SiteReader:
         return sorted(sites + self._archive_only(sites), key=lambda t: t.slug)
 
     def _archive_only(self, sites: list[Town]) -> list[Town]:
-        """The archive-only towns of the states the sites are in, from each state's coverage file, but for a name a
-        site has; a state whose file isn't there, or can't be read just now, gives none."""
+        """The archive-only towns of the states the sites are in, from each state's coverage file and then its listed
+        file (a town in both is the coverage file's), but for a name a site has; a state whose file isn't there, or
+        can't be read just now, gives none from it."""
         taken = {t.slug for t in sites}
         states = sorted({t.state for t in sites})
-        kept = {st: self._coverage.get(st) for st in states}
-        wanted = [st for st in states if kept[st] is None and self._failed.get(st) is None]
+        files = [(self._coverage, self._failed, "coverage/{}.json", archive_only_towns),
+                 (self._listed, self._listed_failed, "archive-only/{}/listed.json", archive_listed_towns)]
+        kept = {(i, st): cache.get(st) for i, (cache, *_) in enumerate(files) for st in states}
+        wanted = [(i, st) for (i, st), found in kept.items() if found is None and files[i][1].get(st) is None]
         if wanted:
             with ThreadPoolExecutor(max_workers=8) as pool:
-                for st, found in zip(wanted, pool.map(self._read_coverage, wanted), strict=True):
-                    kept[st] = found
-        return [t for st in states for t in (kept[st] or ()) if t.slug not in taken]
+                read = pool.map(lambda w: self._read_state_file(w[1], *files[w[0]]), wanted)
+                for w, found in zip(wanted, read, strict=True):
+                    kept[w] = found
+        found = []
+        for st in states:
+            for i in range(len(files)):
+                for t in kept[i, st] or ():
+                    if t.slug not in taken:
+                        taken.add(t.slug)
+                        found.append(t)
+        return found
 
-    def _read_coverage(self, state: str) -> tuple[Town, ...] | None:
-        url = f"{self.files}/coverage/{state}.json"
+    def _read_state_file(self, state: str, cache: _Cache, failed: _Cache, path: str, parse) -> tuple[Town, ...] | None:
+        """A state's file of archive-only towns, parsed and kept; () where there's none, None (and not asked for
+        again for FAILED_TTL) where it can't be read just now."""
+        url = f"{self.files}/{path.format(state)}"
         try:
             response = self.session.get(url, timeout=min(self.timeout, COVERAGE_TIMEOUT))
         except requests.RequestException:
             response = None
         if response is None or (response.status_code >= 400 and response.status_code != 404):
-            self._failed.put(state, True)
+            failed.put(state, True)
             return None
-        found = tuple(archive_only_towns(response.content, state)) if response.status_code == 200 else ()
-        self._coverage.put(state, found)
+        found = tuple(parse(response.content, state)) if response.status_code == 200 else ()
+        cache.put(state, found)
         return found
 
     def read(self, town: Town, path: str) -> bytes:

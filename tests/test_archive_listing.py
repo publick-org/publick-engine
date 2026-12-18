@@ -110,6 +110,65 @@ def test_a_portal_step_capped_to_its_turn_ends_with_more_and_runs_again(tmp_path
     assert found["steps"]["Fetch Open Meetings portal meetings"]["ok"] is True
 
 
+def test_the_portals_history_is_carried_with_the_kept_store_and_only_with_it(tmp_path):
+    town = make_town(tmp_path)
+    portal = {"opengov_meetings": {"page_url": "https://opengov.sos.ri.gov", "prefix": "Warren", "every_body": True,
+                                   "since": "2025-01-01"}}
+    config = {"slug": "warren-ri", **portal}
+    step = "Fetch Open Meetings portal meetings"
+    history = {"Warren": {"since": "2025-01-01", "bodies": ["*every body*"], "read": "2026-12-10",
+                          "reconciled": "2026-12-10"}}
+    unread = {"5": {"date": "2025-04-01", "start_time": None, "location": "", "status": "scheduled"}}
+    plain = fake_steps({}, {})
+    seen = []
+
+    def run_step(source, name, timeout, env, held, grace=0.0):
+        result = plain(source, name, timeout, env, held, grace)
+        if source.name == step:
+            path = Path(env["PUBLICK_TOWN_DIR"]) / "data" / "meetings" / "opengov_status.json"
+            seen.append(json.loads(path.read_text()) if path.exists() else {})
+            path.write_text(json.dumps({"history": history, "unread": unread, "tries": {}, "pages_read": 1}))
+        return result
+    kept = []
+    first = listing.list_documents("warren-ri", town / "config", town / "data", config, {}, "2025-01-01", NOW,
+                                   run_step=run_step, keep=lambda m, n: kept.append((m, n)))
+    assert seen[-1] == {}                                   # a first pass: nothing to go on from
+    meetings, notes = kept[-1]
+    assert notes == {"opengov_status.json": {"history": history, "unread": unread}}
+    # Never with the step (listing.json), only with the store.
+    assert "history" not in json.dumps(first["steps"][step])
+    # The next pass gets them back with the store they describe, in the reader's status file.
+    content = listing.kept_file(meetings, "warren-ri", NOW, notes)
+    assert listing.kept_listing(content, NOW + timedelta(days=1)) == (meetings, notes)
+    later = NOW + timedelta(days=1)
+    store_back, notes_back = listing.kept_listing(content, later)
+    listing.list_documents("warren-ri", town / "config", town / "data", config, {}, "2025-01-01", later, first,
+                           run_step=run_step, kept=store_back, kept_notes=notes_back, relist_days=1)
+    assert seen[-1]["history"] == history and seen[-1]["unread"] == unread
+    # A store too old to start from drops its notes with it, and so does one that couldn't be read.
+    assert listing.kept_listing(content, NOW + timedelta(days=listing.KEPT_DAYS)) == (None, {})
+    for store_given in (None, listing.UNREADABLE):
+        listing.list_documents("warren-ri", town / "config", town / "data", config, {}, "2025-01-01",
+                               later + timedelta(days=1), first, run_step=run_step, kept=store_given,
+                               kept_notes=notes, relist_days=1)
+        assert "history" not in seen[-1] and "unread" not in seen[-1]
+    # A run stopped while the portal step ran keeps the notes it wrote in its grace with the store it saved.
+    newer = {"Warren": {**history["Warren"], "read": "2026-12-12"}}
+
+    def stopped(source, name, timeout, env, held, grace=0.0):
+        if source.name != step:
+            return plain(source, name, timeout, env, held, grace)
+        path = Path(env["PUBLICK_TOWN_DIR"]) / "data" / "meetings" / "opengov_status.json"
+        path.write_text(json.dumps({"history": newer, "unread": {}}))
+        raise SystemExit(143)
+    kept.clear()
+    with pytest.raises(SystemExit):
+        listing.list_documents("warren-ri", town / "config", town / "data", config, {}, "2025-01-01",
+                               later + timedelta(days=2), first, run_step=stopped, kept=store_back,
+                               kept_notes=notes_back, keep=lambda m, n: kept.append((m, n)), relist_days=1)
+    assert kept[-1][1] == {"opengov_status.json": {"history": newer, "unread": {}}}
+
+
 def test_a_step_with_more_to_read_is_due_the_next_pass():
     step = {"ok": False, "more": True, "at": NOW.isoformat(), "error": "read what fits its turn"}
     assert listing.step_due(step, NOW + timedelta(hours=1))
@@ -351,7 +410,7 @@ def test_a_step_stopped_partway_keeps_what_it_read_and_the_next_night_goes_on_fr
     kept = []
     first = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
                                    run_step=fake_steps({}, {website: "stopped after 1680 seconds"}, read=read),
-                                   keep=kept.append)
+                                   keep=lambda m, n: kept.append(m))
     step = first["steps"][website]
     # What it had read is kept: its links, and the store the next night starts from.
     assert step["timed_out"] and step["listed"] == 1 and step["timeouts"] == 0 and not first["complete"]
@@ -370,7 +429,7 @@ def test_a_step_stopped_partway_keeps_what_it_read_and_the_next_night_goes_on_fr
     seen = {}
     second = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01",
                                     NOW + timedelta(days=1), first, run_step=reader(seen), kept=kept[-1],
-                                    keep=kept.append)
+                                    keep=lambda m, n: kept.append(m))
     assert list(seen) == [website] and "2" in seen[website]   # it starts from what it read the night before
     assert second["complete"] and not listing.due(second, "2025-01-01", NOW + timedelta(days=90), config)
     assert [w["url"] for w in second["links"]] == ["https://city.example/a2", "https://city.example/a3"]
@@ -436,7 +495,7 @@ def test_a_kept_store_that_couldnt_be_read_is_left_as_it_was(tmp_path):
     kept = []
     found = listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
                                    "2025-01-01", NOW, run_step=fake_steps({}), kept=listing.UNREADABLE,
-                                   keep=kept.append)
+                                   keep=lambda m, n: kept.append(m))
     assert found["complete"] and kept == []
 
 
@@ -486,6 +545,8 @@ def test_the_kept_store_is_read_back_and_one_that_cant_be_is_none():
     assert listing.kept_meetings(None) is None and listing.kept_meetings(b"not gzip") is None
     import gzip
     assert listing.kept_meetings(gzip.compress(b'{"format": "other", "meetings": {}}')) is None
+    # A file from before notes were kept with the store reads with none.
+    assert listing.kept_listing(kept, NOW) == (store, {})
 
 
 def test_a_step_asked_to_stop_saves_what_its_reader_holds(tmp_path, monkeypatch):
@@ -652,6 +713,18 @@ def test_a_complete_listing_is_due_again_after_relist_days_and_not_before():
     assert not listing.step_due(later["steps"]["Fetch meetings"], NOW + timedelta(days=days), 1, days)
 
 
+def test_a_daily_relist_is_due_a_little_early_and_relist_now_makes_every_ok_step_due():
+    ok = {"ok": True, "at": NOW.isoformat()}
+    # A nightly job that starts a few minutes earlier than the last still finds the step due.
+    assert listing.step_due(ok, NOW + timedelta(hours=23, minutes=50), 1, 1)
+    assert not listing.step_due(ok, NOW + timedelta(hours=24 - listing.RELIST_SLACK_HOURS - 1), 1, 1)
+    # relist_days 0 (document_archive --relist-now): every step that ended ok, however recently.
+    assert listing.step_due(ok, NOW + timedelta(minutes=5), 1, 0)
+    # A failing step keeps its wait.
+    failed = {"ok": False, "at": NOW.isoformat(), "error": "HTTP 403", "failures": listing.QUICK_RETRIES + 1}
+    assert not listing.step_due(failed, NOW + timedelta(days=1), 1, 0)
+
+
 def test_a_relist_goes_on_from_the_kept_store_and_finds_whats_new(tmp_path):
     town = make_town(tmp_path)
     config = {"slug": "gloucester", **CITY}
@@ -659,7 +732,7 @@ def test_a_relist_goes_on_from_the_kept_store_and_finds_whats_new(tmp_path):
     new = {"2": meeting("2", "2026-12-08", agenda_url="https://city.example/a2")}
     kept = []
     first = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
-                                   run_step=fake_steps({"Fetch meetings": old}), keep=kept.append)
+                                   run_step=fake_steps({"Fetch meetings": old}), keep=lambda m, n: kept.append(m))
     assert first["complete"]
     seen = {}
 
@@ -670,7 +743,7 @@ def test_a_relist_goes_on_from_the_kept_store_and_finds_whats_new(tmp_path):
     later = NOW + timedelta(days=listing.RELIST_DAYS)
     assert not listing.due(first, "2025-01-01", later, config)
     second = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", later,
-                                    first, run_step=reader, kept=kept[-1], keep=kept.append,
+                                    first, run_step=reader, kept=kept[-1], keep=lambda m, n: kept.append(m),
                                     relist_days=listing.RELIST_DAYS)
     # Read again from the store the last pass left, so its reader reads only what it hadn't.
     assert "1" in seen["Fetch meetings"]
@@ -686,7 +759,7 @@ def test_the_listing_and_its_store_are_kept_after_each_step(tmp_path):
              "Fetch minutes": {"7": meeting("7", "2025-03-04", minutes=[doc("https://city.example/m7")])}}
     kept, written = [], []
     found = listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
-                                   run_step=fake_steps(lists), keep=kept.append, write=written.append)
+                                   run_step=fake_steps(lists), keep=lambda m, n: kept.append(m), write=written.append)
     assert len(kept) == len(written) == 2
     assert list(written[0]["steps"]) == ["Fetch meetings"] and not written[0]["complete"]
     assert [w["url"] for w in written[0]["links"]] == ["https://city.example/a1"] and "1" in kept[0]
@@ -723,7 +796,7 @@ def test_a_run_stopped_during_a_step_keeps_what_it_read_and_the_steps_before(tmp
     kept, written = [], []
     with pytest.raises(SystemExit):
         listing.list_documents("gloucester", town / "config", town / "data", config, {}, "2025-01-01", NOW,
-                               run_step=run_step, keep=kept.append, write=written.append)
+                               run_step=run_step, keep=lambda m, n: kept.append(m), write=written.append)
     last = written[-1]
     assert last["steps"]["Fetch meetings"]["ok"] and last["steps"][website]["stopped"] and not last["complete"]
     assert [w["url"] for w in last["links"]] == ["https://city.example/a2", "https://city.example/a1"]
@@ -745,7 +818,7 @@ def test_a_run_stopped_before_any_step_ran_keeps_nothing(tmp_path, monkeypatch):
     kept, written = [], []
     with pytest.raises(SystemExit):
         listing.list_documents("gloucester", town / "config", town / "data", {"slug": "gloucester", **CITY}, {},
-                               "2025-01-01", NOW, run_step=run_step, keep=kept.append, write=written.append)
+                               "2025-01-01", NOW, run_step=run_step, keep=lambda m, n: kept.append(m), write=written.append)
     assert kept == written == []
 
 
