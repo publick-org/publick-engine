@@ -2,7 +2,8 @@
 
 A meeting's day and time sit in a fixed column beside its name: on the home
 page the day above the time ("MON, OCT 12"), on a board's page and the
-digest's list of issues the date alone ("Oct 12"). The site checks catch a
+digest's list of issues the date alone ("Oct 12"), and on an item's page
+across years the date with its year ("Dec 15, 2026"). The site checks catch a
 date wider than its column, but only once a town has a meeting on it: on
 2026-10-06 Lewiston's first meeting on a two-digit day held that morning's
 engine update (#83). Here every weekday, month, and day is laid out in a
@@ -36,6 +37,8 @@ PAGE = """{% from "macros.html" import meeting_item %}<!doctype html>
 <ul class="meeting-list" id="board">{% for m in by_date %}{{ meeting_item(m, show_date=true, show_body=false) }}{% endfor %}</ul>
 <ul class="meeting-list" id="digest">{% for m in by_date %}<li class="meeting-item"><span class="meeting-when">
   <time datetime="{{ m.date }}">{{ m.date | date("mon_day") }}</time></span><div class="meeting-main">Week</div></li>{% endfor %}</ul>
+<ul class="meeting-list meeting-list-years" id="item-thread">{% for m in by_date %}<li class="meeting-item"><span class="meeting-when">
+  <time datetime="{{ m.date }}">{{ m.date | date("mon_day_year") }}</time></span><div class="meeting-main">Zoning Board</div></li>{% endfor %}</ul>
 </main></body></html>"""
 
 # The rows whose date is wider than its column, by list.
@@ -103,5 +106,5 @@ def test_every_date_fits_its_column(browser, site, lang, viewport):
     rows = tab.evaluate("document.querySelectorAll('.meeting-when').length")
     crowded = tab.evaluate(CROWDED)
     context.close()
-    assert rows == 2 * (7 * 366) + 2 * 366
+    assert rows == 2 * (7 * 366) + 3 * 366
     assert not crowded, f"{len(crowded)} dates wider than their column ({lang}, {viewport}), such as {crowded[:5]}"
