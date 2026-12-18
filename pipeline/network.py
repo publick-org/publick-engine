@@ -1931,14 +1931,16 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
     how many were read with when kept ("read": read_at, which records from before it lack), and of
     those read in the last READ_DAYS, how many ("read_recently") and how many failed
     ("read_failures_recently"): a share that jumps when a library update fails every document of
-    a kind (read_failure_jump()); and how many write about the document the model was given rather than about
-    the meeting ("about_input": factcheck.input_problems(), "No agenda appears in the document provided"), checked
-    or not, whose words the site leaves out."""
+    a kind (read_failure_jump()); how many of them had text the fact check read by a reading that changes it, a
+    font with no map to characters or one in the Private Use Area ("read_decoded": factcheck.pages()); and how many
+    write about the document the model was given rather than about the meeting ("about_input":
+    factcheck.input_problems(), "No agenda appears in the document provided"), checked or not, whose words the site
+    leaves out."""
     # Imported here, as listings is in activity(): factcheck needs the readers' packages.
     from pipeline import factcheck
     counts = {"summaries": 0, "ok": 0, "failed": 0, "weak": 0, "unchecked": 0, "not_yet": 0,
               "held_back": 0, "entries_not_shown": 0, "vote_counts_left_out": 0, "read_failures": 0,
-              "read": 0, "read_recently": 0, "read_failures_recently": 0, "about_input": 0}
+              "read": 0, "read_recently": 0, "read_failures_recently": 0, "read_decoded": 0, "about_input": 0}
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=READ_DAYS)).isoformat(timespec="seconds")
     for path in sorted((data / "summaries").glob("*.json")):
         try:
@@ -1951,6 +1953,7 @@ def fact_checks(data: Path, now: datetime | None = None) -> dict:
         counts["summaries"] += 1
         counts["read_failures"] += bool(record.get("read_failures"))
         counts["read"] += bool(record.get("read_at"))
+        counts["read_decoded"] += bool(record.get("read_decoded"))
         if read_since(record.get("read_at"), since):
             counts["read_recently"] += 1
             counts["read_failures_recently"] += bool(record.get("read_failures"))

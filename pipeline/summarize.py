@@ -1603,11 +1603,17 @@ def with_failures(record: dict, pdf: pdftext.Pdf, kept: bool = False, at: dateti
     already has too, but those this reading did again (pdftext.worked()), for a record whose text wasn't read again.
     The town's run record counts the documents read in its last days, and those with a failure (pipeline/network.py's
     fact_checks()), so a status page shows a town whose share of documents that can't be read jumps (a PDF library
-    update that fails every document of a kind), which a warning in a run's log alone wouldn't."""
+    update that fails every document of a kind), which a warning in a run's log alone wouldn't. Where the fact check
+    read its text (pipeline/factcheck.py's pages()), also how many of its pages each reading that changes the text
+    changed ("read_decoded": {"unmapped font": 2}), or none where none did, which the run record counts too."""
     failures = pdf.failures if isinstance(pdf, pdftext.Pdf) else {}
     done = pdf.read if isinstance(pdf, pdftext.Pdf) else set()
     before = {k: v for k, v in (record.get("read_failures") or {}).items() if k not in done} if kept else {}
     found = {**before, **failures}
+    if "fact check's text" in done:
+        record = {k: v for k, v in record.items() if k != "read_decoded"}
+        if pdf.decoded:
+            record["read_decoded"] = dict(pdf.decoded)
     record = {k: v for k, v in record.items() if k != "read_failures"}
     record["read_at"] = (at or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     if found:

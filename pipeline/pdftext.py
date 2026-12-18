@@ -72,13 +72,16 @@ class Pdf:
     kept, with what reading it raised, so each is made once however many of this module's functions, and
     pipeline/votes.py's and pipeline/factcheck.py's, are given it. name: the document's, for a warning that a
     reading of it failed. failures: each reading of it that failed, and the type of what it raised (failed()); read:
-    each that worked (worked()), so a failure an earlier reading of the document noted can be known to be past."""
+    each that worked (worked()), so a failure an earlier reading of the document noted can be known to be past;
+    decoded: how many pages a reading of its text that changes it changed (pipeline/factcheck.py's pages()), once
+    that's read."""
 
     def __init__(self, data: bytes, name: str = ""):
         self.data = data
         self.name = name
         self.failures: dict[str, str] = {}
         self.read: set[str] = set()
+        self.decoded: dict[str, int] = {}
         self._reader = None
         self._lines = None
         # What each page shows beside its text, read with its lines (page_marks()).

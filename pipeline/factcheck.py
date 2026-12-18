@@ -182,8 +182,10 @@ from pipeline.streets import HOUSE_NUMBER, SUFFIXES
 # 16: an outcome whose words aren't in the decision or its quote ("unsaid") is noted, and the decision shown without its
 # outcome, not held back; more of the words for referred (sent, forwarded, advanced or submitted to a body), continued
 # ("moved to next month", "remain on the agenda"), tabled and continued ("kept the ordinance in committee") and withdrawn
-# ("removed", "pulled", "rescinded").
-VERSION = 16
+# ("removed", "pulled", "rescinded"). 17: a quote doesn't skip a "not" just before its next word (NOT_SKIPPED); a quote
+# with "İ" found where it is (fold()); a yes to a committee's report or recommendation isn't the item approved
+# (REPORT_YES); "table to" and "postpone to" a later meeting put an item off (PUT_OFF).
+VERSION = 17
 # What only a recording's summary is checked for, beside what every summary is (VERSION): a recording's summary is
 # checked again when either changes, and every other summary only when VERSION does. 1: its amounts and addresses
 # held to its meeting's agenda (against_agenda()); a committee's vote recounted (recounted()), and the votes it leaves
@@ -197,8 +199,9 @@ RECORDING_VERSION = 4
 # "continued", not a public hearing, and a date in its words is read against the meeting's. 2: a form's label and the
 # value filled in beside it ("Introduced for: Consent"), found on one page, and the text of a font with no map to
 # characters (page_text()); a vote whose words propose to put off an item that's a public hearing (proposes_put_off()). 3: a
-# consent item given no words of its own is checked by its consent agenda's heading (action_words()).
-ITEM_ACTION_VERSION = 3
+# consent item given no words of its own is checked by its consent agenda's heading (action_words()). 4: "Table to the
+# next meeting", "postpone to 12/8" put an item off (PUT_OFF).
+ITEM_ACTION_VERSION = 4
 # What only an agenda's item sections (summarize.ITEM_SECTIONS) are checked for (item_section_problems()): an agenda
 # with item sections is checked again when it changes, and no other summary is. 1: a consent section's heading words
 # found in the agenda, and naming a consent agenda (pipeline/consent.py on_consent()).
@@ -902,6 +905,12 @@ BEFORE, AFTER = 3000, 300
 # What a quote may skip of the document's text in one place (a page header, a line number), and in all;
 # and how far after a motion a quote cut with "..." may find how it ended (a few pages of discussion).
 GAP, GAPS, LATER = 150, 300, 12000
+# What a quote may not skip (GAP), nor pass over to find its last words in another order (IN_ORDER): a "not" just before
+# its next word, which turns that word round ("did pass" isn't found in "did not pass", "can approve" in "cannot
+# approve" or "can't approve", "did carry" in "didn't carry"). Only one right before the word, with nothing between but
+# spaces and a line's number ("did not\n12\npass"): a roll call's "Councilor Ruiz, not present." or "Opposed? No."
+# between two of a quote's names is the document's own aside.
+NOT_SKIPPED = re.compile(r"(?:\b(?:not|never)|n['’]t|^n?['’]t|^nt)(?:\s+\d{1,4})*\s*$", re.I)
 # A quote's last words may be in another order than the PDF's text has them (a roll call the model read
 # as the page shows it, "Yea: 3 - Colon Hayes, Sica and Winslow", where the text has "Yea: Colon Hayes,
 # Sica and Winslow3"), once at least this many of its words, and half of them, are found in order: each
@@ -1123,6 +1132,20 @@ ITEM_YES = re.compile(r"\b(?:approv(?:e|ed|es|ing)|adopt(?:s|ed|ing)?|accept(?:s
                       r"(?-i:\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?|(?:Grant|Award)(?:ed|ing)|GRANT(?:S|ED|ING)?|"
                       r"AWARD(?:S|ED|ING)?)\b)|(?<!MOTION )(?-i:\bPASSED\b)", re.I)
 
+# A yes to a committee's report or its recommendation, not to the item: "voted to accept the report and adopt the
+# recommendation" (Salem's council, for an item its committee kept), "accepted the Finance Committee's report". It says
+# whatever the report recommends, which may be to keep, table or refer the item. Not "approve the plan with the
+# recommendations", where the item is what's approved.
+REPORT_YES = re.compile(r"\b(?:approv|adopt|accept|endors|confirm|ratif)\w*\s+(?:(?!(?:with|and|as|subject|including|per|of)\b)"
+                        r"[\w'’-]+\s+){0,3}?(?:report|recommendation)s?\b", re.I)
+
+
+def item_yes(quote: str, pattern: re.Pattern = ITEM_YES, verb: int | str = 0) -> re.Match | None:
+    """The first of a quote's words for a yes (pattern) whose verb (that group of it) isn't a yes to a report or a
+    recommendation (REPORT_YES)."""
+    reports = [(r.start(), r.end()) for r in REPORT_YES.finditer(quote)]
+    return next((m for m in pattern.finditer(quote) if not any(a <= m.start(verb) < b for a, b in reports)), None)
+
 
 def says_otherwise(outcome: str, text: str, quote: str) -> str | None:
     """Where a decision and its quote don't both say its outcome in its words (SAYS), what says another: the
@@ -1144,7 +1167,7 @@ def says_otherwise(outcome: str, text: str, quote: str) -> str | None:
     said = re.sub(r"\bvote\s+to\s+\w+", " ", PROPOSED.sub(" ", quote), flags=re.I)
     if no := DENIED.search(said):
         return no.group(0)
-    if outcome in ("tabled", "continued", "withdrawn") and (yes := ITEM_YES.search(said)):
+    if outcome in ("tabled", "continued", "withdrawn") and (yes := item_yes(said)):
         return yes.group(0)
     for other in SAYS:
         if other not in (outcome, "recommended", *AKIN.get(outcome, ())) and (found := SAYS[other].search(said)):
@@ -1301,6 +1324,13 @@ def near_spelling(a: str, b: str) -> bool:
     return row[-1] <= SLIP_EDITS and not slip_guarded(a) and not slip_guarded(b)
 
 
+def fold(text: str) -> str:
+    """A text's letters and digits as Located finds a quote in them: each character in its compatible form (NFKC),
+    lowercased, character by character, so each of the document's gives the same whatever is beside it. "İ" lowercased
+    is "i" and a combining dot, which isn't kept; "ﬁ" is "fi"."""
+    return "".join(f for c in text for f in unicodedata.normalize("NFKC", c).lower() if f.isalnum())
+
+
 class Located:
     """A document's text without spaces or punctuation, lowercased, with where each of its
     characters came from, to find a quote however the PDF's text broke it up."""
@@ -1310,7 +1340,14 @@ class Located:
         # How many of a quote's words may slip (SLIPS): none in a PDF's text.
         self.slips = slips
         self.calls = self.all_calls = 0
-        kept = [(c.lower(), i) for i, c in enumerate(doc) if c.isalnum()]
+        # Each character as fold() gives it, with where it came from: one may give two ("ﬁ") or none.
+        kept = []
+        for i, c in enumerate(doc):
+            if c.isascii():
+                if c.isalnum():
+                    kept.append((c.lower(), i))
+            else:
+                kept.extend((f, i) for f in fold(c))
         self.text = "".join(c for c, _ in kept)
         self.at = [i for _, i in kept]
         # What find() found for each quote: the decisions' pages and their checks look for the same quotes.
@@ -1335,7 +1372,8 @@ class Located:
 
     def places(self, quote: str) -> list[tuple[int, int]]:
         # Words of any letters, as the document's text keeps them ("Ramón", not "Ram" and "n").
-        parts = [re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", p).lower()) for p in re.split(r"\.\.\.|…", quote)]
+        parts = [[w for w in map(fold, re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", p))) if w]
+                 for p in re.split(r"\.\.\.|…", quote)]
         parts = [p for p in parts if p]
         if not parts or not self.text:
             return []
@@ -1388,13 +1426,14 @@ class Located:
             if i == 0:
                 return None
             nxt = self.text.find("".join(part[i:i + 2]), pos, pos + GAP + 1)
-            if nxt != -1 and skipped + (nxt - pos) <= GAPS:
+            if nxt != -1 and skipped + (nxt - pos) <= GAPS and not NOT_SKIPPED.search(self.skipped(pos, nxt)):
                 skipped += nxt - pos
                 pos = nxt
                 continue
             # Or the rest in another order, close by.
             rest = self.text[pos:pos + REST]
-            if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]):
+            if i >= IN_ORDER and 2 * i >= len(part) and all(w in rest for w in part[i:]) and not any(
+                    NOT_SKIPPED.search(self.skipped(pos, pos + rest.find(w))) for w in part[i:] if rest.find(w) > 0):
                 pos += max(rest.rfind(w) + len(w) for w in part[i:])
                 break
             # Or, in a recording's quote, a word slipped (SLIPS): one that says nothing, or the word before it said
@@ -1438,6 +1477,11 @@ class Located:
                 nxt, n = self.text.find(first, nxt + 1, pos + LATER), n + 1
         return None
 
+    def skipped(self, start: int, end: int) -> str:
+        """The document's own text between two places in its text: from just after the character before start to the
+        character at end."""
+        return self.doc[self.at[start - 1] + 1 if start else 0:self.at[end]]
+
     def word_starts(self, at: int) -> bool:
         """Whether a word of the document starts at at in its text."""
         return at < len(self.at) and (self.at[at] == 0 or not self.doc[self.at[at] - 1].isalnum())
@@ -1450,14 +1494,15 @@ class Located:
         m = re.search(r"([^\W_]+)[\W_]*$", self.doc[max(0, self.at[at] - 60):self.at[at]])
         if not m or not self.word_starts(at - len(m.group(1))):
             return None
-        return unicodedata.normalize("NFKC", m.group(1)).lower(), at - len(m.group(1))
+        word = fold(m.group(1))
+        return word, at - len(word)
 
     def word(self, at: int) -> str | None:
         """The document's whole word that starts at at in its text, lowercased (None where none does)."""
         if not self.word_starts(at):
             return None
         m = re.match(r"[^\W_]+", self.doc[self.at[at]:self.at[at] + 60])
-        return unicodedata.normalize("NFKC", m.group(0)).lower() if m else None
+        return fold(m.group(0)) or None if m else None
 
     def ended(self, start: int, end: int) -> bool:
         """Whether the document from start to end in its text holds a motion's result (RESULT_NO, CARRIED) and then
@@ -1572,7 +1617,7 @@ PUT_ASIDE = re.compile(r"\b(?:motion|it|item|matter|order|request|petition|resol
 # A motion to approve the item, named in a quote: "Motion to approve the budget transfer", "moved to adopt the zoning
 # amendment".
 TO_APPROVE = re.compile(r"\b(?:motion|moved?|moves|vote[sd]?)\s+(?:\w+\s+){0,3}?to\s+(?:\w+ly\s+)?"
-                        r"(?:approve|adopt|accept|authorize|grant|award|ratify|enact|ordain|pass)\b", re.I)
+                        r"(?P<verb>approve|adopt|accept|authorize|grant|award|ratify|enact|ordain|pass)\b", re.I)
 
 
 def approval_carried(outcome: str, quote: str, ended: list) -> str | None:
@@ -1580,10 +1625,11 @@ def approval_carried(outcome: str, quote: str, ended: list) -> str | None:
     ended, where it carried at every place the quote is: the item was approved, not tabled, continued or withdrawn
     ("Motion to approve the budget transfer", then "Motion carried 5-0", tabled). Not for referred or recommended: a
     committee's motion to approve is often its recommendation, or sends the item on."""
-    if outcome not in ("tabled", "continued", "withdrawn") or not TO_APPROVE.search(quote):
+    yes = item_yes(quote, TO_APPROVE, "verb")
+    if outcome not in ("tabled", "continued", "withdrawn") or not yes:
         return None
     if ended and all(r and r[0] for r in ended):
-        return f"{TO_APPROVE.search(quote).group(0)} ... {ended[0][1]}"
+        return f"{yes.group(0)} ... {ended[0][1]}"
     return None
 
 
@@ -1945,27 +1991,45 @@ def symbol_letters(text: str, font=None) -> str:
     return read if sum(c.isalpha() for c in letters) >= UNMAPPED_LETTERS * len(letters) else text
 
 
-def page_text(page) -> str:
+# What each reading of a piece of text that changes it is named, where a PDF's record counts its pages (pages()).
+UNMAPPED_FONT, PRIVATE_USE = "unmapped font", "private use area"
+
+
+def page_text(page, decoded: set | None = None) -> str:
     """A page's text layer, as pypdf extracts it, with text in a font that has no map to characters read in the standard
     glyph order (unshifted()), and text a font put in the Private Use Area read as the characters it shows
-    (symbol_letters()). pypdf's text is its pieces as the visitor gets them, joined."""
+    (symbol_letters()). pypdf's text is its pieces as the visitor gets them, joined. decoded: given, each of those two
+    readings (UNMAPPED_FONT, PRIVATE_USE) that changed a piece of the page's text is added to it."""
     pieces = []
-    page.extract_text(visitor_text=lambda text, cm, tm, font, size: pieces.append(
-        unshifted(text) if unmapped(font) else symbol_letters(text, font)))
+
+    def visit(text, cm, tm, font, size):
+        read = unshifted(text) if unmapped(font) else symbol_letters(text, font)
+        if decoded is not None and read != text:
+            decoded.add(UNMAPPED_FONT if unmapped(font) else PRIVATE_USE)
+        pieces.append(read)
+
+    page.extract_text(visitor_text=visit)
     return "".join(pieces)
 
 
 def pages(pdf) -> list[str] | None:
     """The text layer of each page of a PDF (its bytes, or a pdftext.Pdf, whose reader is shared) (None if it can't be
     read, or has no text at all), with text in a font with no map to characters read in the standard glyph order
-    (page_text())."""
+    (page_text()). How many pages each of page_text()'s readings changed is kept in the Pdf's decoded, so a record can
+    say how far a reading reaches (pipeline/summarize.py's with_failures())."""
     from pipeline import pdftext
     pdf = pdftext.read(pdf)
+    texts, decoded = [], {}
     try:
-        texts = [page_text(page) for page in pdf.reader().pages]
+        for page in pdf.reader().pages:
+            found = set()
+            texts.append(page_text(page, found))
+            for reading in found:
+                decoded[reading] = decoded.get(reading, 0) + 1
     except Exception as e:  # pdftext.Unreadable, or pypdf's error reading a page, of many types
         pdftext.failed(pdf, "fact check's text", e)
         return None
+    pdf.decoded = dict(sorted(decoded.items()))
     pdftext.worked(pdf, "fact check's text")
     return texts if any(t.strip() for t in texts) else None
 
@@ -2000,9 +2064,15 @@ def current(record: dict, agendas: list[str] | None = None) -> bool:
 # bare "Postponed" or "Tabled", which can mean from another meeting to this one.
 SAYS_ACTION = {"referred": re.compile(r"(?i)\brefer(?:s|red|ral|ring)?\b"),
                "hearing": re.compile(r"(?i)\bpublic\s+hearings?\b|\bcont(?:inued|['’]?d|\.)?\s*from\b")}
+# What follows "to" where a plain "table", "postpone" or "defer" puts an item off: a later meeting or a date ("Table to the
+# next meeting", "postpone to 12/8", "defer until January 12"), not "a picnic table to replace the old one".
+LATER_WHEN = (r"(?:the\s+)?(?:(?:next|later|future|following)\b|a\s+(?:later|future)\b|date\s+certain\b|"
+              r"(?:regular\s+)?(?:meeting|hearing|session)\s+(?:of|on)\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|"
+              r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}[/.-]\d)")
 # Words that put an item off: what follows "to" or "until" says to when, and a date there is read against the meeting's.
-PUT_OFF = re.compile(r"(?i)\b(?:cont(?:inued?|inuance|['’]?d)?\.?|postponed|deferred|tabled|rescheduled|held\s+over)"
-                     r"(?:\s+[^\s.;:()]+){0,4}?\s*\b(?:to|until|till)\b(?P<when>[^;()]{0,40})")
+PUT_OFF = re.compile(r"(?i)\b(?:(?:cont(?:inued?|inuance|['’]?d)?\.?|postponed|deferred|tabled|rescheduled|held\s+over)"
+                     r"(?:\s+[^\s.;:()]+){0,4}?\s*|(?:table|postpone|defer|reschedule)(?:\s+(?:it|this|that|the\s+\w+))?\s+"
+                     r"(?=(?:to|until|till)\s+" + LATER_WHEN + r"))\b(?:to|until|till)\b(?P<when>[^;()]{0,40})")
 # Before words that put an item off, what makes them a motion the board is asked to vote on at this meeting: "That the
 # public hearing ... be continued to the ______ (November 24 or December 1) City Council meeting" (Lewiston's City
 # Council, 2026-11-17), "move to continue", "voted to table". Such an item is taken up at this meeting.

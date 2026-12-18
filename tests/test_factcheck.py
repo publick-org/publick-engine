@@ -1609,6 +1609,24 @@ def test_a_text_fonts_characters_in_the_private_use_area_are_read_as_the_letters
     assert factcheck.symbol_letters(figures, None) == figures
 
 
+def test_the_pages_a_reading_changed_are_counted_for_each_pdf():
+    """How many of a PDF's pages had text read in the standard glyph order, or from the Private Use Area, is kept on the
+    Pdf, so its record can say how far the reading reaches; a PDF read as it is has none."""
+    from pipeline import pdftext
+    pdf = pdftext.Pdf(unmapped_pdf(("F1", "CITY COUNCIL ACTION"), ("F2", "Consent")))
+    assert "CITY COUNCIL ACTION" in factcheck.pages(pdf)[0]
+    assert pdf.decoded == {factcheck.UNMAPPED_FONT: 1}
+    plain = pdftext.Pdf(unmapped_pdf(("F2", "Consent agenda")))
+    assert factcheck.pages(plain) and plain.decoded == {}
+
+    class Page:
+        def extract_text(self, visitor_text):
+            visitor_text("".join(chr(ord(c) + 0xF000) for c in "Council"), None, None, {"/BaseFont": "/F1"}, 10)
+
+    found = set()
+    assert factcheck.page_text(Page(), found) == "Council" and found == {factcheck.PRIVATE_USE}
+
+
 def test_a_text_fonts_private_use_characters_are_checked_from_the_page():
     # page_text() reads each piece of a page's text with its font, as pypdf's visitor gives them.
     shown = "Confirming Ashley Tienken to the Affordable Housing Trust, as the Mayor requests for the coming term."
@@ -1714,6 +1732,22 @@ def test_a_recording_decision_put_off_to_a_date_before_the_meeting_isnt_shown():
     assert factcheck.shown(record, record, "recording")["decisions"] == ["Continued the multifamily hearing to January 26, 2027."]
     # Without the meeting's date, as before: the date is in the transcript.
     assert factcheck.check(record, "recording", [doc])["result"] == "ok"
+
+
+def test_table_to_and_postpone_to_a_later_meeting_put_an_item_off():
+    """A plain "table", "postpone" or "defer" puts an item off where "to" or "until" names a later meeting or a date; not
+    a table to sit at, nor a motion to table that the board is asked to vote on."""
+    for words in ("Table to the next meeting", "Postpone to 12/8/2026", "postpone the hearing until January 12, 2027",
+                  "Defer to a later date", "Table to December 8", "Reschedule to the meeting of December 8"):
+        assert factcheck.puts_off(words, "2026-11-24"), words
+    for words in ("Purchase of a picnic table to replace the old one", "Table to be set up in the lobby",
+                  "Postpone to November 24, 2026",  # to this meeting
+                  "Motion to table to the next meeting"):  # a motion the board votes on tonight
+        assert not factcheck.puts_off(words, "2026-11-24"), words
+    assert factcheck.proposes_put_off("Motion to table to the next meeting", "2026-11-24")
+    # A recording's summary that tables an item to a date already past.
+    assert [p["what"] for p in factcheck.put_off_before("Voted to table it until March 3, 2025.", "2026-12-08")] == [
+        "March 3, 2025"]
 
 
 def test_put_off_before_reads_only_dates_with_their_year_put_off_to():
@@ -2387,3 +2421,67 @@ def test_the_check_records_a_summary_about_its_input():
                             "summary": "Meetings are on Wednesdays at 9:00 a.m."}, "agenda", [SCHEDULE_MEMO])["problems"] == []
     # A summary field that isn't text is passed over, not a crash.
     assert factcheck.input_problems({"headline": 5, "summary": 5, "items": [None, 5]}, "agenda") == []
+
+
+def test_a_quote_doesnt_skip_a_not_before_its_next_word():
+    """What a quote may skip of the document's own text (a page header, a line number) isn't a "not", "never" or "n't"
+    just before its next word: "did pass" isn't found in "did not pass". A roll call's aside between two of a quote's
+    names ("not present", "Opposed? No.") is skipped as before."""
+    for doc, quote in (("The motion did not pass 3-4.", "The motion did pass"),
+                       ("The town cannot approve the transfer.", "The town can approve the transfer"),
+                       ("The motion didn't carry.", "The motion did carry"),
+                       ("The motion didnt carry.", "The motion did carry"),
+                       ("The board never approved the plan.", "The board approved the plan"),
+                       ("The town can't approve the transfer.", "The town can approve the transfer"),
+                       ("The motion did not\n12\npass 3-4.", "The motion did pass"),
+                       # A quote long enough that its last words may be found in another order (IN_ORDER).
+                       ("On a motion by Councilor Smith, seconded by Councilor Jones, the Council did not pass the order.",
+                        "On a motion by Councilor Smith, seconded by Councilor Jones, the Council did pass the order")):
+        for slips in (0, factcheck.SLIPS):
+            assert factcheck.Located(doc, slips).find(quote) == [], (doc, slips)
+    for doc, quote in (("Councilor Ruiz, yes. Councilor Diaz, not present. Councilor Lee, yes.",
+                        "Councilor Ruiz, yes. Councilor Lee, yes."),
+                       ("All in favor? Aye. Opposed? No. The ayes have it.", "All in favor? Aye. The ayes have it."),
+                       ("Motion by Councilor Smith to hire the agent\nand approve the plan.",
+                        "Motion by Councilor Smith to hire and approve the plan"),
+                       ("Motion by Councilor Smith, seconded\n12\nCITY OF SALEM\nby Councilor Jones to approve.",
+                        "Motion by Councilor Smith, seconded by Councilor Jones to approve.")):
+        for slips in (0, factcheck.SLIPS):
+            assert factcheck.Located(doc, slips).find(quote), (doc, slips)
+
+
+def test_a_quote_with_a_dotted_capital_i_is_found_where_it_is():
+    """"İ" lowercased is two characters: the document's text keeps one for it, so a quote is found where it is, in the
+    document's own characters, and a name with it is matched with or without its dot."""
+    doc = "Motion by Councilor İnal to approve the İstanbul sister city agreement. Motion carried 5-0. Next item."
+    located = factcheck.Located(doc)
+    assert len(located.text) == len(located.at)
+    for quote, found in (("approve the İstanbul sister city agreement", "approve the İstanbul sister city agreement"),
+                         ("Motion carried 5-0", "Motion carried 5-0"), ("Councilor Inal to approve", "Councilor İnal to approve"),
+                         ("COUNCILOR İNAL", "Councilor İnal")):
+        assert [doc[s:e] for s, e in located.find(quote)] == [found], quote
+    assert factcheck.fold("İnal ﬁnal") == "inalfinal"
+    # In a recording, where a word heard another way is read against the transcript's word.
+    heard = factcheck.Located("Councilor İnalle moved to approve the plan. All in favor. Motion carries.", factcheck.SLIPS)
+    assert heard.find("Councilor Inalle moved to approve the plan")
+
+
+def test_a_committee_report_accepted_isnt_the_item_approved():
+    """Salem's City Council (2026-10-22): a committee recommends an item remain in committee, and the council votes
+    "to accept the report and adopt the recommendation". The item was kept, not approved: the decision is shown
+    without its outcome, not held back. A yes to the item itself still is."""
+    doc = ("#518-COMMITTEE ON PUBLIC HEALTH, SAFETY AND THE ENVIRONMENT\nCOMMITTEE REPORT- CAMPING ORDINANCE\n\n"
+           "Councillor Hapworth offered the follow report of the Committee on Public Health, Safety and the Environment "
+           "to whom was referred the matter of discussing amendments relative to the Camping Ordinance.\n\n"
+           "Has considered said matter and would recommend the matter remain in committee.\n\n"
+           "It was voted to accept the report and adopt the recommendation.\n\nDiscussion:\n")
+    located = factcheck.Located(doc)
+    quote = "It was voted to accept the report and adopt the recommendation."
+    for outcome in ("tabled", "continued"):
+        found = factcheck.anchored("Kept the camping ordinance amendments in committee", {"quote": quote, "outcome": outcome},
+                                   located, frozenset(), set())
+        assert [p["kind"] for p in found] == ["unsaid"], outcome
+    assert factcheck.approval_carried("tabled", "Motion to accept the committee's report", [(True, "Motion carried 5-0")]) is None
+    assert factcheck.approval_carried("tabled", "Motion to approve the budget transfer", [(True, "Motion carried 5-0")])
+    assert factcheck.says_otherwise("tabled", "Tabled the license", "voted to accept the report and approve the license")
+    assert factcheck.says_otherwise("tabled", "Tabled the plan", "voted to approve the plan with the recommendations")
