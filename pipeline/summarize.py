@@ -176,7 +176,8 @@ ITEM_ACTIONS = ("vote", "hearing", "continued", "referred", "information", "unst
 ITEM_SECTIONS = ("consent", "hearing", "regular", "none")
 
 # What an agenda summary gives for each item: the item, its action (ITEM_ACTIONS), and the agenda's own words
-# that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems()); and its
+# that say so, which the fact check looks for in the agenda (pipeline/factcheck.py item_action_problems(), which takes
+# a consent item's heading where its words are left empty, action_words()); and its
 # section (ITEM_SECTIONS) and that section's heading as the agenda writes it, which the fact check looks for in the
 # agenda where the section is consent (item_section_problems()), and is given only for a consent item.
 ITEM_LABELS = """

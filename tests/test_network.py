@@ -560,6 +560,26 @@ def test_report_lists_every_town_and_fails_once(tmp_path):
     assert "| salem-ma | **failed** | **stale** | Build site |" in table
 
 
+def test_report_sums_the_agenda_item_actions_taken_away(tmp_path):
+    """The run's report gives the agenda item actions the check took away over all its towns, and the towns with the
+    most: a town's own alert names it only once most of its actions are taken away."""
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    base = {"ok": True, "stale": False, "deployed": True, "steps": [], "update": None}
+    counts = {"lynn-ma": (40, 13), "salem-ma": (30, 0), "gloucester-ma": (20, 7), "malden-ma": None}
+    for town, c in counts.items():
+        record = {**base, "town": town, "folder": town,
+                  "agenda_actions": {"agendas": 2, "given": c[0], "taken_away": c[1]} if c else None}
+        (reports / f"{town}.json").write_text(json.dumps(record))
+    table, ok = network.report(reports)
+    assert ok and (f"Agenda item actions, last {network.ACTIONS_DAYS} days: 20 of 90 given taken away by the check, in 2 "
+                   "of 3 towns; most: lynn-ma (13), gloucester-ma (7).") in table
+    # None counted: no line.
+    for town in counts:
+        (reports / f"{town}.json").write_text(json.dumps({**base, "town": town, "folder": town}))
+    assert "Agenda item actions" not in network.report(reports)[0]
+
+
 def test_real_step_reports_exit_status_and_timeout(tmp_path):
     env = {"TOWN": "t"}
     assert network.step("ok", ["true"], env, tmp_path, 10)["ok"]
