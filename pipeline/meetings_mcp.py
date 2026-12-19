@@ -32,6 +32,8 @@ from mcp.types import INVALID_PARAMS, Icon, ToolAnnotations
 from pydantic import Field
 
 from pipeline.archive_query import Archive, StateSearch
+from pipeline.changes_query import MAX_LIMIT as MAX_CHANGES
+from pipeline.changes_query import Changes
 from pipeline.coverage_query import Coverage
 from pipeline.meetings_query import (MAX_TOWNS_PER_SEARCH, NETWORK, Meetings, QueryError, Reader, Scope,
                                      SiteReader)
@@ -86,6 +88,10 @@ text: a machine transcript, which isn't the official record (the minutes are, on
 
 archive_coverage says what Publick's archive holds for {coverage_where}, and what it can't hold and why: \
 a site that refuses Publick's reader, or no agendas or minutes posted online.
+
+To follow {changes_where}, list_changes gives what changed after a moment: meetings listed or changed, \
+documents posted, summaries written, and documents added to the archive, oldest first, with next_since for the next \
+call.
 
 For a staff memo on a matter pending before a town's board (the research memo a council's staff write for its \
 members before a hearing), the staff_memo prompt gives the method in full. In short: find the matter, its \
@@ -461,6 +467,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                                  "search_decisions and search_documents across the state's towns (state); "
                                  "where a search of the whole state is refused as too large, say so and name the "
                                  "towns searched instead"),
+                           changes_where="this town" if one_town else "a town or a state's towns",
                            memo_silence_where="the town's documents and decisions" if one_town
                            else "the whole state's documents and decisions"),
                        website_url=network,
@@ -693,6 +700,41 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
             max_chars: Annotated[int, about("How many characters to give, 1000 to 100000; 30000 if left out.")] = 30000,
     ) -> dict[str, Any]:
         return await answer(archive.text, town, document, offset, max_chars)
+
+    changes = Changes(meetings, archive)
+
+    @server.tool(title="What changed since", annotations=read_only("What changed since"),
+                 description=("What changed in a town's record after a moment"
+                              if one_town else
+                              "What changed in a town's record, or in every Publick town's in a state (state), after "
+                              "a moment")
+                             + ": a meeting listed, a new date, time, place or status, an agenda, minutes, packet or "
+                             "recording posted or replaced, a summary written, and documents added to the town's "
+                             "archive. Each change has its time (at), town, source (site or archive), kind, and its "
+                             "meeting or document (meeting, meeting_url; document for get_document_text). since: a "
+                             "date (YYYY-MM-DD) or a time with its offset; the changes after it, oldest first, up to "
+                             f"limit (up to {MAX_CHANGES}, 100 if left out); next_since asks for the next page. Each "
+                             "town's feeds list about its last 30 days: a feed marked incomplete doesn't reach back to "
+                             "since, and search_meetings or search_documents with date_from find what came before. "
+                             + ("" if one_town else
+                                "A state's towns are chosen from its changes index, and at most "
+                                f"{MAX_TOWNS_PER_SEARCH} are read at once: towns_not_read names those to ask for by town, as "
+                                "next_since covers only the towns read. ")
+                             + town_help)
+    async def list_changes(
+            since: Annotated[str, about(
+                "A date (YYYY-MM-DD: from its start) or a time with its offset from UTC "
+                "(2026-12-18T14:00:00-05:00): the changes after it. The next_since an answer gave, for its next "
+                "page.")],
+            town: Annotated[str | None, about(
+                town_help if one_town else
+                "One town, as its site names it: gloucester-ma. Leave it out for a state's towns (state).")] = None,
+            state: Annotated[str | None, about(
+                f"{scope.town}'s state's two-letter code; may be left out." if one_town else
+                "A state's two-letter code, such as ma, for every Publick town in it.")] = None,
+            limit: Annotated[int, about(f"How many changes to give, up to {MAX_CHANGES}; 100 if left out.")] = 100,
+    ) -> dict[str, Any]:
+        return await answer(changes.answer, town, state, since, limit)
 
     MatterArg = Annotated[str, about(
         "The matter pending before the board, as its agenda or order names it: its title, number and next "

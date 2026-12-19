@@ -7,7 +7,7 @@ import csv
 import html
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -612,6 +612,29 @@ def test_open_data_export(site_dir, data_dir):
     assert all(r["recording"] is None for r in rows)
     assert any(c["field"] == "status" and c["new"] == "cancelled" for r in rows for c in r["changes"])
     assert all(set(c) == {"at", "field", "old", "new"} for r in rows for c in r["changes"])
+
+
+def test_change_feed(site_dir):
+    """/data/changes.json, beside the export: its changes are the export's own, newest first, each naming a meeting in
+    it, and the Data page links and describes it."""
+    export = json.loads((site_dir / "data" / "meetings.json").read_text(encoding="utf-8"))
+    feed = json.loads((site_dir / "data" / "changes.json").read_text(encoding="utf-8"))
+    assert feed["format"] == "publick-changes" and feed["updated"] == export["built_at"]
+    assert feed["town"] == export["town"] and feed["changes"]
+    # As times, not text: the window can cross a change of UTC offset.
+    at = [datetime.fromisoformat(c["at"]) for c in feed["changes"]]
+    assert at == sorted(at, reverse=True)
+    rows, seen = {r["id"]: r for r in export["meetings"]}, set()
+    for c in feed["changes"]:
+        row = rows[c["meeting"]]
+        assert c["meeting_url"] == row["url"] and c["date"] == row["date"]
+        assert datetime.fromisoformat(c["at"]) > datetime.fromisoformat(feed["complete_after"])
+        # The newest version of each document is the one the export gives.
+        if c["kind"] == "document" and c["document_kind"] != "recording" and (c["meeting"], c["document_kind"]) not in seen:
+            seen.add((c["meeting"], c["document_kind"]))
+            assert c["document"] == row[c["document_kind"]]["sha256"]
+    page = (site_dir / "data" / "index.html").read_text(encoding="utf-8")
+    assert 'href="/data/changes.json"' in page and 'id="changes"' in page
 
 
 def test_export_says_a_meeting_moved_to_another_day():

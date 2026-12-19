@@ -578,7 +578,7 @@ def test_server_tools_are_read_only_and_scoped():
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {"list_towns", "upcoming_meetings", "search_meetings",
                                                "get_meeting", "search_decisions", "search_documents",
-                                               "get_document_text", "archive_coverage"}
+                                               "get_document_text", "archive_coverage", "list_changes"}
             assert all(t.title and t.annotations.title == t.title and t.annotations.read_only_hint
                        and t.annotations.destructive_hint is False for t in tools)
             assert all(len(t.name) <= 64 for t in tools)
@@ -658,7 +658,8 @@ def test_server_describes_every_argument_and_gives_its_icons(scope):
             # The arguments a tool can't do without are still required, and only those.
             assert {n: t.input_schema.get("required", []) for n, t in tools.items()
                     if t.input_schema.get("required")} == {"get_meeting": ["meeting"], "search_decisions": ["text"],
-                                                           "get_document_text": ["document"]}
+                                                           "get_document_text": ["document"],
+                                                           "list_changes": ["since"]}
             town = tools["upcoming_meetings"].input_schema["properties"]["town"]["description"]
             assert ("Always salem-ma" in town) == (scope.town == "salem-ma")
 
