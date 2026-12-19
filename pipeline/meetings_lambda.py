@@ -28,7 +28,7 @@ name of the app that sent it: the product its User-Agent names on every request,
 name it gives itself in clientInfo, each cut to the name alone (APP_NAME). A tool's or prompt's arguments,
 and so the question, are never logged. Nor is the address a request came from: the line's caller is a key for it
 (_caller), the same for one address (or one IPv6 /64) all day and different the next, which can count callers and
-tell one caller's requests from another's but can't be turned back into the address.
+tell one caller's requests from another's; without the origin's secret it can't be turned back into the address.
 
 An answer that asks the client to try again later (the town list unreadable, the deadline passed) is a 429 or a
 200, never a 5xx: the distribution answers a 5xx from the function with the sites' error page, which would lose
@@ -332,8 +332,11 @@ def _caller(viewer_address: str, secret: str, day: str) -> str | None:
     without one: an HMAC of the day and the address under the origin's secret, cut to 16 hex digits. An IPv6
     address counts as its /64, the block one household or machine is usually given, so moving within it is one
     caller. The day is in the key, so a key can't follow a caller from one day to the next, and the secret, so
-    the key can't be found by hashing every IPv4 address."""
-    host = viewer_address.strip().rsplit(":", 1)[0].strip("[]") if ":" in viewer_address else ""
+    no one without it can find a key's address by hashing every IPv4 address."""
+    host, _, port = viewer_address.strip().rpartition(":")
+    if not port.isdigit():
+        return None
+    host = host.strip("[]")
     try:
         address = ipaddress.ip_address(host)
     except ValueError:

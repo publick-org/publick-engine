@@ -360,7 +360,7 @@ def test_the_log_keys_the_caller_without_its_address(handler, capsys, monkeypatc
     six = logged("2001:db8:1:2:aaaa::1:443")["caller"]
     assert logged("[2001:db8:1:2:bbbb::9]:443")["caller"] == six        # the same /64
     assert logged("2001:db8:1:3::1:443")["caller"] != six
-    for missing in (None, "", "unknown", "198.51.100.7"):
+    for missing in (None, "", "unknown", "198.51.100.7", "2001:db8::1:abcd", "198.51.100.7:"):
         assert "caller" not in logged(missing)
 
     monkeypatch.setattr(ml, "_today", lambda: "2026-12-20")
