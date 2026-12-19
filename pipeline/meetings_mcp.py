@@ -371,8 +371,8 @@ limits. Where a gap matters to an item, say it in one sentence in its entry: "{f
 the meeting's year (Dec. 18, 2025).
 """ + CITE_RULE + """{web_cite}- At most 2,000 words, not counting the title and the note, in plain language a \
 member reads before the meeting: about 60 for the lead, about 150 for each entry and 150 for sources and \
-limits. Where the agenda has more items than that holds, give the fullest entries to those with the most history or weight and shorter ones to the \
-rest, but give every item that asks the board to act its entry. Count before you finish."""
+limits. Where the agenda has more items than that holds, give the fullest entries to those with the most \
+history or weight and shorter ones to the rest, but give every item that asks the board to act its entry. Count before you finish."""
 
 # Step 1, by whether the reader named the meeting.
 BOARD_PREP_NEXT = "the board's next meeting with an agenda posted"
