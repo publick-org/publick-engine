@@ -22,10 +22,42 @@ msgid " pts"
 msgstr " puntos"
 
 #: site/pages/data/index.html
+msgid ""
+"\"changed\": its date, time, place or status changed, as in its changes in meetings.json (field, "
+"old, new);"
+msgstr ""
+"\"changed\": cambió su fecha, hora, lugar o estado, como en sus cambios en meetings.json (field, "
+"old, new);"
+
+#: site/pages/data/index.html
+msgid ""
+"\"document\": an agenda, minutes, or a recording's transcript was saved (document_kind), with its"
+" id (document: its SHA-256 hash, the transcript's for a recording), the city's link (url), and "
+"the copy saved here (saved_copy_url); replaces gives the hash of the version before, when the "
+"city revised it;"
+msgstr ""
+"\"document\": se guardó una agenda, un acta o la transcripción de una grabación (document_kind), "
+"con su identificador (document: su hash SHA-256, el de la transcripción para una grabación), el "
+"enlace de la ciudad (url) y la copia guardada aquí (saved_copy_url); replaces da el hash de la "
+"versión anterior, cuando la ciudad la revisó;"
+
+#: site/pages/data/index.html
+msgid "\"listed\": the meeting was first listed, with its title and status;"
+msgstr "\"listed\": la reunión se publicó por primera vez, con su título y estado;"
+
+#: site/pages/data/index.html
 msgid "\"scheduled\", \"cancelled\", \"postponed\", or \"rescheduled\"."
 msgstr ""
 "“scheduled” (programada), “cancelled” (cancelada), “postponed” (aplazada) o “rescheduled” (con "
 "nueva fecha)."
+
+#: site/pages/data/index.html
+msgid ""
+"\"summary\": an AI summary of one was written, with its headline and, for minutes and a "
+"recording, its decisions. A summary written again is listed again."
+msgstr ""
+"\"summary\": se escribió un resumen con IA de uno de ellos, con su titular y, para un acta o una "
+"grabación, sus decisiones. Un resumen escrito de nuevo aparece de nuevo."
 
 #: pipeline/build_site.py
 #, python-brace-format
@@ -4081,6 +4113,14 @@ msgstr ""
 "Todas las juntas, comisiones y comités de %(town)s que tienen reuniones publicadas, y cuándo es "
 "su próxima reunión."
 
+#: site/pages/data/index.html
+msgid ""
+"Every change after this time is listed. If you last read the file before then, read meetings.json"
+" again instead."
+msgstr ""
+"Aparece todo cambio posterior a esta hora. Si leyó el archivo por última vez antes, lea "
+"meetings.json de nuevo."
+
 #: site/pages/about/accessibility/index.html
 msgid "Every chart has a table with the same numbers."
 msgstr "Cada gráfica tiene una tabla con los mismos números."
@@ -6643,6 +6683,21 @@ msgstr ""
 "cantidades, horas y decisiones de cada traducción con el inglés, y una segunda revisión con IA "
 "comprueba su significado. Si una traducción no pasa alguna de las dos, se muestra el resumen en "
 "inglés. Cada resumen traducido tiene un enlace al inglés."
+
+#. %(version)s is the file format's version number, such as 1; %(days)s is a number of days.
+#: site/pages/data/index.html
+#, python-format
+msgid ""
+"One JSON object, in UTF-8, in the same terms as meetings.json: format is \"publick-changes\", "
+"version %(version)s. It lists the changes of the %(days)s days before its updated time, newest "
+"first. It's built from the same record as meetings.json, not by comparing one day's file with the"
+" last, so a day missed loses nothing."
+msgstr ""
+"Un objeto JSON, en UTF-8, en los mismos términos que meetings.json: format es \"publick-"
+"changes\", versión %(version)s. Enumera los cambios de los %(days)s días anteriores a su hora "
+"updated, del más reciente al más antiguo. Se construye a partir del mismo registro que "
+"meetings.json, no comparando el archivo de un día con el anterior, así que un día perdido no "
+"pierde nada."
 
 #. %(version)s is the file format's version number, such as 1.
 #: site/pages/data/index.html
@@ -9284,6 +9339,15 @@ msgstr ""
 msgid "The change is in the commitment. Amounts are not adjusted for inflation."
 msgstr "El cambio es en el impuesto recaudado. Las cantidades no están ajustadas por inflación."
 
+#: site/pages/data/index.html
+msgid ""
+"The changes, newest first. Each gives when it was seen (at), its kind, and its meeting: its id "
+"and page as in meetings.json (meeting, meeting_url), its board, and its date. By kind:"
+msgstr ""
+"Los cambios, del más reciente al más antiguo. Cada uno da cuándo se vio (at), su tipo (kind) y su"
+" reunión: su identificador y su página como en meetings.json (meeting, meeting_url), su junta y "
+"su fecha. Por tipo:"
+
 #: site/templates/meeting.html
 msgid "The city"
 msgstr "La ciudad"
@@ -9531,6 +9595,10 @@ msgstr ""
 #, python-format
 msgid "The fiscal year %(year)s figure was certified as of July 1, %(start)s."
 msgstr "La cifra del año fiscal %(year)s se certificó al 1 de julio de %(start)s."
+
+#: site/pages/data/index.html
+msgid "The format of changes.json"
+msgstr "El formato de changes.json"
 
 #: site/pages/data/index.html
 msgid "The format of meetings.json"
@@ -9925,6 +9993,10 @@ msgstr ""
 #: site/pages/data/index.html
 msgid "The town's name, state, and this site's address."
 msgstr "El nombre de la ciudad, su estado y la dirección de este sitio."
+
+#: site/pages/data/index.html
+msgid "The town, as in meetings.json, and the address of meetings.json."
+msgstr "El pueblo, como en meetings.json, y la dirección de meetings.json."
 
 #: site/pages/officials/index.html
 msgid "The ward map isn't available yet. Each member's seat is listed under its office below."
@@ -10801,6 +10873,19 @@ msgstr "Qué pasa en su calle"
 msgid "What's kept, and for how long"
 msgstr ""
 
+#. %(days)s is a number of days.
+#: site/pages/data/index.html
+#, python-format
+msgid ""
+"What's new in the last %(days)s days, newest first, is in <a href=\"%(url)s\">changes.json</a>: "
+"meetings listed or changed, documents saved, and summaries written, for checking what changed "
+"without downloading every meeting again (<a href=\"%(format)s\">its format</a>)."
+msgstr ""
+"Lo nuevo de los últimos %(days)s días, del más reciente al más antiguo, está en <a "
+"href=\"%(url)s\">changes.json</a>: reuniones publicadas o modificadas, documentos guardados y "
+"resúmenes escritos, para ver qué cambió sin volver a descargar todas las reuniones (<a "
+"href=\"%(format)s\">su formato</a>)."
+
 #: site/templates/meeting.html
 msgid "What's on the agenda"
 msgstr "Qué incluye la agenda"
@@ -10860,6 +10945,10 @@ msgid ""
 msgstr ""
 "Cuándo se vio el registro más reciente del archivo: una reunión publicada o cambiada, un "
 "documento guardado o un resumen escrito."
+
+#: site/pages/data/index.html
+msgid "When the newest record was seen, as meetings.json's built_at."
+msgstr "Cuándo se vio el registro más reciente, como built_at de meetings.json."
 
 #: site/templates/meeting.html
 msgid "Where"

@@ -38,6 +38,7 @@ from markupsafe import Markup, escape
 from pipeline.config import DATA_DIR, DEFAULT_TOWN, ENGINE_DIR, TOWN_DIR, TOWN_STATIC_DIR, colors, load_config
 from pipeline.documents import open_documents
 from pipeline import absences
+from pipeline import change_feed
 from pipeline import archive_decisions
 from pipeline import document_archive
 from pipeline import agenda_time
@@ -2510,6 +2511,7 @@ def page_environment(config: dict, lang: str, state, out_static: Path, data_dir:
     env.globals["roll_call_link"] = lambda doc, v: roll_call_link(doc, v, env.globals["document_url"])
     env.globals["page_lang"] = lang
     env.globals.update(group_by=group_by, today=built_at.date().isoformat(), css_version=css_version, export_version=EXPORT_VERSION,
+                       changes_version=change_feed.CHANGES_VERSION, changes_days=change_feed.CHANGES_DAYS,
                        change=lambda diff, since: change_text(diff, "", since))
     # Structured data for search engines (pipeline/structured.py); site_url is this language's home, without its slash.
     site_url = base_url + prefix
@@ -3038,6 +3040,10 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
     export = meetings_export(meetings["all"], config, base_url, pages.built_at, pages.env.globals["document_url"])
     (out_dir / "data").mkdir(parents=True, exist_ok=True)
     (out_dir / "data" / "meetings.json").write_text(json.dumps(export, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # What's new in the last weeks, from the same record (pipeline/change_feed.py).
+    (out_dir / "data" / "changes.json").write_text(
+        json.dumps(change_feed.changes_feed(meetings["all"], export, ZoneInfo(config["site"]["timezone"])),
+                   ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if not config.get("preview"):
         (out_dir / DOCUMENT_PAGES_FILE).write_text(
             json.dumps(document_pages(export["meetings"], base_url), indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -3546,6 +3552,8 @@ def llms_entries(config: dict) -> tuple[list[tuple[str, str, str]], list[tuple[s
         ("/data/meetings.json", "Meetings as JSON", "every meeting with its board and date"
          + (", its documents" if documents else "") + (", summary and decisions" if summaries else "")
          + " (format and fields on the Data page)"),
+        ("/data/changes.json", "Changes as JSON", "what's new in the last 30 days, newest first: meetings listed or"
+         " changed" + (", documents saved" if documents else "") + (", summaries written" if summaries else "")),
         ("/meetings/calendar.ics", "Calendar", "the meetings, as iCalendar"),
     ]
     if documents:

@@ -614,6 +614,24 @@ def test_open_data_export(site_dir, data_dir):
     assert all(set(c) == {"at", "field", "old", "new"} for r in rows for c in r["changes"])
 
 
+def test_change_feed(site_dir):
+    """/data/changes.json, beside the export: its changes are the export's own, newest first, each naming a meeting in
+    it, and the Data page links and describes it."""
+    export = json.loads((site_dir / "data" / "meetings.json").read_text(encoding="utf-8"))
+    feed = json.loads((site_dir / "data" / "changes.json").read_text(encoding="utf-8"))
+    assert feed["format"] == "publick-changes" and feed["updated"] == export["built_at"]
+    assert feed["town"] == export["town"] and feed["changes"]
+    assert [c["at"] for c in feed["changes"]] == sorted((c["at"] for c in feed["changes"]), reverse=True)
+    rows = {r["id"]: r for r in export["meetings"]}
+    for c in feed["changes"]:
+        row = rows[c["meeting"]]
+        assert c["meeting_url"] == row["url"] and c["date"] == row["date"] and c["at"] > feed["complete_after"]
+        if c["kind"] == "document" and c["document_kind"] != "recording":
+            assert c["document"] == row[c["document_kind"]]["sha256"]
+    page = (site_dir / "data" / "index.html").read_text(encoding="utf-8")
+    assert 'href="/data/changes.json"' in page and 'id="changes"' in page
+
+
 def test_export_says_a_meeting_moved_to_another_day():
     """A meeting moved to another day keeps its page's address, with the day it was first listed for; the export gives
     the move among its changes, oldest first, and leaves out changes whose values say nothing read alone."""
