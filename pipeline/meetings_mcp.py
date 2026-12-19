@@ -111,13 +111,14 @@ TOOLS_ONLY = """\
 Use only the Publick meetings tools. Every fact must come from a document you found with them; don't rely on what \
 you remember. Read a document's text (get_document_text) before you state a figure, date, name or vote from it.
 """
-# What staff_memo asks in place of TOOLS_ONLY when the reader asks for web sources too (its web argument).
+# What every prompt asks in place of TOOLS_ONLY when the reader asks for web sources too (its web argument,
+# web_parts()), with the silence and citation rules that go with it.
 WEB_SOURCES = """\
 You were asked to use web sources as well as the Publick meetings tools. Start with the Publick tools: the towns' \
 record is the source for what was proposed, said, voted and scheduled. Then search the web, with your own web \
 search tool, for what the record doesn't hold or doesn't hold yet: what happened at a recent meeting whose minutes \
-aren't posted, news coverage and who supports or opposes the matter, the state law and court rulings it turns on, \
-and towns Publick doesn't cover. Every fact must come from a document or page you found; don't rely on what you \
+aren't posted, news coverage and who supports or opposes what's before the board, the state law and court rulings \
+that bear on it, and towns Publick doesn't cover. Every fact must come from a document or page you found; don't rely on what you \
 remember. Read a document's text (get_document_text) before you state a figure, date, name or vote from it, and \
 open a web page before you state one from it, not only its search result. Where the web and the record differ, \
 give both and say the town's document is the record. If you have no web search tool, say so in Sources and limits \
@@ -209,9 +210,21 @@ limits. Where a gap matters to a point, say it in one sentence at that point: "{
 - Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
 the year of the matter's next date (Dec. 18, 2025).
 """ + CITE_RULE + """{web_cite}- {length}"""
-# What the staff_memo prompt's web argument takes, either way; left out or empty is no.
+# What a prompt's web argument takes, either way; left out or empty is no.
 WEB_YES = {"yes", "y", "true", "on", "1"}
 WEB_NO = {"no", "n", "false", "off", "0", ""}
+
+
+def web_parts(web: str | None) -> dict[str, str]:
+    """A prompt's placeholders for its web argument: web sources as well as the record where the reader asks for
+    them (yes), the record alone where not. ValueError for a web it doesn't take."""
+    word = (web or "").strip().lower()
+    if word not in WEB_YES | WEB_NO:
+        raise ValueError("web: yes to use web sources as well as Publick's record, or no")
+    use = word in WEB_YES
+    return dict(sources_rule=WEB_SOURCES if use else TOOLS_ONLY, web_silence=WEB_SILENCE if use else "",
+                banner_web=" and web sources" if use else "", web_cite=WEB_CITE if use else "",
+                found_none=f"a search of Publick{' and the web' if use else ''} found no …")
 
 # Step 3 and the search before a silence claim, by scope: a server for one town can't search the others.
 STAFF_MEMO_OTHER_TOWNS = (
@@ -285,10 +298,7 @@ def staff_memo_text(scope: Scope, network: str, town: str | None, matter: str, w
     """The staff_memo prompt's text for a town and a matter, for a server's scope (prompt_town()), with web sources
     as well as the record where the reader asks for them (web: yes). ValueError for a town, matter or web it doesn't
     take."""
-    web_word = (web or "").strip().lower()
-    if web_word not in WEB_YES | WEB_NO:
-        raise ValueError("web: yes to use web sources as well as Publick's record, or no")
-    use_web = web_word in WEB_YES
+    web_rules = web_parts(web)
     matter = matter.strip()
     if not matter:
         raise ValueError("matter: the matter pending before the town's board, as its agenda names it")
@@ -305,11 +315,8 @@ def staff_memo_text(scope: Scope, network: str, town: str | None, matter: str, w
         parts = dict(other_towns_section=STAFF_MEMO_OTHER_TOWNS_SECTION, lead_other_towns=STAFF_MEMO_LEAD,
                      sources_other_towns=STAFF_MEMO_SOURCES, length=STAFF_MEMO_LENGTH,
                      silence_where=STAFF_MEMO_SILENCE)
-    parts.update(sources_rule=WEB_SOURCES if use_web else TOOLS_ONLY, web_silence=WEB_SILENCE if use_web else "",
-                 banner_web=" and web sources" if use_web else "", web_cite=WEB_CITE if use_web else "",
-                 found_none=f"a search of Publick{' and the web' if use_web else ''} found no …")
     # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
-    return STAFF_MEMO.format(town=town, matter=matter, other_towns=other, **parts)
+    return STAFF_MEMO.format(town=town, matter=matter, other_towns=other, **parts, **web_rules)
 
 
 # The board_prep prompt: a briefing for a board's members before a meeting, item by item through its agenda, run in
@@ -323,7 +330,7 @@ Meeting: {meeting}
 A briefing goes through the meeting's agenda item by item: what each item asks of the board, the town's own \
 history on it, {about_other_towns}and the questions a member could ask, with every claim cited to the record.
 
-""" + TOOLS_ONLY + """
+{sources_rule}
 How to research it:
 1. The meeting. The town may list the board under a longer or shorter name than the one above: search by its \
 main word (conservation, planning). {find_meeting} Open the meeting with get_meeting and read its agenda to the \
@@ -339,13 +346,13 @@ it. Where the agenda is too long to search every item, search those with the mos
 item you didn't search, write that you didn't search its history, never that the record has none.
 3. Other towns. {other_towns}
 
-""" + SILENCE_RULE + """
+""" + SILENCE_RULE + """{web_silence}
 """ + STATUS_RULE + """
 The briefing, in this order:
 - A title: the board, the meeting's date and the word briefing: "Conservation Commission, Dec. 16: briefing".
 - This note, as written:
-  > Written by an AI model from the towns' public records in Publick. It can miss facts or get them wrong. The \
-towns' own documents are the record: check them before relying on this briefing.
+  > Written by an AI model from the towns' public records in Publick{banner_web}. It can miss facts or get them \
+wrong. The towns' own documents are the record: check them before relying on this briefing.
 - A lead of at most three sentences, with no heading: when and where the meeting is, how many items ask the board \
 to act, and which carry the most weight (a rule or a policy, a large project, an item continued again and again, \
 an enforcement case). If the meeting's day has passed, say so here. No recommendation.
@@ -359,10 +366,10 @@ sentence after the entries: "Also on the agenda: …".
 - **Sources and limits:** what you searched, how many likely results you didn't read, {sources_other_towns}and \
 minutes not yet posted.
 - Keep research notes ("not opened", "snippet only", document ids) out of the entries: they go in Sources and \
-limits. Where a gap matters to an item, say it in one sentence in its entry: "a search of Publick found no …".
+limits. Where a gap matters to an item, say it in one sentence in its entry: "{found_none}".
 - Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
 the meeting's year (Dec. 18, 2025).
-""" + CITE_RULE + """- At most 2,000 words, not counting the title and the note, in plain language a member reads before the \
+""" + CITE_RULE + """{web_cite}- At most 2,000 words, not counting the title and the note, in plain language a member reads before the \
 meeting: about 60 for the lead, about 150 for each entry and 150 for sources and limits. Where the agenda has more \
 items than that holds, give the fullest entries to those with the most history or weight and shorter ones to the \
 rest, but give every item that asks the board to act its entry. Count before you finish."""
@@ -405,9 +412,12 @@ MAX_BOARD_CHARS = 100
 MAX_MEETING_CHARS = 200
 
 
-def board_prep_text(scope: Scope, network: str, town: str | None, board: str, meeting: str | None = None) -> str:
+def board_prep_text(scope: Scope, network: str, town: str | None, board: str, meeting: str | None = None,
+                    web: str | None = None) -> str:
     """The board_prep prompt's text for a town's board and one of its meetings (its next with an agenda when meeting
-    is left out), for a server's scope (prompt_town()). ValueError for a town, board or meeting it doesn't take."""
+    is left out), for a server's scope (prompt_town()), with web sources as well as the record where the reader asks
+    for them (web: yes). ValueError for a town, board, meeting or web it doesn't take."""
+    web_rules = web_parts(web)
     board = " ".join(board.split())
     if not board:
         raise ValueError("board: the board's name, as the town's agenda gives it (Conservation Commission)")
@@ -427,7 +437,8 @@ def board_prep_text(scope: Scope, network: str, town: str | None, board: str, me
                      silence_where=BOARD_PREP_SILENCE)
     # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
     return BOARD_PREP.format(town=town, board=board, meeting=meeting or BOARD_PREP_NEXT,
-                             find_meeting=BOARD_PREP_FIND_GIVEN if meeting else BOARD_PREP_FIND_NEXT, **parts)
+                             find_meeting=BOARD_PREP_FIND_GIVEN if meeting else BOARD_PREP_FIND_NEXT, **parts,
+                             **web_rules)
 
 
 # The most states the instructions name; past it they give how many, and list_towns gives the towns.
@@ -767,6 +778,11 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
     ) -> dict[str, Any]:
         return await answer(changes.answer, town, state, since, limit)
 
+    # Every prompt takes web, so a reader can ask for web sources as well as the record (web_parts()).
+    WebArg = Annotated[str | None, about(
+        "yes to use web sources as well as Publick's record: news, state law, court rulings, and what happened at "
+        "a recent meeting whose minutes aren't posted, with your client's own web search, each web fact cited to "
+        "its page. Publick's record only if left out.")]
     MatterArg = Annotated[str, about(
         "The matter pending before the board, as its agenda or order names it: its title, number and next "
         "dates, such as an order amending the zoning ordinance to prohibit data centers.")]
@@ -776,10 +792,6 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                             + ("" if one_town else "what neighbouring towns did and how it went, ")
                             + "the legal angle, and options for the board, every claim cited to the record. It "
                             "opens with a note that a model wrote it and the towns' documents are the record.")
-    WebArg = Annotated[str | None, about(
-        "yes to use web sources as well as Publick's record: news, state law, court rulings, and what happened at "
-        "a recent meeting whose minutes aren't posted, with your client's own web search, each web fact cited to "
-        "its page. Publick's record only if left out.")]
 
     def _memo(town: str | None, matter: str, web: str | None) -> str:
         # An MCPError reaches the client with its reason, where the SDK would answer any other error with
@@ -814,24 +826,24 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                             + "and questions a member could ask, every claim cited to the record. It opens with a "
                             "note that a model wrote it and the towns' documents are the record.")
 
-    def _prep(town: str | None, board: str, meeting: str | None) -> str:
+    def _prep(town: str | None, board: str, meeting: str | None, web: str | None) -> str:
         try:
-            return board_prep_text(scope, network, town, board, meeting)
+            return board_prep_text(scope, network, town, board, meeting, web)
         except ValueError as why:
             raise MCPError(INVALID_PARAMS, str(why)) from None
 
     if one_town:
         @server.prompt(**prep)
         def board_prep(board: BoardArg, meeting: MeetingArg = None,
-                       town: Annotated[str | None, about(town_help)] = None) -> str:
-            return _prep(town, board, meeting)
+                       town: Annotated[str | None, about(town_help)] = None, web: WebArg = None) -> str:
+            return _prep(town, board, meeting, web)
     else:
         @server.prompt(**prep)
         def board_prep(town: Annotated[str, about(
                            "The board's town, as its site names it (gloucester-ma) or by its name and state "
                            "(Gloucester, MA)" + (f", in {scope.state.upper()}" if scope.state else "") + ".")],
-                       board: BoardArg, meeting: MeetingArg = None) -> str:
-            return _prep(town, board, meeting)
+                       board: BoardArg, meeting: MeetingArg = None, web: WebArg = None) -> str:
+            return _prep(town, board, meeting, web)
 
     return server
 

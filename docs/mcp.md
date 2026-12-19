@@ -157,7 +157,7 @@ The second prompt, `board_prep`, gives the method for a briefing a board's membe
 item by item through its agenda. Its arguments: `town`, as `staff_memo` takes it; `board`, the board's name as
 the town's agenda gives it, at most 100 characters; and `meeting`, its date (`YYYY-MM-DD`), id or page address,
 at most 200 characters, or left out for the board's next meeting with an agenda posted (`upcoming_meetings`,
-90 days ahead). The briefing:
+90 days ahead); and `web`, as `staff_memo` takes it. The briefing:
 
 - finds the meeting by the board's main word (the town may list it under a longer or shorter name), and reads
   its agenda to the end, and its packet where the town posted one;
@@ -175,9 +175,12 @@ at most 200 characters, or left out for the board's next meeting with an agenda 
   agenda in one sentence, and sources and limits; at most 2,000 words.
 
 Both prompts take the same rules on using only these tools, a step's status, citations and the search before a
-silence claim, from the same text (`TOOLS_ONLY`, `STATUS_RULE`, `CITE_RULE`, `SILENCE_RULE`). A town's own
-server's briefing says it can't search other towns and points to `https://publick.org/mcp`. A board or meeting
-it doesn't take is refused as invalid params, with the reason, and the prompt is logged as `staff_memo` is.
+silence claim, from the same text (`TOOLS_ONLY`, `STATUS_RULE`, `CITE_RULE`, `SILENCE_RULE`), and the same `web`
+argument and rules for web sources in place of `TOOLS_ONLY` (`web_parts()`: `WEB_SOURCES`, `WEB_SILENCE`,
+`WEB_CITE`). Every prompt the server offers takes `web`; a test lists the prompts and fails on one without it. A
+town's own server's briefing says it can't search other towns and points to `https://publick.org/mcp`. A board,
+meeting or `web` it doesn't take is refused as invalid params, with the reason, and the prompt is logged as
+`staff_memo` is.
 
 ## The search file
 

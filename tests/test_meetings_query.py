@@ -871,9 +871,9 @@ def test_server_offers_the_board_prep_prompt(scope):
             args = {a.name: a for a in prompt.arguments}
             # A server for one town writes for its own town, which may be left out; every other needs the town. The
             # meeting is the board's next with an agenda, if left out.
-            assert set(args) == {"town", "board", "meeting"} and all(a.description for a in args.values())
+            assert set(args) == {"town", "board", "meeting", "web"} and all(a.description for a in args.values())
             assert args["town"].required == (scope.town is None) and args["board"].required
-            assert not args["meeting"].required
+            assert not args["meeting"].required and not args["web"].required
             statewide = scope.town is None
             assert ("other towns' boards decided" in prompt.description) == statewide
 
@@ -903,6 +903,14 @@ def test_server_offers_the_board_prep_prompt(scope):
             assert (f"{mq.NETWORK}/mcp" in text) == (not statewide)
             assert "search_documents for the town with the point's key words" in text
             assert "{" not in text.replace("{Commission}", "")
+            # The record only, unless the reader asks for the web too.
+            assert "Use only the Publick meetings tools" in text and "the web" not in text
+            [message] = (await client.get_prompt("board_prep", {**town, "board": board, "web": "yes"})).messages
+            web = message.content.text
+            assert "Use only the Publick meetings tools" not in web and "your own web search tool" in web
+            assert "public records in Publick and web sources" in web
+            assert "in its entry: \"a search of Publick and the web found no …\"" in web
+            assert "[Providence Journal, Dec. 9](link)" in web and "{" not in web.replace("{Commission}", "")
 
             # A meeting named by its date or id.
             for meeting in ("2026-12-16", "12498", "https://gloucester-ma.publick.org/meetings/2026-12-16-x/"):
@@ -914,7 +922,8 @@ def test_server_offers_the_board_prep_prompt(scope):
 
             # Refused with the reason, as invalid params.
             bad = [({**town, "board": "  "}, "board:"), ({**town, "board": "x" * 101}, "up to 100 characters"),
-                   ({**town, "board": board, "meeting": "x" * 201}, "meeting: up to 200")]
+                   ({**town, "board": board, "meeting": "x" * 201}, "meeting: up to 200"),
+                   ({**town, "board": board, "web": "maybe"}, "web: yes")]
             if not scope.town:
                 bad += [({"town": "salem", "board": board}, "town:")]
             if scope.town:
@@ -938,6 +947,43 @@ def test_staff_memo_and_board_prep_share_their_rules():
         assert rule in memo and rule in prep
     silence = mm.SILENCE_RULE.split("{silence_where}")
     assert all(part in memo and part in prep for part in silence)
+
+    memo = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", "yes")
+    prep = mm.board_prep_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Planning Board", web="yes")
+    for rule in (mm.WEB_SOURCES, mm.WEB_SILENCE, mm.WEB_CITE, mm.STATUS_RULE, mm.CITE_RULE):
+        assert rule in memo and rule in prep
+    assert mm.TOOLS_ONLY not in memo and mm.TOOLS_ONLY not in prep
+
+
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(town="salem-ma")])
+def test_every_prompt_takes_web(scope):
+    """Each prompt lets the reader ask for web sources as well as the record, and none uses them unasked."""
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), scope)) as client:
+            prompts = (await client.list_prompts()).prompts
+            assert prompts
+            for prompt in prompts:
+                web = {a.name: a for a in prompt.arguments}.get("web")
+                assert web is not None and not web.required and web.description, prompt.name
+            assert "web" not in client.instructions.lower().replace("website", "")
+
+    asyncio.run(run())
+
+
+def test_web_parts_takes_yes_or_no():
+    from pipeline import meetings_mcp as mm
+
+    for word in (None, "", " No ", "off", "false", "0", "n"):
+        assert mm.web_parts(word)["sources_rule"] == mm.TOOLS_ONLY
+    for word in ("yes", " YES ", "y", "true", "on", "1"):
+        assert mm.web_parts(word)["sources_rule"] == mm.WEB_SOURCES
+    with pytest.raises(ValueError, match="web: yes"):
+        mm.web_parts("sometimes")
 
 
 ARCHIVE_HEAD = CSV_HEAD.rstrip("\n") + ",document_sha256\n"
