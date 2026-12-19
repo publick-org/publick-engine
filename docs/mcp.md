@@ -24,6 +24,7 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `search_documents(town?, text?, board?, kind?, date_from?, date_to?, sort?, state?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), or by words of every Publick town's in a state at once, best match first or newest first, by words or "a phrase" in their text (OR between alternatives), board, kind and dates, with a snippet marking the words |
 | `get_document_text(town, document, offset?, max_chars?)` | One document's full text, as read from the PDF or a recording's machine transcript, with the town's address for it and Publick's copy |
 | `archive_coverage(state?, town?, status?, offset?, limit?)` | What the archive holds for each municipality in a state, and what it can't hold and why: the state's counts and its municipalities a page at a time, or one municipality's sources and boards |
+| `list_changes(since, town?, state?, limit?)` | What changed in a town's records, or a state's towns', after a moment: meetings listed or changed, documents posted, summaries written, and documents added to the archive, oldest first, a page at a time |
 
 Every tool is marked read-only, and carries its title in its annotations too (`annotations.title`), where a
 directory listing reads it. Each answer carries the meeting's page, the town's document (the
@@ -285,6 +286,37 @@ check the recording before quoting it; a word search reads transcripts only when
 marked `converted_from`: its archive copy is a PDF of its text, and the town's file is the record. The text is labeled as the town's own document, not a summary, and text
 read by OCR says so and that it may misread words and figures.
 
+## What changed since
+
+`list_changes` (`pipeline/changes_query.py`) answers from the change feeds the runs publish:
+
+- a town's site's `/data/changes.json` (`publick-changes` version 1): a meeting listed, its date, time, place or
+  status changed, a document posted or replaced, a summary written;
+- its archive's `changes.json` (`publick-archive-changes` version 1): an agenda, minutes, packet or transcript added
+  to the archive. An archive-only town has this feed alone.
+
+Each feed lists about the town's last 30 days, newest first, and says from when it is whole (`complete_after`).
+
+`since` is a date (`YYYY-MM-DD`), taken from its start in UTC, which is no later than its start in any US town, or a
+time with its offset from UTC (`2026-12-18T14:00:00-05:00`, or `Z`); a time without one is an error. The changes
+after it are given oldest first, each with its `town` and `source` (`site` or `archive`), up to `limit` (100, at most
+500). `more` says whether there are others, and `next_since` is the moment to ask from for the next page. A page
+never ends inside a group of changes at the same moment, so it can run past `limit` and asking from `next_since`
+leaves none out.
+
+A feed whose `complete_after` is after `since` is marked `incomplete`, with a note pointing to `search_meetings` and
+`search_documents` with `date_from` for the earlier changes. A feed not published yet, or one that can't be read, is
+named in a note, and the other feed still answers; an entry that can't be read is counted as `unreadable`. Feeds are
+kept for up to ten minutes, as the other files are, and the answer says so.
+
+For a state, the server reads the state's changes index, `coverage/changes/<st>.json` on the files host
+(`publick-changes-index` version 1, built from the towns' feeds), which gives each town's feeds and its newest change.
+It reads only the feeds of the towns that changed after `since`, newest first, at most `MAX_TOWNS_PER_SEARCH` (100),
+eight at a time, for up to `READ_SECONDS` (25). The answer counts the towns read, those unchanged and those the index
+doesn't list, and names under `towns_not_read`, with their newest change, the towns past the limit or not read in
+time, for a reader to ask for by town. It gives the index's `index_built_at`: a change after it is found by naming
+the town. A state with no index yet is an error that says to name a town.
+
 ## Scope
 
 A server answers about every town, one state's towns, or one town. Asked about a town outside its scope,
@@ -436,4 +468,5 @@ scope, the addresses it doesn't serve, the origin secret, methods other than `PO
 can't be read, and the server through the MCP SDK's in-process client, its `staff_memo` prompt included. `tests/test_archive_query.py` runs the
 archive's tools against a made-up town's archive. `tests/test_state_documents.py` searches a state through a
 made-up Lambda client, and town by town where it errs, fails, times out or isn't set; `tests/test_coverage_query.py`
-answers from made-up coverage files.
+answers from made-up coverage files. `tests/test_changes_query.py` lists changes from made-up feeds and a
+made-up state index: paging, incomplete feeds, feeds that can't be read, the towns a state's answer reads and names.
