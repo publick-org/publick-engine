@@ -206,7 +206,7 @@ def readers_health(data_dir: Path, meetings: dict, today: date) -> tuple[dict[st
     return downloads, errors
 
 
-def gaps(data_dir: Path, town: str = "", today: date | None = None, separate=()) -> dict:
+def gaps(data_dir: Path, town: str = "", today: date | None = None, separate=(), aliases=None) -> dict:
     # The runner's day where the caller gives none, as network.document_coverage() does.
     today = today or date.today()  # noqa: DTZ011
     since = (today - timedelta(days=WINDOW_DAYS)).isoformat()
@@ -254,7 +254,7 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None, separate=())
     notes = [n for c in calendars for n in c.get("status_notes", []) if n.get("date", "") >= since]
     notes_found = sum(c.get("status_notes_count", len(c.get("status_notes", []))) for c in calendars)
     notices = cancel_notices(data_dir, meetings, since)
-    names = board_names.possible_duplicates((m["body"] for m in meetings.values()), town, separate=separate)
+    names = board_names.possible_duplicates((m["body"] for m in meetings.values()), town, aliases, separate)
     downloads, reader_errors = readers_health(data_dir, meetings, today)
 
     no_documents.sort(key=lambda b: (-b["meetings"], b["board"]))

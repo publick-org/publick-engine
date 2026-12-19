@@ -1441,7 +1441,8 @@ def document_coverage(root: Path, name: str) -> dict | None:
         # The town's day: an evening's meetings aren't counted as held once it's past midnight in UTC.
         return document_gaps.gaps(root / TOWNS / name / "data", config.get("town", {}).get("name", ""),
                                   launch_check.town_today(config),
-                                  config.get("meetings", {}).get("separate_boards", []))
+                                  config.get("meetings", {}).get("separate_boards", []),
+                                  config.get("meetings", {}).get("aliases", {}))
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: documents coverage not counted: {e}")
         return None

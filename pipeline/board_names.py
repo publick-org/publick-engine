@@ -110,6 +110,17 @@ def why_alike(a: str, b: str, town: str = "") -> str | None:
     return None
 
 
+def separate_pairs(separate: Iterable) -> list[list[str]]:
+    """[meetings] separate_boards' entries, each a list of two or more names; an entry written another way (a name
+    alone, or the names not in a list of their own) is an error, not a pair quietly never matched."""
+    entries = list(separate)
+    for entry in entries:
+        if isinstance(entry, str) or not isinstance(entry, (list, tuple)) or len(entry) < 2 \
+                or not all(isinstance(n, str) for n in entry):
+            raise ValueError(f"[meetings] separate_boards: each entry is a list of two or more board names, not {entry!r}")
+    return entries
+
+
 def possible_duplicates(names: Iterable[str], town: str = "", aliases: dict | None = None,
                         separate: Iterable[Iterable[str]] = ()) -> list[dict]:
     """The pairs of a town's boards whose names may name one board, as {"board", "other", "reason"}, by the names
@@ -121,11 +132,12 @@ def possible_duplicates(names: Iterable[str], town: str = "", aliases: dict | No
     ([meetings] separate_boards), compared as key() compares them."""
     aliases = aliases or {}
     shown = sorted(set(normalize(names, town, aliases).values()))
-    apart = {frozenset(key(n, town, aliases) for n in pair) for pair in separate}
+    keys = {n: key(n, town, aliases) for n in shown}
+    apart = {frozenset(key(n, town, aliases) for n in pair) for pair in separate_pairs(separate)}
     found = []
     for i, a in enumerate(shown):
         for b in shown[i + 1:]:
-            if frozenset((key(a, town, aliases), key(b, town, aliases))) in apart:
+            if apart and frozenset((keys[a], keys[b])) in apart:
                 continue
             reason = why_alike(a, b, town)
             if reason:
@@ -136,7 +148,9 @@ def possible_duplicates(names: Iterable[str], town: str = "", aliases: dict | No
 def main(argv: list[str] | None = None) -> int:
     """Print the possible duplicates among a holdings file's boards (pipeline/archive_holdings.py), or among the
     names in a text file, one a line."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                     epilog="A town's [meetings.aliases] and separate_boards aren't applied: every "
+                                            "pair is printed, those the town has settled too.")
     parser.add_argument("names", type=Path, help="archive/holdings.json, or a text file of board names, one a line")
     parser.add_argument("--town", default="", help="the town's name, left out of its boards' names")
     args = parser.parse_args(argv)

@@ -83,3 +83,17 @@ def test_the_command_reads_a_holdings_file(tmp_path, capsys):
     path.write_text(json.dumps({"boards": [{"name": n} for n in ("EDIC", "EDIC Board", "Planning Board")]}))
     assert board_names.main([str(path), "--town", "Gloucester"]) == 0
     assert capsys.readouterr().out == "EDIC / EDIC Board: no kind\n"
+
+
+def test_boards_the_town_names_separate_by_an_alias_are_not_listed():
+    aliases = {"LC": "Licensing Commission"}
+    names = ["Licensing Board", "Licensing Commission"]
+    assert pairs(names, aliases=aliases) == {("Licensing Board", "Licensing Commission"): "another kind"}
+    assert pairs(names, aliases=aliases, separate=[["LC", "Licensing Board"]]) == {}
+
+
+@pytest.mark.parametrize("separate", [["Licensing Board", "Licensing Commission"], [["Licensing Board"]],
+                                      [["Licensing Board", 3]]])
+def test_a_separate_boards_entry_written_wrong_is_an_error(separate):
+    with pytest.raises(ValueError, match="separate_boards"):
+        board_names.possible_duplicates(["Licensing Board", "Licensing Commission"], separate=separate)
