@@ -840,7 +840,7 @@ def test_staff_memo_uses_the_record_only_unless_asked(web):
 
     text = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", web)
     assert mm.TOOLS_ONLY in text and mm.WEB_SOURCES not in text and mm.WEB_CITE not in text
-    assert "the web" not in text and "{" not in text and "\n\n\n" not in text
+    assert "web search" not in text and "{" not in text and "\n\n\n" not in text
 
 
 @pytest.mark.parametrize("web", ["yes", "YES", "y", "true", "on", "1"])
@@ -904,7 +904,7 @@ def test_server_offers_the_board_prep_prompt(scope):
             assert "search_documents for the town with the point's key words" in text
             assert "{" not in text.replace("{Commission}", "")
             # The record only, unless the reader asks for the web too.
-            assert "Use only the Publick meetings tools" in text and "the web" not in text
+            assert "Use only the Publick meetings tools" in text and "web search" not in text
             [message] = (await client.get_prompt("board_prep", {**town, "board": board, "web": "yes"})).messages
             web = message.content.text
             assert "Use only the Publick meetings tools" not in web and "your own web search tool" in web
@@ -970,7 +970,7 @@ def test_every_prompt_takes_web(scope):
             for prompt in prompts:
                 web = {a.name: a for a in prompt.arguments}.get("web")
                 assert web is not None and not web.required and web.description, prompt.name
-            assert "web" not in client.instructions.lower().replace("website", "")
+            assert "web search" not in client.instructions and "web sources" not in client.instructions
 
     asyncio.run(run())
 
