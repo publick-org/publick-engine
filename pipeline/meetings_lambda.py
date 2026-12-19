@@ -27,6 +27,10 @@ Each request is logged as one JSON line: its scope, status, JSON-RPC method, too
 name of the app that sent it: the product its User-Agent names on every request, and on an initialize the
 name it gives itself in clientInfo, each cut to the name alone (APP_NAME). A tool's or prompt's arguments,
 and so the question, are never logged.
+
+An answer that asks the client to try again later (the town list unreadable, the deadline passed) is a 429 or a
+200, never a 5xx: the distribution answers a 5xx from the function with the sites' error page, which would lose
+the JSON-RPC answer and its Retry-After (retry_answer).
 """
 
 from __future__ import annotations
@@ -60,8 +64,14 @@ MAX_BODY = 256 * 1024
 # The servers kept built, one a scope, least recently used first out. A miss only builds the server again.
 MAX_SERVERS = 64
 # The longest one request may take, short of the distribution's wait for the function and the function's own
-# timeout, so a request a slow site holds up is answered (a 504) and logged rather than cut off.
+# timeout, so a request a slow site holds up is answered (asked to try again: retry_answer) and logged rather than
+# cut off.
 DEADLINE_SECONDS = 45.0
+# How long a client asked to try again later is told to wait, in seconds.
+RETRY_SECONDS = 60
+# The JSON-RPC error code of an answer asking the client to try again later: one of the codes JSON-RPC leaves to
+# the server (-32000 to -32099), its last digits the HTTP status it goes with.
+RETRY_CODE = -32029
 # Each read of a site's file waits at most this long, so a slow site costs a search one read, not its deadline.
 READ_TIMEOUT_SECONDS = 10.0
 
@@ -205,7 +215,8 @@ class Handler:
                                f"https://<town>.{network_host}/mcp about one town's.")
         except QueryError:
             # The town list couldn't be read (the sitemap index down, or not XML).
-            return _plain(503, "The list of towns couldn't be read; try again shortly.", retry=True)
+            log["retry_after"] = RETRY_SECONDS
+            return retry_answer(body, "The list of towns couldn't be read.", RETRY_SECONDS)
         log["scope"] = scope.town or scope.state or "all"
         server = self.server(scope)
         # Headers as they arrived, but for the secret, with the site's host as Host. Answers are JSON only: a
@@ -220,9 +231,9 @@ class Handler:
             status, response_headers, response_body = self.runner.run(
                 _bounded(deadline, _serve(server, method, query, asgi_headers, body, host, client)))
         except TimeoutError:
-            log["timeout"] = True
-            return _plain(504, "The answer took too long: a site was slow to read. Try again, or narrow the question.",
-                          retry=True)
+            log.update(timeout=True, retry_after=RETRY_SECONDS)
+            return retry_answer(body, "The answer took too long: a site was slow to read, or the question "
+                                "asked for a lot. Narrow it if it can be.", RETRY_SECONDS)
         out_headers: dict[str, str] = {}
         for name, value in response_headers:
             out_headers[name.decode("latin-1").lower()] = value.decode("latin-1")
@@ -305,11 +316,8 @@ def _agent(user_agent: str) -> str | None:
 def _rpc(body: bytes) -> dict:
     """The JSON-RPC method; for a tool call or a prompt, its name, never its arguments; and for an initialize,
     the name the client gives itself in clientInfo (not its version or anything else it sends)."""
-    try:
-        message = json.loads(body) if body else None
-    except (ValueError, UnicodeDecodeError):
-        return {}
-    if not isinstance(message, dict):
+    message = _message(body)
+    if message is None:
         return {}
     out = {}
     if isinstance(message.get("method"), str):
@@ -327,10 +335,44 @@ def _rpc(body: bytes) -> dict:
     return out
 
 
-def _plain(status: int, text: str, retry: bool = False) -> dict:
+def retry_answer(body: bytes, text: str, seconds: int) -> dict:
+    """An answer asking the client to try again in `seconds`, with `text` saying why, in a Retry-After header and
+    in a form its model reads: for a tool call, the tool's error result (a 200), which a client hands to its model
+    as it would any tool's error; for any other request, a 429 with a JSON-RPC error carrying the request's id and
+    the wait in its data. A notification, or a body that isn't one JSON-RPC request, gets a plain-text 429."""
+    message = _message(body)
+    said = f"{text} Try again in {seconds} seconds."
+    request_id = message.get("id") if message else None
+    if message is None or "id" not in message or not _valid_id(request_id):
+        answer = _plain(429, said)
+    else:
+        if message.get("method") == "tools/call":
+            status, reply = 200, {"result": {"content": [{"type": "text", "text": said}], "isError": True}}
+        else:
+            status, reply = 429, {"error": {"code": RETRY_CODE, "message": said, "data": {"retryAfter": seconds}}}
+        answer = {"statusCode": status, "body": json.dumps({"jsonrpc": "2.0", "id": request_id, **reply}),
+                  "headers": {"content-type": "application/json", "cache-control": "no-store"},
+                  "isBase64Encoded": False}
+    answer["headers"]["retry-after"] = str(seconds)
+    return answer
+
+
+def _message(body: bytes) -> dict | None:
+    """The JSON-RPC message a body holds, or None for one that isn't a single JSON object."""
+    try:
+        message = json.loads(body) if body else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return message if isinstance(message, dict) else None
+
+
+def _valid_id(value: Any) -> bool:
+    """A JSON-RPC request id: a string or an integer (not a bool, which JSON-RPC doesn't allow)."""
+    return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _plain(status: int, text: str) -> dict:
     headers = {"content-type": "text/plain; charset=utf-8", "cache-control": "no-store"}
-    if retry:
-        headers["retry-after"] = "60"
     return {"statusCode": status, "headers": headers, "body": text, "isBase64Encoded": False}
 
 
