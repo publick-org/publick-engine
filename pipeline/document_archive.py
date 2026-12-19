@@ -153,7 +153,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from pipeline import (agendacenter, archive_holdings, archive_listing, browser_checks, data_format, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
+from pipeline import (agendacenter, archive_changes, archive_holdings, archive_listing, browser_checks, data_format, finalsite, fulltext_index, htmlfile, laserfiche, linkpage, listings,
                       meeting_sources, oldfiles, packets, pdftext, recordings, rhythms, wordfile)
 from pipeline.config import CONFIG_DIR, DATA_DIR, DEFAULT_TOWN, configured, load_config
 from pipeline.documents import BucketDocuments, DryRunDocuments, open_documents
@@ -354,6 +354,10 @@ class ArchiveStore:
     def write_holdings(self, holdings: dict) -> None:
         body = utf8(json.dumps(holdings, indent=1, sort_keys=True, ensure_ascii=False))
         self.storage.put(FOLDER, archive_holdings.FILE, body, cache_control=MANIFEST_CACHE)
+
+    def write_changes(self, changes: dict) -> None:
+        body = utf8(json.dumps(changes, indent=1, sort_keys=True, ensure_ascii=False))
+        self.storage.put(FOLDER, archive_changes.FILE, body, cache_control=MANIFEST_CACHE)
 
     def write_manifest(self, year: str, manifest: dict) -> None:
         # The index first, so it lists every year with a manifest. One that can't be saved now is a warning: the
@@ -1673,20 +1677,40 @@ def summary_record(data_dir: Path, sha: str) -> dict | None:
         return None
 
 
+def read_manifests(archive: ArchiveStore) -> dict:
+    """Every year's manifest, {year: manifest}."""
+    return {year: archive.read_manifest(year) for year in archive.manifest_years()}
+
+
 def write_holdings(archive: ArchiveStore, config: dict, store: dict, now: datetime,
-                   only: set[str] | None = None) -> dict:
+                   only: set[str] | None = None, manifests: dict | None = None) -> dict:
     """What the archive holds, a source at a time (pipeline/archive_holdings.py), from the manifests as the run left
-    them, saved at archive/holdings.json: {sources, documents}, or {error} where it couldn't be built or saved. It's
-    a count of the manifests, so its failure is a warning, as the search file's is. only, given: the sources it
-    counts (an archive-only town's that checked out, pipeline/archive_opening.py)."""
+    them (read here unless given), saved at archive/holdings.json: {sources, documents}, or {error} where it couldn't
+    be built or saved. It's a count of the manifests, so its failure is a warning, as the search file's is. only,
+    given: the sources it counts (an archive-only town's that checked out, pipeline/archive_opening.py)."""
     try:
-        manifests = {year: archive.read_manifest(year) for year in archive.manifest_years()}
+        manifests = read_manifests(archive) if manifests is None else manifests
         holdings = archive_holdings.summarize(manifests, store, config, vendor_of, is_held_key, now.date().isoformat(),
                                               only=only)
         archive.write_holdings(holdings)
     except Exception as e:
         return {"error": f"The holdings file could not be built or saved: {type(e).__name__}: {e}"}
     return {"sources": len(holdings["sources"]), "documents": sum(s["total"] for s in holdings["sources"].values())}
+
+
+def write_changes(archive: ArchiveStore, config: dict, store: dict, now: datetime,
+                  only: set[str] | None = None, manifests: dict | None = None) -> dict:
+    """The archive's recent changes (pipeline/archive_changes.py), from the manifests as the run left them (read here
+    unless given), saved at archive/changes.json: {changes, complete_after}, or {error} where it couldn't be built or
+    saved. It's read from the manifests, so its failure is a warning, as the holdings file's is. only, as
+    write_holdings() takes it."""
+    try:
+        manifests = read_manifests(archive) if manifests is None else manifests
+        changes = archive_changes.changes(manifests, store, config, vendor_of, is_held_key, now, only=only)
+        archive.write_changes(changes)
+    except Exception as e:
+        return {"error": f"The changes file could not be built or saved: {type(e).__name__}: {e}"}
+    return {"changes": len(changes["changes"]), "complete_after": changes["complete_after"]}
 
 
 def open_sources(archive: ArchiveStore, config: dict, store: dict, now: datetime, town: dict, verify: Path,
@@ -1854,9 +1878,15 @@ def main() -> int:
         # No holdings file tonight: one without the sources that passed would close them.
         summary["holdings"] = {"error": not_checked}
     else:
-        summary["holdings"] = write_holdings(archive, config, known, now, only)
-    if error := summary["holdings"].pop("error", None):
-        summary["errors"].append(error)
+        try:
+            manifests = read_manifests(archive)
+        except Exception:  # each file then reads them itself, and says why it couldn't
+            manifests = None
+        summary["holdings"] = write_holdings(archive, config, known, now, only, manifests)
+        summary["changes"] = write_changes(archive, config, known, now, only, manifests)
+    for part in ("holdings", "changes"):
+        if error := summary.get(part, {}).pop("error", None):
+            summary["errors"].append(error)
     print(json.dumps(summary, indent=2))
     if args.summary:
         # For whatever runs the town next (when it's due again: more_now, errors).
