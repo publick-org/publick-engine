@@ -105,7 +105,7 @@ index; the record is the town's document, to be read before a figure, a date, a 
 
 ## The staff memo prompt
 
-The server offers two prompts. The first, `staff_memo`, has three arguments: `town`, as its site names it
+The server offers three prompts. The first, `staff_memo`, has three arguments: `town`, as its site names it
 (`gloucester-ma`) or by its name and state (`Gloucester, MA`), at most 64 characters and, on a state's server,
 in that state; `matter`, the matter pending before the town's board as its agenda names it; and `web`, optional,
 `yes` to use web sources as well as the record (below). A town's own
@@ -174,13 +174,40 @@ at most 200 characters, or left out for the board's next meeting with an agenda 
   history, other towns where they bear on it, and one to three questions a member could ask), the rest of the
   agenda in one sentence, and sources and limits; at most 2,000 words.
 
-Both prompts take the same rules on using only these tools, a step's status, citations and the search before a
+The prompts take the same rules on using only these tools, a step's status, citations and the search before a
 silence claim, from the same text (`TOOLS_ONLY`, `STATUS_RULE`, `CITE_RULE`, `SILENCE_RULE`), and the same `web`
 argument and rules for web sources in place of `TOOLS_ONLY` (`web_parts()`: `WEB_SOURCES`, `WEB_SILENCE`,
 `WEB_CITE`). Every prompt the server offers takes `web`; a test lists the prompts and fails on one without it. A
 town's own server's briefing says it can't search other towns and points to `https://publick.org/mcp`. A board,
 meeting or `web` it doesn't take is refused as invalid params, with the reason, and the prompt is logged as
 `staff_memo` is.
+
+## The follow matter prompt
+
+The third prompt, `follow_matter`, gives the method for a short report of what is new in a town's record on one
+matter someone follows, by hand or on a schedule. Its arguments: `town`, as `staff_memo` takes it; `matter`, what
+to follow as the town's documents name it (an address, a project's name, a bylaw's article), at most 300
+characters; `since`, a date (`YYYY-MM-DD`) or a time with its offset from UTC, as `list_changes` takes it, or
+left out for the last 7 days; and `web`, as the other prompts take it. A moment later than now is refused. The
+report:
+
+- finds the names the matter goes by in the newest document that names it (an address written two ways, a
+  project by its applicant, a bylaw by its article), and searches by each;
+- reads `list_changes` for the town from the moment, page by page, so that a document posted after the moment
+  counts as new whatever its meeting's date, and says where a feed is whole only from a later moment or can't be
+  read;
+- keeps a result only once its text is read and it is about this matter, not another on the same street;
+- gives the next date the matter is before a board, from a new agenda or as the newest minutes state it;
+- before a claim that there is nothing new, the same search and reading as the other prompts, in the town, with no
+  date limit, so that the report can give the last step the record shows;
+- the layout: a title with the matter and the moment, the same note that a model wrote it, a lead of one or two
+  sentences, the new steps oldest first, the next date, sources and limits, and the moment to start the next
+  report from (the last change's `at`, as `next_since` is null on the last page); at most 600 words.
+
+It searches the town's own record only, on every server. With `web` yes it also searches the web by the matter's
+names for what was published since the moment (`FOLLOW_MATTER_WEB`), and gives each page that adds something as a
+step of its own, with its date and publisher. A matter, moment, town or `web` it doesn't take is refused as invalid
+params, with the reason, and the prompt is logged as `staff_memo` is.
 
 ## The search file
 
@@ -518,7 +545,7 @@ version moves up, add it there once the queries read it.
 `tests/test_meetings_lambda.py` sends function URL events through the hosted server: each address's
 scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged, a prompt's request included.
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
-can't be read, and the server through the MCP SDK's in-process client, its `staff_memo` and `board_prep` prompts included. `tests/test_archive_query.py` runs the
+can't be read, and the server through the MCP SDK's in-process client, its `staff_memo`, `board_prep` and `follow_matter` prompts included. `tests/test_archive_query.py` runs the
 archive's tools against a made-up town's archive. `tests/test_state_documents.py` searches a state through a
 made-up Lambda client, and town by town where it errs, fails, times out or isn't set; `tests/test_coverage_query.py`
 answers from made-up coverage files. `tests/test_changes_query.py` lists changes from made-up feeds and a
