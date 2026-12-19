@@ -566,7 +566,7 @@ def read(job: Run) -> dict:
 # window and the upcoming feed), then at most these pages, 5 seconds apart: to place meetings, and for their
 # documents or a look for changes. The pass lists a document without asking for it (http.DOCUMENT_ADDRESS), so
 # documents cost no request there.
-TURN_CAPS = {"max_pages_per_run": 15, "max_page_reads_per_run": 20, "max_documents_per_run": 40,
+TURN_CAPS = {"max_pages_per_run": 20, "max_page_reads_per_run": 25, "max_documents_per_run": 60,
              "max_rechecks_per_run": 5}
 READER = Reader("opengov_meetings", "opengov", "Rhode Island's Open Meetings portal", delay=5.0, timeout=90,
                 turn_caps=TURN_CAPS, carried=("not_meetings", "other_bodies", "tries"),
