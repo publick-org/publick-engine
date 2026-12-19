@@ -342,3 +342,30 @@ def test_servers_are_kept_per_scope_up_to_the_limit(handler, monkeypatch):
     for path in ("/mcp", "/mcp/ma", "/mcp/ct", "/mcp/ma"):
         assert answer(handler, "publick.org", path, rpc("tools/list"))["statusCode"] == 200
     assert list(handler.servers) == [mq.Scope(state="ct"), mq.Scope(state="ma")]
+
+
+def test_the_log_keys_the_caller_without_its_address(handler, capsys, monkeypatch):
+    monkeypatch.setattr(ml, "_today", lambda: "2026-12-19")
+    list_towns = rpc("tools/call", {"name": "list_towns", "arguments": {}})
+
+    def logged(address):
+        answer(handler, body=list_towns, headers={ml.VIEWER_HEADER: address} if address is not None else {})
+        return json.loads(capsys.readouterr().out.splitlines()[-1])
+
+    first = logged("198.51.100.7:51234")
+    assert len(first["caller"]) == 16 and "198.51.100" not in json.dumps(first)
+    assert logged("198.51.100.7:40000")["caller"] == first["caller"]       # another port, the same caller
+    assert logged("198.51.100.8:51234")["caller"] != first["caller"]
+    assert logged("::ffff:198.51.100.7:51234")["caller"] == first["caller"]
+    six = logged("2001:db8:1:2:aaaa::1:443")["caller"]
+    assert logged("[2001:db8:1:2:bbbb::9]:443")["caller"] == six        # the same /64
+    assert logged("2001:db8:1:3::1:443")["caller"] != six
+    for missing in (None, "", "unknown", "198.51.100.7", "2001:db8::1:abcd", "198.51.100.7:"):
+        assert "caller" not in logged(missing)
+
+    monkeypatch.setattr(ml, "_today", lambda: "2026-12-20")
+    assert logged("198.51.100.7:51234")["caller"] != first["caller"]   # a new key each day
+
+
+def test_the_caller_key_needs_the_secret():
+    assert ml._caller("198.51.100.7:1", "a", "2026-12-19") != ml._caller("198.51.100.7:1", "b", "2026-12-19")
