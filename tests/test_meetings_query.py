@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -756,7 +756,7 @@ def test_server_offers_the_staff_memo_prompt(scope):
         async with Client(build_server(FakeReader(), scope)) as client:
             assert client.server_capabilities.prompts is not None
             prompts = {p.name: p for p in (await client.list_prompts()).prompts}
-            assert set(prompts) == {"staff_memo", "board_prep"}
+            assert set(prompts) == {"staff_memo", "board_prep", "follow_matter"}
             prompt = prompts["staff_memo"]
             assert prompt.description
             args = {a.name: a for a in prompt.arguments}
@@ -896,15 +896,96 @@ def test_server_offers_the_board_prep_prompt(scope):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(state="ma"), mq.Scope(town="salem-ma")])
+def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
+    pytest.importorskip("mcp")
+    from mcp import Client
+    from mcp.shared.exceptions import MCPError
+
+    from pipeline import meetings_mcp as mm
+
+    class Today(mm.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return mm.datetime(2026, 12, 19, 15, 0, tzinfo=tz)
+
+    monkeypatch.setattr(mm, "datetime", Today)
+
+    async def run():
+        async with Client(mm.build_server(FakeReader(), scope)) as client:
+            prompt = {p.name: p for p in (await client.list_prompts()).prompts}["follow_matter"]
+            assert prompt.description and prompt.title
+            args = {a.name: a for a in prompt.arguments}
+            # A server for one town follows its own town's matters, and the town may be left out; every other needs
+            # the town. The moment is the last week, if left out.
+            assert set(args) == {"town", "matter", "since"} and all(a.description for a in args.values())
+            assert args["town"].required == (scope.town is None) and args["matter"].required
+            assert not args["since"].required
+
+            matter = "12  Main {St.}"
+            town = {} if scope.town else {"town": "Gloucester, MA"}
+            [message] = (await client.get_prompt("follow_matter", {**town, "matter": matter})).messages
+            text = message.content.text
+            assert message.role == "user"
+            # The reader's words as they are, braces and all, with their spaces made single; the last week.
+            assert "Matter: 12 Main {St.}\n" in text and "Since: 2026-12-12\n" in text
+            assert ("salem-ma" if scope.town else "Gloucester, MA") in text
+            # The method: the names it goes by, the changes from list_changes and its next_since, searches by each
+            # name, a result kept only once read, the next date, the search before a silence claim, the next run.
+            assert "list the names it goes by" in text
+            assert "list_changes for the town since the moment above" in text and "next_since while more" in text
+            assert "complete_after" in text and "kind packet" in text
+            assert "keep it only if it is about this matter" in text
+            # New means posted after the moment, so a later report doesn't give an older agenda again.
+            assert "is one of the changes from step 2; the others are older" in text
+            assert "or its meeting is on or after" not in text
+            assert "a search of Publick found no" in text and "A search of Publick found nothing new" in text
+            assert "with no date limit" in text and "**Next run:**" in text and "**Next:**" in text
+            assert "check them before relying on this report" in text
+            assert "a link to the town's document" in text and "Dec. 8" in text
+            # The town's own record only: no statewide search.
+            assert "state, no town" not in text and "{" not in text.replace("{St.}", "")
+
+            # A moment given, as a date or a time with its offset; a time in the past is taken whatever its offset,
+            # even where its own calendar day is already tomorrow (11:00 UTC on Dec. 19).
+            for since in ("2026-12-01", "2026-12-18T14:00:00-05:00", "2026-12-20T01:00:00+14:00"):
+                [message] = (await client.get_prompt(
+                    "follow_matter", {**town, "matter": matter, "since": since})).messages
+                assert f"Since: {since}\n" in message.content.text
+
+            # Refused with the reason, as invalid params.
+            bad = [({**town, "matter": "  "}, "matter:"), ({**town, "matter": "x" * 301}, "up to 300 characters"),
+                   ({**town, "matter": matter, "since": "last week"}, "since:"),
+                   ({**town, "matter": matter, "since": "2026-12-18T14:00:00"}, "no offset"),
+                   ({**town, "matter": matter, "since": "2026-12-21"}, "after now"),
+                   ({**town, "matter": matter, "since": "2026-12-19T16:00:00Z"}, "after now")]
+            if not scope.town:
+                bad += [({"town": "salem", "matter": matter}, "town:")]
+            if scope.town:
+                bad += [({"town": "gloucester-ma", "matter": matter}, "salem-ma only")]
+            if scope.state:
+                bad += [({"town": "bristol-ct", "matter": matter}, "MA's towns only")]
+            for sent, why in bad:
+                with pytest.raises(MCPError) as refused:
+                    await client.get_prompt("follow_matter", sent)
+                assert refused.value.error.code == -32602 and why in refused.value.error.message, sent
+
+            # The instructions name it, beside list_changes.
+            assert "follow_matter prompt" in client.instructions.split("list_changes", 1)[1]
+
+    asyncio.run(run())
+
+
 def test_staff_memo_and_board_prep_share_their_rules():
     from pipeline import meetings_mcp as mm
 
     memo = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban")
     prep = mm.board_prep_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Planning Board")
+    follow = mm.follow_matter_text(mq.Scope(), "gloucester-ma", "12 Main St.", None, datetime(2026, 12, 19, 15, tzinfo=UTC))
     for rule in (mm.TOOLS_ONLY, mm.STATUS_RULE, mm.CITE_RULE):
-        assert rule in memo and rule in prep
+        assert rule in memo and rule in prep and rule in follow
     silence = mm.SILENCE_RULE.split("{silence_where}")
-    assert all(part in memo and part in prep for part in silence)
+    assert all(part in memo and part in prep and part in follow for part in silence)
 
 
 ARCHIVE_HEAD = CSV_HEAD.rstrip("\n") + ",document_sha256\n"

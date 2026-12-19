@@ -90,7 +90,7 @@ def test_a_tool_call_logs_its_name_but_never_its_arguments(handler, capsys):
 
 def test_a_prompt_logs_its_name_but_never_its_arguments(handler, capsys):
     out = answer(handler, body=rpc("prompts/list"))
-    assert [p["name"] for p in json.loads(out["body"])["result"]["prompts"]] == ["staff_memo", "board_prep"]
+    assert [p["name"] for p in json.loads(out["body"])["result"]["prompts"]] == ["staff_memo", "board_prep", "follow_matter"]
     out = answer(handler, body=rpc("prompts/get", {"name": "staff_memo",
                                                    "arguments": {"town": "gloucester-ma", "matter": "Data center ban"}}))
     assert "Data center ban" in json.loads(out["body"])["result"]["messages"][0]["content"]["text"]

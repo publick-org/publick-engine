@@ -22,6 +22,7 @@ Its packages are in requirements-mcp.txt. docs/mcp.md says how to add it to a cl
 # its scope, and the SDK reads them from the annotations, which it can't resolve from strings naming local values.
 import argparse
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import anyio
@@ -33,7 +34,7 @@ from pydantic import Field
 
 from pipeline.archive_query import Archive, StateSearch
 from pipeline.changes_query import MAX_LIMIT as MAX_CHANGES
-from pipeline.changes_query import Changes
+from pipeline.changes_query import Changes, parse_since
 from pipeline.coverage_query import Coverage
 from pipeline.meetings_query import (MAX_TOWNS_PER_SEARCH, NETWORK, Meetings, QueryError, Reader, Scope,
                                      SiteReader)
@@ -91,7 +92,7 @@ a site that refuses Publick's reader, or no agendas or minutes posted online.
 
 To follow {changes_where}, list_changes gives what changed after a moment: meetings listed or changed, \
 documents posted, summaries written, and documents added to the archive, oldest first, with next_since for the next \
-call.
+call. The follow_matter prompt uses it to follow one matter in a town.
 
 For a staff memo on a matter pending before a town's board (the research memo a council's staff write for its \
 members before a hearing), the staff_memo prompt gives the method in full. In short: find the matter, its \
@@ -397,6 +398,101 @@ def board_prep_text(scope: Scope, network: str, town: str | None, board: str, me
     # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
     return BOARD_PREP.format(town=town, board=board, meeting=meeting or BOARD_PREP_NEXT,
                              find_meeting=BOARD_PREP_FIND_GIVEN if meeting else BOARD_PREP_FIND_NEXT, **parts)
+
+
+# The follow_matter prompt: what is new in the record on one matter in a town (an address, a project, a bylaw) since
+# a moment, run in the reader's own client with these tools, by hand or on a schedule. Its search before a silence
+# claim is in the town alone: the matter is the town's.
+FOLLOW_MATTER = """\
+Report what is new in {town}'s public record on a matter that someone is following.
+
+Matter: {matter}
+Since: {since}
+
+The report gives every agenda, minutes, packet, transcript and decision that names the matter and is new since \
+the moment above, oldest first, what each says about it, and when the matter is next before a board, with every \
+claim cited to the record. A step is new if its document was posted or added to the record after that moment, \
+whatever its meeting's date: one posted before it was in an earlier report.
+
+""" + TOOLS_ONLY + """
+How to research it:
+1. The names it goes by. A town's documents name a matter in more than one way: an address as 12 Main St., 12 \
+Main Street or its map and lot; a project by its name, its applicant or its owner; a bylaw or an order by its \
+title, its number or its article. search_documents for the town with the matter's main words, sort newest, and \
+read the newest document that names it: list the names it goes by there, and search by each of them below.
+2. What changed. list_changes for the town since the moment above, with limit 500, and again from its \
+next_since while more is true: the meetings listed or changed, documents posted, summaries written and documents \
+added to the archive. If one of its feeds has a complete_after later than the moment above, or a note that it \
+can't be read, that feed's changes are missing before then or altogether: say so in Sources and limits.
+3. What names the matter. search_documents for the town by each name, sort newest (if its answer says it searched \
+agendas and minutes only, search again with kind packet and with kind transcript), and search_decisions for the \
+town by each name. A result is new if its document is one of the changes from step 2; the others are older, \
+though they can still give the last step or the next date. For each change from step 2 whose board takes up matters like this one and whose \
+summary's headline could be about it, open it too: a search by words misses a name spelled another way.
+4. Read each new result with get_document_text, at the part its snippet comes from, and keep it only if it is about \
+this matter: the same address, project or rule, not another on the same street or another article of the same \
+bylaw. From an agenda, what the board will take up and when; from minutes, what the board did (a vote, a \
+continuance, a condition), with the step's status in the record's words; from a packet, what it adds (a revised \
+plan, a letter, a staff report, a peer review); from a transcript, what was said, marked as machine transcript.
+5. What comes next. An agenda for a meeting after today, new or not, names the next date. If none does, the newest \
+minutes that name the matter may say when it returns (continued to Jan. 14): give that date as the minutes state \
+it.
+
+""" + SILENCE_RULE + """
+""" + STATUS_RULE + """
+The report, in this order:
+- A title: the matter in a few words, and the moment as a date: "12 Main St.: new since Dec. 12".
+- This note, as written:
+  > Written by an AI model from the town's public records in Publick. It can miss facts or get them wrong. The \
+town's own documents are the record: check them before relying on this report.
+- A lead of one or two sentences, with no heading: how many new steps there are, the one that matters most, and \
+when the matter is next before a board. If there is nothing new, say so here: "A search of Publick found nothing \
+new on … since Dec. 12", then the last step the record shows and its date, so the reader knows where it stands.
+- **New:** each new step, oldest first, opening in bold with its date and board: what kind of document it is and \
+what it says or did on the matter, in one to three sentences.
+- **Next:** the next date it is before a board, and which board, or that none is posted yet.
+- **Sources and limits:** the names you searched by, how many changes you read from step 2 and from when, \
+results you didn't open, and minutes not yet posted (often weeks after a meeting).
+- **Next run:** "since: " and the moment the next report starts from: the "at" of the last change list_changes \
+gave in step 2 (on its last page, next_since is null), or this report's own since if it gave none.
+- Keep research notes ("not opened", "snippet only", document ids) out of the steps: they go in Sources and limits.
+- Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
+this year (Dec. 18, 2025).
+""" + CITE_RULE + """- At most 600 words, not counting the title and the note, in plain language. Where there are more new \
+steps than that holds, give the fullest lines to votes and decisions and shorter ones to the rest, but give \
+every new step its line."""
+# The search before a silence claim: the matter's names, in the town.
+FOLLOW_MATTER_SILENCE = ("search_documents and search_decisions for the town by each name the matter goes by, "
+                         "with no date limit, to find the last step the record shows")
+# The moment, when the reader gives none: the last week, for a report made each week.
+FOLLOW_MATTER_DAYS = 7
+# The longest matter follow_matter takes: an address, a project's name or a bylaw's article, not a paragraph.
+MAX_FOLLOW_CHARS = 300
+
+
+def follow_matter_text(scope: Scope, town: str | None, matter: str, since: str | None, now: datetime) -> str:
+    """The follow_matter prompt's text for a town and a matter, since a moment (a date, or a time with its offset;
+    FOLLOW_MATTER_DAYS before now's UTC date if left out), for a server's scope (prompt_town()). ValueError for a town,
+    matter or moment it doesn't take."""
+    matter = " ".join(matter.split())
+    if not matter:
+        raise ValueError("matter: what to follow, as the town's documents name it (12 Main St., the Fuller "
+                         "School project, Article 12)")
+    if len(matter) > MAX_FOLLOW_CHARS:
+        raise ValueError(f"matter: up to {MAX_FOLLOW_CHARS} characters")
+    since = (since or "").strip()
+    if since:
+        try:
+            moment = parse_since(since)
+        except QueryError as why:
+            raise ValueError(str(why)) from None
+        if moment > now:
+            raise ValueError(f"since: {since} is after now")
+    else:
+        since = (now.astimezone(UTC).date() - timedelta(days=FOLLOW_MATTER_DAYS)).isoformat()
+    town = prompt_town(scope, town)
+    # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
+    return FOLLOW_MATTER.format(town=town, matter=matter, since=since, silence_where=FOLLOW_MATTER_SILENCE)
 
 
 # The most states the instructions name; past it they give how many, and list_towns gives the towns.
@@ -795,6 +891,38 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                            "(Gloucester, MA)" + (f", in {scope.state.upper()}" if scope.state else "") + ".")],
                        board: BoardArg, meeting: MeetingArg = None) -> str:
             return _prep(town, board, meeting)
+
+    FollowArg = Annotated[str, about(
+        "What to follow, as the town's documents name it: an address, a project's name, a bylaw's article, such as "
+        "12 Main St.")]
+    SinceArg = Annotated[str | None, about(
+        "The changes after this moment: a date (YYYY-MM-DD) or a time with its offset from UTC "
+        f"(2026-12-18T14:00:00-05:00), such as the last report's next run. The last {FOLLOW_MATTER_DAYS} days, if "
+        "left out.")]
+    follow = dict(name="follow_matter", title="What's new on a matter",
+                  description="A short report of what is new in a town's record on one matter (an address, a project, "
+                              "a bylaw) since a moment: each agenda, minutes, packet and decision that names it, what "
+                              "it says, and when the matter is next before a board, every claim cited to the record. "
+                              "It opens with a note that a model wrote it and the town's documents are the record.")
+
+    def _follow(town: str | None, matter: str, since: str | None) -> str:
+        try:
+            return follow_matter_text(scope, town, matter, since, datetime.now(UTC))
+        except ValueError as why:
+            raise MCPError(INVALID_PARAMS, str(why)) from None
+
+    if one_town:
+        @server.prompt(**follow)
+        def follow_matter(matter: FollowArg, since: SinceArg = None,
+                          town: Annotated[str | None, about(town_help)] = None) -> str:
+            return _follow(town, matter, since)
+    else:
+        @server.prompt(**follow)
+        def follow_matter(town: Annotated[str, about(
+                              "The matter's town, as its site names it (gloucester-ma) or by its name and state "
+                              "(Gloucester, MA)" + (f", in {scope.state.upper()}" if scope.state else "") + ".")],
+                          matter: FollowArg, since: SinceArg = None) -> str:
+            return _follow(town, matter, since)
 
     return server
 
