@@ -185,8 +185,8 @@ left out for the last 7 days. A moment after today is refused. The report:
 - before a claim that there is nothing new, the same search and reading as the other prompts, in the town, with no
   date limit, so that the report can give the last step the record shows;
 - the layout: a title with the matter and the moment, the same note that a model wrote it, a lead of one or two
-  sentences, the new steps oldest first, the next date, sources and limits, and the `next_since` to start the
-  next report from; at most 600 words.
+  sentences, the new steps oldest first, the next date, sources and limits, and the moment to start the next
+  report from (the last change's `at`, as `next_since` is null on the last page); at most 600 words.
 
 It searches the town's own record only, on every server. A matter, moment or town it doesn't take is refused as
 invalid params, with the reason, and the prompt is logged as `staff_memo` is.

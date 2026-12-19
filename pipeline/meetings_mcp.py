@@ -453,8 +453,8 @@ what it says or did on the matter, in one to three sentences.
 - **Next:** the next date it is before a board, and which board, or that none is posted yet.
 - **Sources and limits:** the names you searched by, how many changes you read from step 2 and from when, \
 results you didn't open, and minutes not yet posted (often weeks after a meeting).
-- **Next run:** "since: " and the last next_since that list_changes gave in step 2, for the next report to start \
-from.
+- **Next run:** "since: " and the moment the next report starts from: the "at" of the last change list_changes \
+gave in step 2 (on its last page, next_since is null), or this report's own since if it gave none.
 - Keep research notes ("not opened", "snippet only", document ids) out of the steps: they go in Sources and limits.
 - Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
 this year (Dec. 18, 2025).
