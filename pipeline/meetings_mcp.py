@@ -105,32 +105,13 @@ issues for the board as plain questions, next steps, and sources and limits, in 
 every claim with a link to the town's document, and write dates as a reader does (Dec. 8)."""
 
 
-# The staff_memo prompt: the research memo a council's staff write for its members before a hearing, run in the
-# reader's own client with these tools. The other placeholders are the scope's (staff_memo_text()): a server for
-# one town can't search the others.
-STAFF_MEMO = """\
-Write a staff memo on a matter pending before a board in {town}:
-
-{matter}
-
-A staff memo is the research memo a council's central staff write for councillors and board members before a \
-hearing: what is proposed and where it stands, what the town tried before, what neighbouring and comparable towns \
-did on the same question and how it went, and the legal angle, with every claim cited to the record.
-
+# What both prompts ask of the research and the writing. Each is part of a format string: {silence_where} is the
+# scope's search before a silence claim.
+TOOLS_ONLY = """\
 Use only the Publick meetings tools. Every fact must come from a document you found with them; don't rely on what \
 you remember. Read a document's text (get_document_text) before you state a figure, date, name or vote from it.
-
-How to research it:
-1. The matter itself. Find it in the town's record with upcoming_meetings, search_meetings, search_documents and \
-search_decisions for the town (list_towns gives the town's name as these tools use it). Note its sponsors, the \
-bodies it goes to, and its next dates. Read the matter's own key documents to the end, transcripts included: \
-get_document_text gives a long text in parts, so follow next_offset until there is none.
-2. The town's own history. Search the town's decisions and documents, with no date limit, for this and closely \
-related questions, and how they went.
-3. Other towns. {other_towns}
-4. The legal angle, as it appears in the record: state law cited, counsel's or the Attorney General's views, \
-procedural requirements.
-
+"""
+SILENCE_RULE = """\
 Before you write that the record shows nothing on a point (no outcome, no vote, no action by a town, no earlier \
 discussion, or that you couldn't find or confirm something), search for it: {silence_where}. Then read what came \
 back before you decide:
@@ -144,11 +125,45 @@ that nothing was found.
 Only if none of what you opened answers the point, write "a search of Publick found no …", never "the record \
 shows no …" or "no town has …". Minutes are often posted weeks after a meeting, so where a recent meeting's \
 minutes aren't posted yet, say that.
-
+"""
+STATUS_RULE = """\
 Write a step's status as the record states it: introduced, referred, heard, continued, first vote, adopted, \
 failed, withdrawn, approved or disapproved on state review. A vote that is scheduled hasn't happened: write \
 "scheduled for <date>", and say whether the record shows it held.
+"""
+CITE_RULE = """\
+- Cite every factual claim inline as a link to the town's document, named by the town's name as people write it \
+(not the id the tools use), board, kind and date: [<Town> <Board> minutes, Dec. 8](link). The tools give each \
+document's record link; where a document has none, link Publick's saved copy and say so. Mark facts from a \
+machine transcript as such.
+"""
 
+# The staff_memo prompt: the research memo a council's staff write for its members before a hearing, run in the
+# reader's own client with these tools. The other placeholders are the scope's (staff_memo_text()): a server for
+# one town can't search the others.
+STAFF_MEMO = """\
+Write a staff memo on a matter pending before a board in {town}:
+
+{matter}
+
+A staff memo is the research memo a council's central staff write for councillors and board members before a \
+hearing: what is proposed and where it stands, what the town tried before, what neighbouring and comparable towns \
+did on the same question and how it went, and the legal angle, with every claim cited to the record.
+
+""" + TOOLS_ONLY + """
+How to research it:
+1. The matter itself. Find it in the town's record with upcoming_meetings, search_meetings, search_documents and \
+search_decisions for the town (list_towns gives the town's name as these tools use it). Note its sponsors, the \
+bodies it goes to, and its next dates. Read the matter's own key documents to the end, transcripts included: \
+get_document_text gives a long text in parts, so follow next_offset until there is none.
+2. The town's own history. Search the town's decisions and documents, with no date limit, for this and closely \
+related questions, and how they went.
+3. Other towns. {other_towns}
+4. The legal angle, as it appears in the record: state law cited, counsel's or the Attorney General's views, \
+procedural requirements.
+
+""" + SILENCE_RULE + """
+""" + STATUS_RULE + """
 The memo, in this order:
 - A title of at most 10 words: the matter in plain words. No docket numbers, dates or process words; the hearing \
 date goes in the lead.
@@ -173,11 +188,7 @@ minutes not yet posted.
 limits. Where a gap matters to a point, say it in one sentence at that point: "a search of Publick found no …".
 - Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
 the year of the matter's next date (Dec. 18, 2025).
-- Cite every factual claim inline as a link to the town's document, named by the town's name as people write it \
-(not the id the tools use), board, kind and date: [<Town> <Board> minutes, Dec. 8](link). The tools give each \
-document's record link; where a document has none, link Publick's saved copy and say so. Mark facts from a \
-machine transcript as such.
-- {length}"""
+""" + CITE_RULE + """- {length}"""
 
 # Step 3 and the search before a silence claim, by scope: a server for one town can't search the others.
 STAFF_MEMO_OTHER_TOWNS = (
@@ -230,27 +241,32 @@ TOWN_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-(?P<state>[a-z]{2})")
 TOWN_NAME = re.compile(r"[^\W\d_][\w .'\u2019-]*,\s*(?P<state>[A-Za-z]{2})")
 
 
+def prompt_town(scope: Scope, town: str | None) -> str:
+    """The town a prompt writes for, for a server's scope: a server for one town writes for its own town alone (town
+    may be left out), one for a state for a town in that state. ValueError for a town it doesn't take."""
+    if scope.town:
+        # A town's own server writes for its own town; town, as the tools take it, may be given or left out.
+        if town is not None and town.strip() and town.strip().lower() != scope.town:
+            raise ValueError(f"town: this server answers about {scope.town} only; leave town out")
+        return scope.town
+    town = (town or "").strip()
+    named = TOWN_SLUG.fullmatch(town.lower()) or TOWN_NAME.fullmatch(town)
+    if len(town) > MAX_TOWN_CHARS or not named:
+        raise ValueError("town: as its site names it (gloucester-ma), or its name and state (Gloucester, MA)")
+    if scope.state and named["state"].lower() != scope.state:
+        raise ValueError(f"town: this server answers about {scope.state.upper()}'s towns only")
+    return town
+
+
 def staff_memo_text(scope: Scope, network: str, town: str | None, matter: str) -> str:
-    """The staff_memo prompt's text for a town and a matter, for a server's scope: a server for one town writes
-    for its own town alone (town is left out), one for a state for a town in that state. ValueError for a town or
-    matter it doesn't take."""
+    """The staff_memo prompt's text for a town and a matter, for a server's scope (prompt_town()). ValueError for a
+    town or matter it doesn't take."""
     matter = matter.strip()
     if not matter:
         raise ValueError("matter: the matter pending before the town's board, as its agenda names it")
     if len(matter) > MAX_MATTER_CHARS:
         raise ValueError(f"matter: up to {MAX_MATTER_CHARS} characters")
-    if scope.town:
-        # A town's own server writes for its own town; town, as the tools take it, may be given or left out.
-        if town is not None and town.strip() and town.strip().lower() != scope.town:
-            raise ValueError(f"town: this server answers about {scope.town} only; leave town out")
-        town = scope.town
-    else:
-        town = (town or "").strip()
-        named = TOWN_SLUG.fullmatch(town.lower()) or TOWN_NAME.fullmatch(town)
-        if len(town) > MAX_TOWN_CHARS or not named:
-            raise ValueError("town: as its site names it (gloucester-ma), or its name and state (Gloucester, MA)")
-        if scope.state and named["state"].lower() != scope.state:
-            raise ValueError(f"town: this server answers about {scope.state.upper()}'s towns only")
+    town = prompt_town(scope, town)
     if scope.town:
         other = STAFF_MEMO_OTHER_TOWNS_ONE.format(town=scope.town, network=network)
         parts = dict(other_towns_section=STAFF_MEMO_OTHER_TOWNS_SECTION_ONE.format(network=network),
@@ -263,6 +279,124 @@ def staff_memo_text(scope: Scope, network: str, town: str | None, matter: str) -
                      silence_where=STAFF_MEMO_SILENCE)
     # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
     return STAFF_MEMO.format(town=town, matter=matter, other_towns=other, **parts)
+
+
+# The board_prep prompt: a briefing for a board's members before a meeting, item by item through its agenda, run in
+# the reader's own client with these tools. The other placeholders are the scope's (board_prep_text()).
+BOARD_PREP = """\
+Write a briefing for the members of a board in {town}, before a meeting of the board.
+
+Board: {board}
+Meeting: {meeting}
+
+A briefing goes through the meeting's agenda item by item: what each item asks of the board, the town's own \
+history on it, {about_other_towns}and the questions a member could ask, with every claim cited to the record.
+
+""" + TOOLS_ONLY + """
+How to research it:
+1. The meeting. The town may list the board under a longer or shorter name than the one above: search by its \
+main word (conservation, planning). {find_meeting} Open the meeting with get_meeting and read its agenda to the \
+end with get_document_text (follow next_offset until there is none). search_documents for the town with the \
+board's main word, kind packet and the meeting's date finds its packet, where the town posted one: read the parts \
+that bear on each item. List every item on the agenda.
+2. Each item's history in the town. For each item that asks the board to act (a hearing, an application, a permit, \
+an enforcement case, a vote, a rule or a policy), search the town's decisions and documents, with no date limit, \
+by what names it: the address, the applicant, the project's or the rule's name, its number. Look for the item's \
+earlier hearings (an item continued from an earlier meeting), the board's earlier decisions on the same property \
+or question, and other boards' steps on it (planning, zoning appeals, the council). Open the minutes that answer \
+it. Where the agenda is too long to search every item, search those with the most weight, and in the entry of an \
+item you didn't search, write that you didn't search its history, never that the record has none.
+3. Other towns. {other_towns}
+
+""" + SILENCE_RULE + """
+""" + STATUS_RULE + """
+The briefing, in this order:
+- A title: the board, the meeting's date and the word briefing: "Conservation Commission, Dec. 16: briefing".
+- This note, as written:
+  > Written by an AI model from the towns' public records in Publick. It can miss facts or get them wrong. The \
+towns' own documents are the record: check them before relying on this briefing.
+- A lead of at most three sentences, with no heading: when and where the meeting is, how many items ask the board \
+to act, and which carry the most weight (a rule or a policy, a large project, an item continued again and again, \
+an enforcement case). If the meeting's day has passed, say so here. No recommendation.
+- An entry for each item that asks the board to act, in agenda order, opening in bold with its number and title as \
+the agenda gives them: what is asked (who, where, what it would do) in a sentence or two; its history in the town, \
+with each step's status in the record's words; {entry_other_towns}and one to three questions a member could ask, \
+each a plain question, with no stock opening. Where the meeting's minutes or recording are posted, end the entry \
+with what the board did.
+- The rest of the agenda (minutes to approve, a continuance with nothing else, the board's own business) in one \
+sentence after the entries: "Also on the agenda: …".
+- **Sources and limits:** what you searched, how many likely results you didn't read, {sources_other_towns}and \
+minutes not yet posted.
+- Keep research notes ("not opened", "snippet only", document ids) out of the entries: they go in Sources and \
+limits. Where a gap matters to an item, say it in one sentence in its entry: "a search of Publick found no …".
+- Write dates as a reader does, in the text and in links alike: Dec. 8, with the year only where it differs from \
+the meeting's year (Dec. 18, 2025).
+""" + CITE_RULE + """- At most 2,000 words, not counting the title and the note, in plain language a member reads before the \
+meeting: about 60 for the lead, about 150 for each entry and 150 for sources and limits. Where the agenda has more \
+items than that holds, give the fullest entries to those with the most history or weight and shorter ones to the \
+rest, but give every item that asks the board to act its entry. Count before you finish."""
+
+# Step 1, by whether the reader named the meeting.
+BOARD_PREP_NEXT = "the board's next meeting with an agenda posted"
+BOARD_PREP_FIND_NEXT = (
+    "upcoming_meetings for the town, with days=90, gives every board's coming meetings: keep only this board's, "
+    "found by its main word, and take the first with an agenda posted. If an earlier one of this board's has no "
+    "agenda yet, say so in the lead. If none of this board's meetings in the next 90 days has an agenda, say so, "
+    "name the board's next meeting, and stop.")
+BOARD_PREP_FIND_GIVEN = (
+    "Find the meeting named above: by a date, search_meetings for the town with the board's main word and "
+    "date_from and date_to that day; by an id or a page address, get_meeting. If the board has no meeting then, "
+    "say so, name its meetings nearest that day, and stop. If the meeting found is another board's or another "
+    "town's, say so and stop.")
+# Step 3 and the entries' other towns, by scope: a server for one town can't search the others.
+BOARD_PREP_OTHER_TOWNS = (
+    "For an item that sets a rule or a policy for the town (a bylaw or ordinance, a regulation, a fee, a program, "
+    "a contract or a plan), search the whole state for the same question: search_decisions and search_documents "
+    "with state and no town, with the item's key words and the names it goes by. Read what turns up, the covered "
+    "towns nearest the town first, for what other towns' boards decided and what happened after. If a search of "
+    "the whole state is refused as too large, say so and name the towns you searched instead; never write that a "
+    "search of Publick found nothing in towns you didn't search. An item about one property, one applicant or one "
+    "violation needs no other towns.")
+BOARD_PREP_ABOUT_OTHER_TOWNS = "what other towns' boards decided on the same question, "
+BOARD_PREP_ENTRY_OTHER_TOWNS = (
+    "for an item that sets a rule or a policy, what up to three other towns' boards decided on the same question "
+    "and what happened after; ")
+BOARD_PREP_SOURCES = "towns that came up in search but that you didn't read, "
+# The search before a silence claim: a point about the town is searched in the town, one about other towns across
+# the state.
+BOARD_PREP_SILENCE = ("search_documents for the town with the point's key words, and search_decisions for a vote; "
+                      "for a point about other towns, the same across the whole state (state, no town)")
+BOARD_PREP_OTHER_TOWNS_ONE = (
+    "This server answers about {town} alone, so it can't search other towns' records. Say so once, in Sources and "
+    "limits, and that Publick's server for every town ({network}/mcp) can search them.")
+# The longest board name and meeting board_prep take: a board's name, and a date, an id or a page address.
+MAX_BOARD_CHARS = 100
+MAX_MEETING_CHARS = 200
+
+
+def board_prep_text(scope: Scope, network: str, town: str | None, board: str, meeting: str | None = None) -> str:
+    """The board_prep prompt's text for a town's board and one of its meetings (its next with an agenda when meeting
+    is left out), for a server's scope (prompt_town()). ValueError for a town, board or meeting it doesn't take."""
+    board = " ".join(board.split())
+    if not board:
+        raise ValueError("board: the board's name, as the town's agenda gives it (Conservation Commission)")
+    if len(board) > MAX_BOARD_CHARS:
+        raise ValueError(f"board: up to {MAX_BOARD_CHARS} characters")
+    meeting = " ".join((meeting or "").split())
+    if len(meeting) > MAX_MEETING_CHARS:
+        raise ValueError(f"meeting: up to {MAX_MEETING_CHARS} characters: its date (YYYY-MM-DD), id or page address")
+    town = prompt_town(scope, town)
+    if scope.town:
+        parts = dict(other_towns=BOARD_PREP_OTHER_TOWNS_ONE.format(town=scope.town, network=network),
+                     about_other_towns="", entry_other_towns="", sources_other_towns="",
+                     silence_where=STAFF_MEMO_SILENCE_ONE)
+    else:
+        parts = dict(other_towns=BOARD_PREP_OTHER_TOWNS, about_other_towns=BOARD_PREP_ABOUT_OTHER_TOWNS,
+                     entry_other_towns=BOARD_PREP_ENTRY_OTHER_TOWNS, sources_other_towns=BOARD_PREP_SOURCES,
+                     silence_where=BOARD_PREP_SILENCE)
+    # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
+    return BOARD_PREP.format(town=town, board=board, meeting=meeting or BOARD_PREP_NEXT,
+                             find_meeting=BOARD_PREP_FIND_GIVEN if meeting else BOARD_PREP_FIND_NEXT, **parts)
 
 
 # The most states the instructions name; past it they give how many, and list_towns gives the towns.
@@ -631,6 +765,36 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                            + ".")],
                        matter: MatterArg) -> str:
             return _memo(town, matter)
+
+    BoardArg = Annotated[str, about("The board's name, as the town's agenda gives it, such as Conservation Commission.")]
+    MeetingArg = Annotated[str | None, about(
+        "The meeting: its date (YYYY-MM-DD), or its id or page address as the tools give them. The board's next "
+        "meeting with an agenda posted, if left out.")]
+    prep = dict(name="board_prep", title="Briefing before a board's meeting",
+                description="A briefing for a town board's members before a meeting, item by item through its "
+                            "agenda: what each item asks, the town's own history on it, "
+                            + ("" if one_town else "what other towns' boards decided on the same question, ")
+                            + "and questions a member could ask, every claim cited to the record. It opens with a "
+                            "note that a model wrote it and the towns' documents are the record.")
+
+    def _prep(town: str | None, board: str, meeting: str | None) -> str:
+        try:
+            return board_prep_text(scope, network, town, board, meeting)
+        except ValueError as why:
+            raise MCPError(INVALID_PARAMS, str(why)) from None
+
+    if one_town:
+        @server.prompt(**prep)
+        def board_prep(board: BoardArg, meeting: MeetingArg = None,
+                       town: Annotated[str | None, about(town_help)] = None) -> str:
+            return _prep(town, board, meeting)
+    else:
+        @server.prompt(**prep)
+        def board_prep(town: Annotated[str, about(
+                           "The board's town, as its site names it (gloucester-ma) or by its name and state "
+                           "(Gloucester, MA)" + (f", in {scope.state.upper()}" if scope.state else "") + ".")],
+                       board: BoardArg, meeting: MeetingArg = None) -> str:
+            return _prep(town, board, meeting)
 
     return server
 
