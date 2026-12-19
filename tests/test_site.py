@@ -7,7 +7,7 @@ import csv
 import html
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -621,12 +621,17 @@ def test_change_feed(site_dir):
     feed = json.loads((site_dir / "data" / "changes.json").read_text(encoding="utf-8"))
     assert feed["format"] == "publick-changes" and feed["updated"] == export["built_at"]
     assert feed["town"] == export["town"] and feed["changes"]
-    assert [c["at"] for c in feed["changes"]] == sorted((c["at"] for c in feed["changes"]), reverse=True)
-    rows = {r["id"]: r for r in export["meetings"]}
+    # As times, not text: the window can cross a change of UTC offset.
+    at = [datetime.fromisoformat(c["at"]) for c in feed["changes"]]
+    assert at == sorted(at, reverse=True)
+    rows, seen = {r["id"]: r for r in export["meetings"]}, set()
     for c in feed["changes"]:
         row = rows[c["meeting"]]
-        assert c["meeting_url"] == row["url"] and c["date"] == row["date"] and c["at"] > feed["complete_after"]
-        if c["kind"] == "document" and c["document_kind"] != "recording":
+        assert c["meeting_url"] == row["url"] and c["date"] == row["date"]
+        assert datetime.fromisoformat(c["at"]) > datetime.fromisoformat(feed["complete_after"])
+        # The newest version of each document is the one the export gives.
+        if c["kind"] == "document" and c["document_kind"] != "recording" and (c["meeting"], c["document_kind"]) not in seen:
+            seen.add((c["meeting"], c["document_kind"]))
             assert c["document"] == row[c["document_kind"]]["sha256"]
     page = (site_dir / "data" / "index.html").read_text(encoding="utf-8")
     assert 'href="/data/changes.json"' in page and 'id="changes"' in page

@@ -3042,8 +3042,11 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
     (out_dir / "data" / "meetings.json").write_text(json.dumps(export, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     # What's new in the last weeks, from the same record (pipeline/change_feed.py).
     (out_dir / "data" / "changes.json").write_text(
-        json.dumps(change_feed.changes_feed(meetings["all"], export, ZoneInfo(config["site"]["timezone"])),
-                   ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        json.dumps(change_feed.changes_feed(
+            meetings["all"], export, ZoneInfo(config["site"]["timezone"]),
+            saved_copy=lambda folder, name: (lambda url: base_url + url if url.startswith("/") else url)(
+                pages.env.globals["document_url"](folder, name))),
+            ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if not config.get("preview"):
         (out_dir / DOCUMENT_PAGES_FILE).write_text(
             json.dumps(document_pages(export["meetings"], base_url), indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -3552,8 +3555,9 @@ def llms_entries(config: dict) -> tuple[list[tuple[str, str, str]], list[tuple[s
         ("/data/meetings.json", "Meetings as JSON", "every meeting with its board and date"
          + (", its documents" if documents else "") + (", summary and decisions" if summaries else "")
          + " (format and fields on the Data page)"),
-        ("/data/changes.json", "Changes as JSON", "what's new in the last 30 days, newest first: meetings listed or"
-         " changed" + (", documents saved" if documents else "") + (", summaries written" if summaries else "")),
+        ("/data/changes.json", "Changes as JSON", f"what's new in the last {change_feed.CHANGES_DAYS} days, newest "
+         "first: meetings listed or changed" + (", documents saved" if documents else "")
+         + (", summaries written" if summaries else "")),
         ("/meetings/calendar.ics", "Calendar", "the meetings, as iCalendar"),
     ]
     if documents:

@@ -32,14 +32,15 @@ msgstr ""
 #: site/pages/data/index.html
 msgid ""
 "\"document\": an agenda, minutes, or a recording's transcript was saved (document_kind), with its"
-" id (document: its SHA-256 hash, the transcript's for a recording), the city's link (url), and "
-"the copy saved here (saved_copy_url); replaces gives the hash of the version before, when the "
-"city revised it;"
+" id (document: its SHA-256 hash, the transcript's for a recording, or null for a recording "
+"transcribed in parts), the city's link (url), and the copy saved here (saved_copy_url); replaces "
+"gives the hash of the version before, when the city revised it, and each version is listed;"
 msgstr ""
 "\"document\": se guardó una agenda, un acta o la transcripción de una grabación (document_kind), "
-"con su identificador (document: su hash SHA-256, el de la transcripción para una grabación), el "
-"enlace de la ciudad (url) y la copia guardada aquí (saved_copy_url); replaces da el hash de la "
-"versión anterior, cuando la ciudad la revisó;"
+"con su identificador (document: su hash SHA-256, el de la transcripción para una grabación, o "
+"null para una grabación transcrita por partes), el enlace de la ciudad (url) y la copia guardada "
+"aquí (saved_copy_url); replaces da el hash de la versión anterior, cuando la ciudad la revisó, y "
+"cada versión aparece;"
 
 #: site/pages/data/index.html
 msgid "\"listed\": the meeting was first listed, with its title and status;"
@@ -4115,11 +4116,11 @@ msgstr ""
 
 #: site/pages/data/index.html
 msgid ""
-"Every change after this time is listed. If you last read the file before then, read meetings.json"
-" again instead."
+"Every change of the kinds below after this time is listed. If you last read the file before then,"
+" read meetings.json again instead."
 msgstr ""
-"Aparece todo cambio posterior a esta hora. Si leyó el archivo por última vez antes, lea "
-"meetings.json de nuevo."
+"Aparece todo cambio de los tipos de abajo posterior a esta hora. Si leyó el archivo por última "
+"vez antes, lea meetings.json de nuevo."
 
 #: site/pages/about/accessibility/index.html
 msgid "Every chart has a table with the same numbers."
@@ -6566,6 +6567,14 @@ msgstr "No indicada"
 #, python-format
 msgid "Not listed on the %(listing)s"
 msgstr "No aparece en el %(listing)s"
+
+#: site/pages/data/index.html
+msgid ""
+"Not listed: a correction of a meeting or a summary, a summary taken down, a translation, and a "
+"meeting taken off the city's listing. Those show in meetings.json alone."
+msgstr ""
+"No aparecen: una corrección de una reunión o de un resumen, un resumen retirado, una traducción y"
+" una reunión que la ciudad quitó de su lista. Esos solo están en meetings.json."
 
 #: site/templates/meeting.html
 msgctxt "roll call"

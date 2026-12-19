@@ -65,10 +65,12 @@ def test_a_meetings_changes_newest_first():
     got = [(c["at"][:10], c["kind"], c.get("document_kind") or c.get("field") or "") for c in out["changes"]]
     assert got == [("2026-12-18", "summary", "minutes"), ("2026-12-18", "document", "minutes"),
                    ("2026-12-12", "summary", "agenda"), ("2026-12-12", "document", "agenda"),
-                   ("2026-12-05", "changed", "start_time"), ("2026-12-01", "listed", "")]
+                   ("2026-12-10", "document", "agenda"), ("2026-12-05", "changed", "start_time"),
+                   ("2026-12-01", "listed", "")]
     agenda = out["changes"][3]
     assert agenda["document"] == "a2" and agenda["replaces"] == "a1"
     assert agenda["url"] == "https://city.example/a2.pdf" and agenda["saved_copy_url"].endswith("/a2.pdf")
+    assert out["changes"][4]["document"] == "a1" and "replaces" not in out["changes"][4]
     assert "replaces" not in out["changes"][1]
     assert out["changes"][0]["decisions"] == [{"kind": "decided", "text": "Approved the plan"}]
     assert "decisions" not in out["changes"][2]
@@ -133,3 +135,26 @@ def test_an_old_version_back_is_not_said_to_replace_itself():
                    agendas=[("a2", "2026-12-03T06:00:00-05:00"), ("a1", "2026-12-04T06:00:00-05:00")])
     doc = next(c for c in feed([pair], "2026-12-04T06:00:00-05:00")["changes"] if c["kind"] == "document")
     assert doc["document"] == "a1" and doc["replaces"] == "a2"
+
+
+def test_each_version_of_a_revised_document():
+    """An agenda revised and then put back: each version at the time it was saved, the one put back replacing the
+    revision, an earlier version with its own copy's address."""
+    m, row = meeting("cc-1", "2026-12-01T06:00:00-05:00",
+                     agendas=[("v1", "2026-12-02T06:00:00-05:00"), ("v2", "2026-12-04T06:00:00-05:00"),
+                              ("v1", "2026-12-06T06:00:00-05:00")])
+    m["agendas"][1].update(file="v2.pdf", source_url="https://city.example/v2.pdf")
+    out = feed([(m, row)], "2026-12-06T06:00:00-05:00",
+               saved_copy=lambda folder, name: f"https://files.publick.org/x/{folder}/{name}")
+    docs = [(c["at"][:10], c["document"], c.get("replaces"), c["saved_copy_url"])
+            for c in out["changes"] if c["kind"] == "document"]
+    assert docs == [("2026-12-06", "v1", "v2", "https://files.publick.org/x/v1.pdf"),
+                    ("2026-12-04", "v2", "v1", "https://files.publick.org/x/agendas/v2.pdf"),
+                    ("2026-12-02", "v1", None, None)]
+
+
+def test_a_change_at_the_window_edge_is_left_out():
+    """complete_after is exclusive: a change exactly then is before the window, so every change listed is after it."""
+    edge = meeting("edge", "2026-11-17T06:00:00-05:00")
+    out = feed([edge], "2026-12-17T06:00:00-05:00")
+    assert out["complete_after"] == "2026-11-17T06:00:00-05:00" and out["changes"] == []

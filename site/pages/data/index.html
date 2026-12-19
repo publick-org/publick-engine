@@ -124,14 +124,15 @@
   <tbody>
     <tr><th scope="row"><code>town</code>, <code>meetings_export</code></th><td>{{ _("The town, as in meetings.json, and the address of meetings.json.") }}</td></tr>
     <tr><th scope="row"><code>updated</code></th><td>{{ _("When the newest record was seen, as meetings.json's built_at.") }}</td></tr>
-    <tr><th scope="row"><code>complete_after</code></th><td>{{ _("Every change after this time is listed. If you last read the file before then, read meetings.json again instead.") }}</td></tr>
+    <tr><th scope="row"><code>complete_after</code></th><td>{{ _("Every change of the kinds below after this time is listed. If you last read the file before then, read meetings.json again instead.") }}</td></tr>
     <tr><th scope="row"><code>changes</code></th><td>{{ _("The changes, newest first. Each gives when it was seen (at), its kind, and its meeting: its id and page as in meetings.json (meeting, meeting_url), its board, and its date. By kind:") }}
       <ul>
         <li>{{ _("\"listed\": the meeting was first listed, with its title and status;") }}</li>
         <li>{{ _("\"changed\": its date, time, place or status changed, as in its changes in meetings.json (field, old, new);") }}</li>
-        <li>{{ _("\"document\": an agenda, minutes, or a recording's transcript was saved (document_kind), with its id (document: its SHA-256 hash, the transcript's for a recording), the city's link (url), and the copy saved here (saved_copy_url); replaces gives the hash of the version before, when the city revised it;") }}</li>
+        <li>{{ _("\"document\": an agenda, minutes, or a recording's transcript was saved (document_kind), with its id (document: its SHA-256 hash, the transcript's for a recording, or null for a recording transcribed in parts), the city's link (url), and the copy saved here (saved_copy_url); replaces gives the hash of the version before, when the city revised it, and each version is listed;") }}</li>
         <li>{{ _("\"summary\": an AI summary of one was written, with its headline and, for minutes and a recording, its decisions. A summary written again is listed again.") }}</li>
       </ul>
+      {{ _("Not listed: a correction of a meeting or a summary, a summary taken down, a translation, and a meeting taken off the city's listing. Those show in meetings.json alone.") }}
     </td></tr>
   </tbody>
 </table>
