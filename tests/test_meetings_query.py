@@ -840,6 +840,7 @@ def test_staff_memo_uses_the_record_only_unless_asked(web):
 
     text = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", web)
     assert mm.TOOLS_ONLY in text and mm.WEB_SOURCES not in text and mm.WEB_CITE not in text
+    assert "the web" not in text and "{" not in text and "\n\n\n" not in text
 
 
 @pytest.mark.parametrize("web", ["yes", "YES", "y", "true", "on", "1"])
@@ -849,6 +850,8 @@ def test_staff_memo_adds_web_sources_when_asked(web):
     text = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", web)
     assert mm.TOOLS_ONLY not in text
     assert all(rule in text for rule in (mm.WEB_SOURCES, mm.WEB_SILENCE, mm.WEB_CITE, mm.STATUS_RULE, mm.CITE_RULE))
+    assert "{" not in text and "\n\n\n" not in text
+    assert "point: \"a search of Publick and the web found no …\"" in text
     # The banner still names the towns' documents as the record.
     assert "The towns' own documents are the record" in text
 

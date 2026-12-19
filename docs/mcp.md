@@ -133,15 +133,15 @@ run in the reader's own client with these tools:
   does (Dec. 8), and a link to the town's document for every claim (Publick's copy where the town's has none).
 
 With `web` left out or `no`, the method uses these tools alone. With `web: yes` (also `y`, `true`, `on`, `1`), it
-asks the client to start with these tools, then search the web with its own web search tool for what the
-record doesn't hold or doesn't hold yet: what happened at a recent meeting whose minutes aren't posted, news
-coverage and who supports or opposes the matter, state law and court rulings, and towns Publick doesn't cover.
-The client opens a page before stating a fact from it, gives both where the web and the record differ, searches
-the web too before a claim that nothing was found ("a search of Publick and the web found no …"), cites a web
-fact as a link named by its publisher and date, and cites the town's document wherever it has the fact. The
-banner says the memo was written from the public records and web sources. A client with no web search tool is
-asked to say so and write from the record. The server itself fetches nothing from the web, and its
-instructions don't ask for web use: only a reader's `web: yes` does.
+asks the client to start with these tools, then search the web with its own web search tool for what the record
+doesn't hold or doesn't hold yet: what happened at a recent meeting whose minutes aren't posted, news coverage and
+who supports or opposes the matter, state law and court rulings, and towns Publick doesn't cover. The client opens
+a page before stating a fact from it, gives both where the web and the record differ, searches the web too before
+a claim that nothing was found ("a search of Publick and the web found no …"), cites a web fact as a link named by
+its publisher and date, and cites the town's document wherever it has the fact. The banner says the memo was
+written from the towns' public records in Publick and web sources. A client with no web search tool is asked to
+say so and write from the record. The server itself fetches nothing from the web, and its instructions don't ask
+for web use: only a reader's `web: yes` does.
 
 A town's own server can't search other towns, so its prompt says to say so and points to
 `https://publick.org/mcp`. A `matter` longer than 2,000 characters, a town it doesn't take, or a `web` that isn't
