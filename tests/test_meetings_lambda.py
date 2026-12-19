@@ -90,13 +90,19 @@ def test_a_tool_call_logs_its_name_but_never_its_arguments(handler, capsys):
 
 def test_a_prompt_logs_its_name_but_never_its_arguments(handler, capsys):
     out = answer(handler, body=rpc("prompts/list"))
-    assert [p["name"] for p in json.loads(out["body"])["result"]["prompts"]] == ["staff_memo"]
+    assert [p["name"] for p in json.loads(out["body"])["result"]["prompts"]] == ["staff_memo", "board_prep"]
     out = answer(handler, body=rpc("prompts/get", {"name": "staff_memo",
                                                    "arguments": {"town": "gloucester-ma", "matter": "Data center ban"}}))
     assert "Data center ban" in json.loads(out["body"])["result"]["messages"][0]["content"]["text"]
     line = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert line["rpc"] == "prompts/get" and line["prompt"] == "staff_memo"
     assert "Data center" not in json.dumps(line) and "gloucester" not in json.dumps(line)
+    out = answer(handler, body=rpc("prompts/get", {"name": "board_prep", "arguments": {
+        "town": "gloucester-ma", "board": "Conservation Commission", "meeting": "2026-12-16"}}))
+    assert "Board: Conservation Commission" in json.loads(out["body"])["result"]["messages"][0]["content"]["text"]
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["rpc"] == "prompts/get" and line["prompt"] == "board_prep"
+    assert "Conservation" not in json.dumps(line) and "2026-12-16" not in json.dumps(line)
 
 
 def test_a_failed_prompt_logs_neither_what_was_sent_nor_its_traceback(handler, capsys, caplog):

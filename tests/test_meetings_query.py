@@ -754,8 +754,10 @@ def test_server_offers_the_staff_memo_prompt(scope):
     async def run():
         async with Client(build_server(FakeReader(), scope)) as client:
             assert client.server_capabilities.prompts is not None
-            [prompt] = (await client.list_prompts()).prompts
-            assert prompt.name == "staff_memo" and prompt.description
+            prompts = {p.name: p for p in (await client.list_prompts()).prompts}
+            assert set(prompts) == {"staff_memo", "board_prep"}
+            prompt = prompts["staff_memo"]
+            assert prompt.description
             args = {a.name: a for a in prompt.arguments}
             # A server for one town writes for its own town, which may be left out; every other needs the town.
             assert set(args) == {"town", "matter"} and all(a.description for a in args.values())
@@ -818,6 +820,90 @@ def test_server_offers_the_staff_memo_prompt(scope):
                     await client.get_prompt("staff_memo", {"town": name, "matter": matter})
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(state="ma"), mq.Scope(town="salem-ma")])
+def test_server_offers_the_board_prep_prompt(scope):
+    pytest.importorskip("mcp")
+    from mcp import Client
+    from mcp.shared.exceptions import MCPError
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), scope)) as client:
+            prompt = {p.name: p for p in (await client.list_prompts()).prompts}["board_prep"]
+            assert prompt.description and prompt.title
+            args = {a.name: a for a in prompt.arguments}
+            # A server for one town writes for its own town, which may be left out; every other needs the town. The
+            # meeting is the board's next with an agenda, if left out.
+            assert set(args) == {"town", "board", "meeting"} and all(a.description for a in args.values())
+            assert args["town"].required == (scope.town is None) and args["board"].required
+            assert not args["meeting"].required
+            statewide = scope.town is None
+            assert ("other towns' boards decided" in prompt.description) == statewide
+
+            board = "Conservation  {Commission}"
+            town = {} if scope.town else {"town": "Gloucester, MA"}
+            [message] = (await client.get_prompt("board_prep", {**town, "board": board})).messages
+            text = message.content.text
+            assert message.role == "user"
+            # The reader's words as they are, braces and all, with their spaces made single.
+            assert "Board: Conservation {Commission}\n" in text
+            assert ("salem-ma" if scope.town else "Gloucester, MA") in text
+            # No meeting named: the next with an agenda, from upcoming_meetings.
+            assert "Meeting: the board's next meeting with an agenda posted\n" in text
+            assert "upcoming_meetings for the town, with days=90" in text and "Find the meeting named" not in text
+            # The method: the banner, the agenda read to the end, each item's history, the search before a silence
+            # claim, questions, citations.
+            assert "check them before relying on this briefing" in text
+            assert "read its agenda to the" in text and "kind packet" in text
+            assert "with no date limit" in text and "a search of Publick found no" in text
+            assert "questions a member could ask" in text and "Also on the agenda" in text
+            assert "a link to the town's document" in text and "Dec. 8" in text
+            # Other towns for a rule or a policy, by statewide search, unless the server answers about one town only;
+            # a silence claim about the town is searched in the town.
+            assert ("state, no town" in text) == statewide
+            assert ("refused as too large" in text) == statewide
+            assert ("what up to three other towns' boards decided" in text) == statewide
+            assert (f"{mq.NETWORK}/mcp" in text) == (not statewide)
+            assert "search_documents for the town with the point's key words" in text
+            assert "{" not in text.replace("{Commission}", "")
+
+            # A meeting named by its date or id.
+            for meeting in ("2026-12-16", "12498", "https://gloucester-ma.publick.org/meetings/2026-12-16-x/"):
+                [message] = (await client.get_prompt(
+                    "board_prep", {**town, "board": board, "meeting": meeting})).messages
+                text = message.content.text
+                assert f"Meeting: {meeting}\n" in text and "Find the meeting named above" in text
+                assert "upcoming_meetings for the town" not in text
+
+            # Refused with the reason, as invalid params.
+            bad = [({**town, "board": "  "}, "board:"), ({**town, "board": "x" * 101}, "up to 100 characters"),
+                   ({**town, "board": board, "meeting": "x" * 201}, "meeting: up to 200")]
+            if not scope.town:
+                bad += [({"town": "salem", "board": board}, "town:")]
+            if scope.town:
+                bad += [({"town": "gloucester-ma", "board": board}, "salem-ma only")]
+            if scope.state:
+                bad += [({"town": "bristol-ct", "board": board}, "MA's towns only")]
+            for sent, why in bad:
+                with pytest.raises(MCPError) as refused:
+                    await client.get_prompt("board_prep", sent)
+                assert refused.value.error.code == -32602 and why in refused.value.error.message, sent
+
+    asyncio.run(run())
+
+
+def test_staff_memo_and_board_prep_share_their_rules():
+    from pipeline import meetings_mcp as mm
+
+    memo = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban")
+    prep = mm.board_prep_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Planning Board")
+    for rule in (mm.TOOLS_ONLY, mm.STATUS_RULE, mm.CITE_RULE):
+        assert rule in memo and rule in prep
+    silence = mm.SILENCE_RULE.split("{silence_where}")
+    assert all(part in memo and part in prep for part in silence)
 
 
 ARCHIVE_HEAD = CSV_HEAD.rstrip("\n") + ",document_sha256\n"
