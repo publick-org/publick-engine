@@ -33,6 +33,11 @@
   pipeline/archive_only.py towns(), each with its slug, kept by the state as first given, so a town's name in the
   meetings server never changes); then the state (state/<st>.json).
 
+- After the night is saved and the state's search built, the state's index of its towns' change files (pipeline/changes_index.py): each town's
+  site's data/changes.json and archive's changes.json read over HTTPS, and where to find them, with their newest
+  change's time, written to the documents bucket at coverage/changes/<st>.json. Its failure is a warning, and leaves
+  the index of the night before.
+
 The buckets are reached with the job's own credentials (boto3's usual chain). A dry run reads the coverage bucket
 and writes the outputs to OUT, not to either bucket.
 """
@@ -57,7 +62,7 @@ from pathlib import Path
 import requests
 
 from pipeline import archive_only as archive_only_mod
-from pipeline import archive_verify, coverage_state, place_subdivisions, state_search_job
+from pipeline import archive_verify, changes_index, coverage_state, place_subdivisions, state_search_job
 from pipeline.config import read_config
 from pipeline.municipalities import KINDS
 
@@ -465,6 +470,35 @@ def run(state: str, rows: list[dict], places: dict[str, dict], get: Callable[[st
             "search_towns": search_towns, "search_sites": state_search_job.sites_of(places, off)}
 
 
+def write_changes_index(state: str, sites: dict[str, str], archives: dict[str, str],
+                        get: Callable[[str], tuple[dict | None, str | None]], documents: Store | None, out: Path,
+                        now: datetime, problems: list[str], public_url: str | None = None) -> dict:
+    """The state's index of its towns' change files (pipeline/changes_index.py), saved to the documents bucket at
+    coverage/changes/<st>.json, or under out in a dry run. Its summary: towns, feeds read, missing and failed; or the
+    error that stopped it, which is named in problems and leaves the index of the night before. A feed that can't
+    be read keeps what the night before's index, read from public_url where it's served, had read of it."""
+    key = f"{PUBLIC_PREFIX}/{changes_index.key(state)}"
+    previous, why = get(f"{public_url.rstrip('/')}/{key}") if public_url else (None, None)
+    if why and why != changes_index.MISSING:
+        problems.append(f"changes index: the night before's can't be read: {why}")
+    try:
+        index = changes_index.build(state, sites, archives, get, now, problems,
+                                    previous if isinstance(previous, dict) else None)
+        body = json.dumps(index, indent=1).encode()
+        if documents is None:
+            (out / key).parent.mkdir(parents=True, exist_ok=True)
+            (out / key).write_bytes(body)
+        else:
+            documents.put(key, body, "application/json", PUBLIC_CACHE)
+    except Exception as e:  # noqa: BLE001 - named, and the night's own files are already saved
+        problems.append(f"changes index: {type(e).__name__}: {e}")
+        return {"error": type(e).__name__}
+    feeds = [f for t in index["towns"] for f in t["feeds"]]
+    return {"towns": len(index["towns"]), "feeds": sum(1 for f in feeds if "unread" not in f),
+            "feeds_missing": sum(1 for f in feeds if f.get("unread") == changes_index.MISSING),
+            "feeds_failed": sum(1 for f in feeds if f.get("unread") not in (None, changes_index.MISSING))}
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("state")
@@ -524,6 +558,12 @@ def main(argv: list[str] | None = None) -> int:
             search_failed = True
         finally:
             shutil.rmtree(work, ignore_errors=True)
+    if search_towns is not None:
+        # The state's index of its towns' change files: after the night and its search, so its failure stops
+        # neither.
+        summary["changes_index"] = write_changes_index(a.state, search_sites or {}, search_towns, http_json,
+                                                       documents, out, state_search_job.now_utc(), problems,
+                                                       public_url)
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
     # One line: the night's counts, with the towns left out (configs not placed, holdings not read, records not in

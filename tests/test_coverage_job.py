@@ -317,6 +317,8 @@ def test_a_retried_night_still_builds_the_state_search(tmp_path, monkeypatch):
     assert job.main(argv) == 0
     assert job.main(argv) == 0                      # the retry: the state isn't merged again, the search is built
     assert built == [({"gloucester-ma": "https://files.example/g/archive/"}, {"gloucester-ma": "https://g.org"})] * 2
+    # And the state's index of its towns' change files, each night.
+    assert ("documents", "coverage/changes/ma.json") in client.objects
 
 
 def test_a_night_that_stops_part_way_runs_again_from_the_same_state(tmp_path):
