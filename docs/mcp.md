@@ -342,8 +342,8 @@ CloudFront distribution sends `/mcp` and `/mcp/*` to on every site. The address 
 | `https://<town>.publick.org/mcp` | one town: `https://gloucester-ma.publick.org/mcp` |
 
 A state or town is served only when the network's town list (the sitemap index) has it, so a new town is
-served from its first build and any other address is a 404. If the list can't be read, a state's address is
-a 503, and a town's is served (its server reads only its own files). Any MCP client that speaks Streamable HTTP
+served from its first build and any other address is a 404. If the list can't be read, a state's address asks
+the client to try again (as below), and a town's is served (its server reads only its own files). Any MCP client that speaks Streamable HTTP
 adds it by its address alone; it needs no login.
 
 Each request is one stateless Streamable HTTP request, answered with JSON, so any instance answers any
@@ -353,9 +353,17 @@ event stream (a notifications stream it asks to listen on) is refused one rather
 clients that need a CORS preflight aren't served: the distribution answers only `POST`.
 
 Each read of a site's file waits at most `READ_TIMEOUT_SECONDS` (10), and a whole request at most
-`DEADLINE_SECONDS` (45, or less when the function has less time left): past that it's answered with a 504
-and `Retry-After`, and logged with `"timeout": true`. A search across towns that a slow site holds up is
-cut off rather than left to the function's timeout. One `SiteReader` is shared by every scope an instance serves (with the town list parsed once while its
+`DEADLINE_SECONDS` (45, or less when the function has less time left): past that the client is asked to try again,
+and the request is logged with `"timeout": true`. A search across towns that a slow site holds up is
+cut off rather than left to the function's timeout.
+
+An answer asking the client to try again carries `Retry-After` (60 seconds) and is logged with `retry_after`.
+It's never a 5xx, which the distribution would replace with the sites' error page. A tool call gets the tool's
+error result, a 200 whose text says why and when to try again, which a client hands to its model. Any other
+request gets a 429 with a JSON-RPC error carrying the request's `id`, code `-32029`, and `data.retryAfter`.
+A notification, or a body that isn't one JSON-RPC request, gets a plain-text 429.
+
+One `SiteReader` is shared by every scope an instance serves (with the town list parsed once while its
 file is kept), and the servers are kept built, one
 a scope, up to `MAX_SERVERS` (64). The function reads two settings from its environment: `NETWORK` (the
 network's address) and `ORIGIN_SECRET`, which it requires in the `x-publick-origin-secret` header, so it

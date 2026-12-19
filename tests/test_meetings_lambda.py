@@ -244,12 +244,23 @@ def test_search_words_past_the_limit_are_refused_with_the_reason(handler):
         assert result["isError"] and said in result["content"][0]["text"], (tool, result)
 
 
-def test_the_town_list_unreadable_is_a_503(handler, monkeypatch):
+def test_the_town_list_unreadable_asks_to_try_again(handler, monkeypatch, capsys):
     def down():
         raise mq.ReadError("down")
     monkeypatch.setattr(handler.reader, "towns", down)
+    # Not a 5xx, which the distribution would turn into its error page: a JSON-RPC error the client can read.
     out = answer(handler, "publick.org", "/mcp/ma", INITIALIZE)
-    assert out["statusCode"] == 503 and out["headers"]["retry-after"] == "60"
+    assert out["statusCode"] == 429 and out["headers"]["retry-after"] == "60"
+    error = json.loads(out["body"])
+    assert error["id"] == 1 and error["error"]["code"] == ml.RETRY_CODE
+    assert error["error"]["data"] == {"retryAfter": 60} and "Try again in 60 seconds" in error["error"]["message"]
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["retry_after"] == 60
+    # A tool call's is the tool's error, which a client gives its model.
+    out = answer(handler, "publick.org", "/mcp/ma", rpc("tools/call", {"name": "list_towns", "arguments": {}}, id="a"))
+    assert out["statusCode"] == 200 and out["headers"]["retry-after"] == "60"
+    result = json.loads(out["body"])
+    assert result["id"] == "a" and result["result"]["isError"]
+    assert "Try again in 60 seconds" in result["result"]["content"][0]["text"]
     # The whole network's server needs no list to start, and a town's reads only its own files.
     assert answer(handler, body=INITIALIZE)["statusCode"] == 200
     assert answer(handler, "gloucester-ma.publick.org", "/mcp", INITIALIZE)["statusCode"] == 200
@@ -277,8 +288,31 @@ def test_a_slow_answer_is_cut_off_at_the_deadline(handler, monkeypatch, capsys):
     started = clock.monotonic()
     out = handler(event(body=rpc("tools/call", {"name": "list_towns", "arguments": {}})), Context())
     assert clock.monotonic() - started < 2.5
-    assert out["statusCode"] == 504 and out["headers"]["retry-after"] == "60"
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["timeout"] is True
+    assert out["statusCode"] == 200 and out["headers"]["retry-after"] == "60"
+    result = json.loads(out["body"])["result"]
+    assert result["isError"] and "took too long" in result["content"][0]["text"]
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert line["timeout"] is True and line["retry_after"] == 60 and line["status"] == 200
+
+
+@pytest.mark.parametrize("body, status, shape", [
+    (rpc("initialize", id=7), 429, "error"),
+    (rpc("tools/call", {"name": "get_meeting"}, id=0), 200, "result"),
+    ({"jsonrpc": "2.0", "method": "notifications/initialized"}, 429, "plain"),  # no id: nothing to answer
+    (rpc("tools/call", id=True), 429, "plain"),  # not a JSON-RPC id
+    (rpc("tools/call", id=None), 429, "plain"),
+    ([rpc("initialize")], 429, "plain"),  # a batch
+    ("not json", 429, "plain"),
+])
+def test_retry_answer_shapes(body, status, shape):
+    raw = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+    out = ml.retry_answer(raw, "Busy.", 30)
+    assert out["statusCode"] == status and out["headers"]["retry-after"] == "30"
+    if shape == "plain":
+        assert out["headers"]["content-type"].startswith("text/plain") and out["body"] == "Busy. Try again in 30 seconds."
+    else:
+        sent = json.loads(out["body"])
+        assert sent["jsonrpc"] == "2.0" and sent["id"] == body["id"] and shape in sent
 
 
 def test_odd_headers_and_bodies(handler):
