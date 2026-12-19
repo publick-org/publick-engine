@@ -298,7 +298,8 @@ an enforcement case, a vote, a rule or a policy), search the town's decisions an
 by what names it: the address, the applicant, the project's or the rule's name, its number. Look for the item's \
 earlier hearings (an item continued from an earlier meeting), the board's earlier decisions on the same property \
 or question, and other boards' steps on it (planning, zoning appeals, the council). Open the minutes that answer \
-it.
+it. Where the agenda is too long to search every item, search those with the most weight, and in the entry of an \
+item you didn't search, write that you didn't search its history, never that the record has none.
 3. Other towns. {other_towns}
 
 """ + SILENCE_RULE + """
