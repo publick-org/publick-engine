@@ -46,6 +46,11 @@ the last WINDOW_DAYS days (not today's, and not cancelled ones):
                 where its files have stopped downloading (its status's
                 downloads_failing, documents_missing.downloads_failing()), are
                 kept by its status file's name under "downloads"
+  board_names   pairs of the boards the site lists, at any time, whose names
+                may name one board (pipeline/board_names.py), each with the
+                reason, but those the town says are different boards
+                ([meetings] separate_boards): one board recorded as two, or two
+                boards with like names
   reader_errors each reader whose last run had errors (its status's errors),
                 with how many and since when its runs have had them one after
                 another (errors_since, pipeline/meeting_reader.py), by its status
@@ -65,7 +70,7 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
-from pipeline import identity, listings, revize, summarize
+from pipeline import board_names, identity, listings, revize, summarize
 from pipeline.absences import NOT_HELD
 from pipeline.meeting_names import distinct_words
 from pipeline.waiting import readers
@@ -201,7 +206,7 @@ def readers_health(data_dir: Path, meetings: dict, today: date) -> tuple[dict[st
     return downloads, errors
 
 
-def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
+def gaps(data_dir: Path, town: str = "", today: date | None = None, separate=()) -> dict:
     # The runner's day where the caller gives none, as network.document_coverage() does.
     today = today or date.today()  # noqa: DTZ011
     since = (today - timedelta(days=WINDOW_DAYS)).isoformat()
@@ -249,6 +254,7 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
     notes = [n for c in calendars for n in c.get("status_notes", []) if n.get("date", "") >= since]
     notes_found = sum(c.get("status_notes_count", len(c.get("status_notes", []))) for c in calendars)
     notices = cancel_notices(data_dir, meetings, since)
+    names = board_names.possible_duplicates((m["body"] for m in meetings.values()), town, separate=separate)
     downloads, reader_errors = readers_health(data_dir, meetings, today)
 
     no_documents.sort(key=lambda b: (-b["meetings"], b["board"]))
@@ -260,13 +266,14 @@ def gaps(data_dir: Path, town: str = "", today: date | None = None) -> dict:
         "boards": len(by_board),
         "counts": {"no_documents": len(no_documents), "no_minutes": len(no_minutes), "pairs": len(pairs),
                    "beside": len(beside), "status_notes": notes_found, "cancel_notices": len(notices),
-                   "failed_downloads": sum(d["given_up"] for d in downloads.values())},
+                   "failed_downloads": sum(d["given_up"] for d in downloads.values()), "board_names": len(names)},
         "no_documents": no_documents[:MAX_LISTED],
         "no_minutes": no_minutes[:MAX_LISTED],
         "pairs": pairs[:MAX_LISTED],
         "beside": beside[:MAX_LISTED],
         "status_notes": [{k: n[k] for k in ("date", "board", "note", "more") if k in n} for n in notes[:MAX_LISTED]],
         "cancel_notices": notices[:MAX_LISTED],
+        "board_names": names[:MAX_LISTED],
         "downloads": downloads,
         "reader_errors": reader_errors,
         **dict(zip(("waiting", "backlog"), waiting(data_dir, since), strict=True)),

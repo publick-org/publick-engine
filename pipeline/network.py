@@ -1440,7 +1440,8 @@ def document_coverage(root: Path, name: str) -> dict | None:
         config = town_config(root, name)
         # The town's day: an evening's meetings aren't counted as held once it's past midnight in UTC.
         return document_gaps.gaps(root / TOWNS / name / "data", config.get("town", {}).get("name", ""),
-                                  launch_check.town_today(config))
+                                  launch_check.town_today(config),
+                                  config.get("meetings", {}).get("separate_boards", []))
     except Exception as e:  # a count for the report; never a reason for the town's run to fail
         print(f"::warning::{name}: documents coverage not counted: {e}")
         return None
@@ -2691,6 +2692,7 @@ GAPS = {
     "no_minutes": "Boards with agendas but no minutes",
     "pairs": "Meetings likely listed twice",
     "beside": "Boards named once, at another board's meeting",
+    "board_names": "Board names that may name one board",
 }
 
 
@@ -2740,12 +2742,13 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
 
     def score(g: dict) -> int:
         return (g["counts"].get("no_documents", 0) * 3 + (g["counts"].get("pairs", 0) + g["counts"].get("beside", 0)) * 2
-                + g["counts"].get("no_minutes", 0))
+                + g["counts"].get("no_minutes", 0) + g["counts"].get("board_names", 0))
 
     listed = sorted(((n, g) for n, g in counted if score(g) or g.get("waiting")), key=lambda ng: (-score(ng[1]), ng[0]))
     if listed:
-        lines += ["", "| Town | No agenda or minutes | Likely listed twice | Named once, beside another | No minutes | Waiting |",
-                  "|---|---|---|---|---|---|"]
+        lines += ["", "| Town | No agenda or minutes | Likely listed twice | Named once, beside another | No minutes | "
+                  "Names that may be one board | Waiting |",
+                  "|---|---|---|---|---|---|---|"]
         for name, g in listed[:COVERAGE_TOWNS]:
             def some(key: str, show) -> str:
                 items, more = g.get(key, []), g["counts"].get(key, 0)
@@ -2757,6 +2760,7 @@ def documents_text(root: Path, at: datetime | None = None) -> str:
                 some("pairs", lambda p: f"{p['date']} {p['board']} / {p['other']}"),
                 some("beside", lambda p: f"{p['date']} {p['board']} / {p['other']}"),
                 some("no_minutes", lambda b: f"{b['board']} ({b['meetings']})"),
+                some("board_names", lambda p: f"{p['board']} / {p['other']}".replace("|", "/")),
                 ", ".join(f"{c} {u} ({r})" for c, u, r in waits(g.get("waiting"))),
             ]) + " |")
         if len(listed) > COVERAGE_TOWNS:
