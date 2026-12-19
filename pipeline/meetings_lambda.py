@@ -26,7 +26,9 @@ CloudFront. Environment:
 Each request is logged as one JSON line: its scope, status, JSON-RPC method, tool or prompt name and time, and the
 name of the app that sent it: the product its User-Agent names on every request, and on an initialize the
 name it gives itself in clientInfo, each cut to the name alone (APP_NAME). A tool's or prompt's arguments,
-and so the question, are never logged.
+and so the question, are never logged. Nor is the address a request came from: the line's caller is a key for it
+(_caller), the same for one address (or one IPv6 /64) all day and different the next, which can count callers and
+tell one caller's requests from another's but can't be turned back into the address.
 
 An answer that asks the client to try again later (the town list unreadable, the deadline passed) is a 429 or a
 200, never a 5xx: the distribution answers a 5xx from the function with the sites' error page, which would lose
@@ -37,7 +39,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -56,6 +60,9 @@ from pipeline.meetings_query import NETWORK, STATE_CODE, TOWN_SLUG, QueryError, 
 
 HOST_HEADER = "x-publick-host"
 SECRET_HEADER = "x-publick-origin-secret"
+# The address and port the request came to CloudFront from, as CloudFront sends it (a viewer location header, which
+# the distribution's origin request policy forwards). Unlike X-Forwarded-For, the caller can't write it.
+VIEWER_HEADER = "cloudfront-viewer-address"
 MCP_PATH = "/mcp"
 # A question is a few hundred bytes, and the longest a tool or prompt takes (a staff memo's matter, 2,000 characters,
 # every character escaped) about 24 KB; an initialize may carry the client's icons as data: addresses. The work a
@@ -202,6 +209,9 @@ class Handler:
         if len(body) > MAX_BODY:
             return _plain(413, "The request is too large.")
         log.update(_rpc(body))
+        caller = _caller(headers.get(VIEWER_HEADER, ""), self.secret, _today())
+        if caller:
+            log["caller"] = caller
         agent = _agent(headers.get("user-agent", ""))
         if agent:
             log["agent"] = agent
@@ -311,6 +321,27 @@ def _agent(user_agent: str) -> str | None:
     match = COMPATIBLE.search(user_agent) if user_agent.startswith("Mozilla/") else None
     token = (match.group(1) if match else user_agent).strip().split(" ", 1)[0].split("/", 1)[0]
     return _name(token)
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def _caller(viewer_address: str, secret: str, day: str) -> str | None:
+    """A key for the address in CloudFront-Viewer-Address ("198.51.100.7:51234", "2001:db8::1:51234"), or None
+    without one: an HMAC of the day and the address under the origin's secret, cut to 16 hex digits. An IPv6
+    address counts as its /64, the block one household or machine is usually given, so moving within it is one
+    caller. The day is in the key, so a key can't follow a caller from one day to the next, and the secret, so
+    the key can't be found by hashing every IPv4 address."""
+    host = viewer_address.strip().rsplit(":", 1)[0].strip("[]") if ":" in viewer_address else ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address):
+        address = address.ipv4_mapped or ipaddress.ip_network(f"{address}/64", strict=False).network_address
+    digest = hmac.new(secret.encode(), f"{day}|{address}".encode(), hashlib.sha256).hexdigest()
+    return digest[:16]
 
 
 def _rpc(body: bytes) -> dict:
