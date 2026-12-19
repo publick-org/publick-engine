@@ -104,7 +104,7 @@ index; the record is the town's document, to be read before a figure, a date, a 
 
 ## The staff memo prompt
 
-The server offers one prompt, `staff_memo`, with two arguments: `town`, as its site names it
+The server offers two prompts. The first, `staff_memo`, has two arguments: `town`, as its site names it
 (`gloucester-ma`) or by its name and state (`Gloucester, MA`), at most 64 characters and, on a state's server,
 in that state; and `matter`, the matter pending before the town's board as its agenda names it. A town's own
 server writes for its own town: `town` may be left out there, and another town is refused. `prompts/get` gives the
@@ -137,6 +137,34 @@ with the same method in a few sentences, for clients that don't show a server's 
 name is logged with its request (a name that isn't one, as `(other)`), never its arguments; a `prompts/get`
 that fails is logged by the SDK with the type of the error that failed alone, since the error's text can quote
 what the client sent.
+
+## The board prep prompt
+
+The second prompt, `board_prep`, gives the method for a briefing a board's members read before a meeting,
+item by item through its agenda. Its arguments: `town`, as `staff_memo` takes it; `board`, the board's name as
+the town's agenda gives it, at most 100 characters; and `meeting`, its date (`YYYY-MM-DD`), id or page address,
+at most 200 characters, or left out for the board's next meeting with an agenda posted (`upcoming_meetings`,
+90 days ahead). The briefing:
+
+- finds the meeting by the board's main word (the town may list it under a longer or shorter name), and reads
+  its agenda to the end, and its packet where the town posted one;
+- for each item that asks the board to act, the town's own history on it, searched by what names it (the
+  address, the applicant, the project's or the rule's name, its number), with no date limit: earlier hearings
+  of the same item, the board's earlier decisions on the same property or question, and other boards' steps;
+- for an item that sets a rule or a policy (not one about one property, applicant or violation), what other
+  towns' boards decided on the same question, found by searching the state's towns, with the same handling
+  as `staff_memo` of a search refused as too large;
+- before a claim that the record shows nothing, the same search and reading as `staff_memo`, in the town for a
+  point about the town and across the state for one about other towns;
+- the layout: a title with the board and the date, the same note that a model wrote it, a lead of at most
+  three sentences, an entry for each item that asks the board to act in agenda order (what is asked, its
+  history, other towns where they bear on it, and one to three questions a member could ask), the rest of the
+  agenda in one sentence, and sources and limits; at most 2,000 words.
+
+Both prompts take the same rules on using only these tools, a step's status, citations and the search before a
+silence claim, from the same text (`TOOLS_ONLY`, `STATUS_RULE`, `CITE_RULE`, `SILENCE_RULE`). A town's own
+server's briefing says it can't search other towns and points to `https://publick.org/mcp`. A board or meeting
+it doesn't take is refused as invalid params, with the reason, and the prompt is logged as `staff_memo` is.
 
 ## The search file
 
@@ -433,7 +461,7 @@ version moves up, add it there once the queries read it.
 `tests/test_meetings_lambda.py` sends function URL events through the hosted server: each address's
 scope, the addresses it doesn't serve, the origin secret, methods other than `POST`, a stream it refuses, the deadline, and what's logged, a prompt's request included.
 `tests/test_meetings_query.py` runs every tool against made-up towns' files, with each scope, files that
-can't be read, and the server through the MCP SDK's in-process client, its `staff_memo` prompt included. `tests/test_archive_query.py` runs the
+can't be read, and the server through the MCP SDK's in-process client, its `staff_memo` and `board_prep` prompts included. `tests/test_archive_query.py` runs the
 archive's tools against a made-up town's archive. `tests/test_state_documents.py` searches a state through a
 made-up Lambda client, and town by town where it errs, fails, times out or isn't set; `tests/test_coverage_query.py`
 answers from made-up coverage files.
