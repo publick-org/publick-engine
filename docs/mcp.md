@@ -105,9 +105,10 @@ index; the record is the town's document, to be read before a figure, a date, a 
 
 ## The staff memo prompt
 
-The server offers two prompts. The first, `staff_memo`, has two arguments: `town`, as its site names it
+The server offers two prompts. The first, `staff_memo`, has three arguments: `town`, as its site names it
 (`gloucester-ma`) or by its name and state (`Gloucester, MA`), at most 64 characters and, on a state's server,
-in that state; and `matter`, the matter pending before the town's board as its agenda names it. A town's own
+in that state; `matter`, the matter pending before the town's board as its agenda names it; and `web`, optional,
+`yes` to use web sources as well as the record (below). A town's own
 server writes for its own town: `town` may be left out there, and another town is refused. `prompts/get` gives the
 method for a staff memo, the research memo a council's staff write for its members before a hearing, to
 run in the reader's own client with these tools:
@@ -131,9 +132,20 @@ run in the reader's own client with these tools:
   1,500 words (1,000 on a town's own server, which has no other towns to cover), dates written as a reader
   does (Dec. 8), and a link to the town's document for every claim (Publick's copy where the town's has none).
 
+With `web` left out or `no`, the method uses these tools alone. With `web: yes` (also `y`, `true`, `on`, `1`), it
+asks the client to start with these tools, then search the web with its own web search tool for what the
+record doesn't hold or doesn't hold yet: what happened at a recent meeting whose minutes aren't posted, news
+coverage and who supports or opposes the matter, state law and court rulings, and towns Publick doesn't cover.
+The client opens a page before stating a fact from it, gives both where the web and the record differ, searches
+the web too before a claim that nothing was found ("a search of Publick and the web found no …"), cites a web
+fact as a link named by its publisher and date, and cites the town's document wherever it has the fact. The
+banner says the memo was written from the public records and web sources. A client with no web search tool is
+asked to say so and write from the record. The server itself fetches nothing from the web, and its
+instructions don't ask for web use: only a reader's `web: yes` does.
+
 A town's own server can't search other towns, so its prompt says to say so and points to
-`https://publick.org/mcp`. A `matter` longer than 2,000 characters, or a town it doesn't take, is refused as
-invalid params, with the reason. The server's instructions end
+`https://publick.org/mcp`. A `matter` longer than 2,000 characters, a town it doesn't take, or a `web` that isn't
+yes or no is refused as invalid params, with the reason. The server's instructions end
 with the same method in a few sentences, for clients that don't show a server's prompts. The prompt's
 name is logged with its request (a name that isn't one, as `(other)`), never its arguments; a `prompts/get`
 that fails is logged by the SDK with the type of the error that failed alone, since the error's text can quote
