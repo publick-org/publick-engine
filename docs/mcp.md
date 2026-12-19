@@ -105,9 +105,10 @@ index; the record is the town's document, to be read before a figure, a date, a 
 
 ## The staff memo prompt
 
-The server offers three prompts. The first, `staff_memo`, has two arguments: `town`, as its site names it
+The server offers three prompts. The first, `staff_memo`, has three arguments: `town`, as its site names it
 (`gloucester-ma`) or by its name and state (`Gloucester, MA`), at most 64 characters and, on a state's server,
-in that state; and `matter`, the matter pending before the town's board as its agenda names it. A town's own
+in that state; `matter`, the matter pending before the town's board as its agenda names it; and `web`, optional,
+`yes` to use web sources as well as the record (below). A town's own
 server writes for its own town: `town` may be left out there, and another town is refused. `prompts/get` gives the
 method for a staff memo, the research memo a council's staff write for its members before a hearing, to
 run in the reader's own client with these tools:
@@ -131,9 +132,20 @@ run in the reader's own client with these tools:
   1,500 words (1,000 on a town's own server, which has no other towns to cover), dates written as a reader
   does (Dec. 8), and a link to the town's document for every claim (Publick's copy where the town's has none).
 
+With `web` left out or `no`, the method uses these tools alone. With `web: yes` (also `y`, `true`, `on`, `1`), it
+asks the client to start with these tools, then search the web with its own web search tool for what the record
+doesn't hold or doesn't hold yet: what happened at a recent meeting whose minutes aren't posted, news coverage and
+who supports or opposes the matter, state law and court rulings, and towns Publick doesn't cover. The client opens
+a page before stating a fact from it, gives both where the web and the record differ, searches the web too before
+a claim that nothing was found ("a search of Publick and the web found no …"), cites a web fact as a link named by
+its publisher and date, and cites the town's document wherever it has the fact. The banner says the memo was
+written from the towns' public records in Publick and web sources. A client with no web search tool is asked to
+say so and write from the record. The server itself fetches nothing from the web, and its instructions don't ask
+for web use: only a reader's `web: yes` does.
+
 A town's own server can't search other towns, so its prompt says to say so and points to
-`https://publick.org/mcp`. A `matter` longer than 2,000 characters, or a town it doesn't take, is refused as
-invalid params, with the reason. The server's instructions end
+`https://publick.org/mcp`. A `matter` longer than 2,000 characters, a town it doesn't take, or a `web` that isn't
+yes or no is refused as invalid params, with the reason. The server's instructions end
 with the same method in a few sentences, for clients that don't show a server's prompts. The prompt's
 name is logged with its request (a name that isn't one, as `(other)`), never its arguments; a `prompts/get`
 that fails is logged by the SDK with the type of the error that failed alone, since the error's text can quote
@@ -145,7 +157,7 @@ The second prompt, `board_prep`, gives the method for a briefing a board's membe
 item by item through its agenda. Its arguments: `town`, as `staff_memo` takes it; `board`, the board's name as
 the town's agenda gives it, at most 100 characters; and `meeting`, its date (`YYYY-MM-DD`), id or page address,
 at most 200 characters, or left out for the board's next meeting with an agenda posted (`upcoming_meetings`,
-90 days ahead). The briefing:
+90 days ahead); and `web`, as `staff_memo` takes it. The briefing:
 
 - finds the meeting by the board's main word (the town may list it under a longer or shorter name), and reads
   its agenda to the end, and its packet where the town posted one;
@@ -163,17 +175,21 @@ at most 200 characters, or left out for the board's next meeting with an agenda 
   agenda in one sentence, and sources and limits; at most 2,000 words.
 
 The prompts take the same rules on using only these tools, a step's status, citations and the search before a
-silence claim, from the same text (`TOOLS_ONLY`, `STATUS_RULE`, `CITE_RULE`, `SILENCE_RULE`). A town's own
-server's briefing says it can't search other towns and points to `https://publick.org/mcp`. A board or meeting
-it doesn't take is refused as invalid params, with the reason, and the prompt is logged as `staff_memo` is.
+silence claim, from the same text (`TOOLS_ONLY`, `STATUS_RULE`, `CITE_RULE`, `SILENCE_RULE`), and the same `web`
+argument and rules for web sources in place of `TOOLS_ONLY` (`web_parts()`: `WEB_SOURCES`, `WEB_SILENCE`,
+`WEB_CITE`). Every prompt the server offers takes `web`; a test lists the prompts and fails on one without it. A
+town's own server's briefing says it can't search other towns and points to `https://publick.org/mcp`. A board,
+meeting or `web` it doesn't take is refused as invalid params, with the reason, and the prompt is logged as
+`staff_memo` is.
 
 ## The follow matter prompt
 
 The third prompt, `follow_matter`, gives the method for a short report of what is new in a town's record on one
 matter someone follows, by hand or on a schedule. Its arguments: `town`, as `staff_memo` takes it; `matter`, what
 to follow as the town's documents name it (an address, a project's name, a bylaw's article), at most 300
-characters; and `since`, a date (`YYYY-MM-DD`) or a time with its offset from UTC, as `list_changes` takes it, or
-left out for the last 7 days. A moment later than now is refused. The report:
+characters; `since`, a date (`YYYY-MM-DD`) or a time with its offset from UTC, as `list_changes` takes it, or
+left out for the last 7 days; and `web`, as the other prompts take it. A moment later than now is refused. The
+report:
 
 - finds the names the matter goes by in the newest document that names it (an address written two ways, a
   project by its applicant, a bylaw by its article), and searches by each;
@@ -188,8 +204,10 @@ left out for the last 7 days. A moment later than now is refused. The report:
   sentences, the new steps oldest first, the next date, sources and limits, and the moment to start the next
   report from (the last change's `at`, as `next_since` is null on the last page); at most 600 words.
 
-It searches the town's own record only, on every server. A matter, moment or town it doesn't take is refused as
-invalid params, with the reason, and the prompt is logged as `staff_memo` is.
+It searches the town's own record only, on every server. With `web` yes it also searches the web by the matter's
+names for what was published since the moment (`FOLLOW_MATTER_WEB`), and gives each page that adds something as a
+step of its own, with its date and publisher. A matter, moment, town or `web` it doesn't take is refused as invalid
+params, with the reason, and the prompt is logged as `staff_memo` is.
 
 ## The search file
 

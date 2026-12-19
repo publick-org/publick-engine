@@ -761,8 +761,9 @@ def test_server_offers_the_staff_memo_prompt(scope):
             assert prompt.description
             args = {a.name: a for a in prompt.arguments}
             # A server for one town writes for its own town, which may be left out; every other needs the town.
-            assert set(args) == {"town", "matter"} and all(a.description for a in args.values())
+            assert set(args) == {"town", "matter", "web"} and all(a.description for a in args.values())
             assert args["town"].required == (scope.town is None) and args["matter"].required
+            assert not args["web"].required
 
             matter = "Order {CC#2026-025} amending Sec. 2.3.8 to prohibit data centers"
             sent = {"matter": matter} if scope.town else {"town": "Gloucester, MA", "matter": matter}
@@ -799,9 +800,19 @@ def test_server_offers_the_staff_memo_prompt(scope):
             # A statewide search refused as too large is said, not taken for silence.
             assert ("refused as too large" in text) == (scope.town is None)
 
+            # The record only, unless the reader asks for the web too.
+            assert "Use only the Publick meetings tools" in text and "web search" not in text
+            [message] = (await client.get_prompt("staff_memo", {**sent, "web": "Yes"})).messages
+            web = message.content.text
+            assert "Use only the Publick meetings tools" not in web
+            assert "your own web search tool" in web and "public records in Publick and web sources" in web
+            assert "a search of Publick and the web found no" in web and "[Providence Journal, Dec. 9](link)" in web
+            assert "{" not in web.replace(matter, "")
+
             # Refused with the reason, as invalid params.
             town = {} if scope.town else {"town": "salem-ma"}
-            bad = [({**town, "matter": "x" * 2001}, "up to 2000 characters"), ({**town, "matter": "  "}, "matter:")]
+            bad = [({**town, "matter": "x" * 2001}, "up to 2000 characters"), ({**town, "matter": "  "}, "matter:"),
+                   ({**town, "matter": matter, "web": "maybe"}, "web: yes")]
             if not scope.town:
                 bad += [({"town": "x" * 62 + "-ma", "matter": matter}, "town:"),
                         ({"town": "salem", "matter": matter}, "town:"), ({"town": "  ", "matter": matter}, "town:")]
@@ -823,6 +834,28 @@ def test_server_offers_the_staff_memo_prompt(scope):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("web", [None, "", "no", "No", " off ", "false", "0"])
+def test_staff_memo_uses_the_record_only_unless_asked(web):
+    from pipeline import meetings_mcp as mm
+
+    text = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", web)
+    assert mm.TOOLS_ONLY in text and mm.WEB_SOURCES not in text and mm.WEB_CITE not in text
+    assert "web search" not in text and "{" not in text and "\n\n\n" not in text
+
+
+@pytest.mark.parametrize("web", ["yes", "YES", "y", "true", "on", "1"])
+def test_staff_memo_adds_web_sources_when_asked(web):
+    from pipeline import meetings_mcp as mm
+
+    text = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", web)
+    assert mm.TOOLS_ONLY not in text
+    assert all(rule in text for rule in (mm.WEB_SOURCES, mm.WEB_SILENCE, mm.WEB_CITE, mm.STATUS_RULE, mm.CITE_RULE))
+    assert "{" not in text and "\n\n\n" not in text
+    assert "point: \"a search of Publick and the web found no …\"" in text
+    # The banner still names the towns' documents as the record.
+    assert "The towns' own documents are the record" in text
+
+
 @pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(state="ma"), mq.Scope(town="salem-ma")])
 def test_server_offers_the_board_prep_prompt(scope):
     pytest.importorskip("mcp")
@@ -838,9 +871,9 @@ def test_server_offers_the_board_prep_prompt(scope):
             args = {a.name: a for a in prompt.arguments}
             # A server for one town writes for its own town, which may be left out; every other needs the town. The
             # meeting is the board's next with an agenda, if left out.
-            assert set(args) == {"town", "board", "meeting"} and all(a.description for a in args.values())
+            assert set(args) == {"town", "board", "meeting", "web"} and all(a.description for a in args.values())
             assert args["town"].required == (scope.town is None) and args["board"].required
-            assert not args["meeting"].required
+            assert not args["meeting"].required and not args["web"].required
             statewide = scope.town is None
             assert ("other towns' boards decided" in prompt.description) == statewide
 
@@ -870,6 +903,14 @@ def test_server_offers_the_board_prep_prompt(scope):
             assert (f"{mq.NETWORK}/mcp" in text) == (not statewide)
             assert "search_documents for the town with the point's key words" in text
             assert "{" not in text.replace("{Commission}", "")
+            # The record only, unless the reader asks for the web too.
+            assert "Use only the Publick meetings tools" in text and "web search" not in text
+            [message] = (await client.get_prompt("board_prep", {**town, "board": board, "web": "yes"})).messages
+            web = message.content.text
+            assert "Use only the Publick meetings tools" not in web and "your own web search tool" in web
+            assert "public records in Publick and web sources" in web
+            assert "in its entry: \"a search of Publick and the web found no …\"" in web
+            assert "[Providence Journal, Dec. 9](link)" in web and "{" not in web.replace("{Commission}", "")
 
             # A meeting named by its date or id.
             for meeting in ("2026-12-16", "12498", "https://gloucester-ma.publick.org/meetings/2026-12-16-x/"):
@@ -881,7 +922,8 @@ def test_server_offers_the_board_prep_prompt(scope):
 
             # Refused with the reason, as invalid params.
             bad = [({**town, "board": "  "}, "board:"), ({**town, "board": "x" * 101}, "up to 100 characters"),
-                   ({**town, "board": board, "meeting": "x" * 201}, "meeting: up to 200")]
+                   ({**town, "board": board, "meeting": "x" * 201}, "meeting: up to 200"),
+                   ({**town, "board": board, "web": "maybe"}, "web: yes")]
             if not scope.town:
                 bad += [({"town": "salem", "board": board}, "town:")]
             if scope.town:
@@ -918,9 +960,9 @@ def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
             args = {a.name: a for a in prompt.arguments}
             # A server for one town follows its own town's matters, and the town may be left out; every other needs
             # the town. The moment is the last week, if left out.
-            assert set(args) == {"town", "matter", "since"} and all(a.description for a in args.values())
+            assert set(args) == {"town", "matter", "since", "web"} and all(a.description for a in args.values())
             assert args["town"].required == (scope.town is None) and args["matter"].required
-            assert not args["since"].required
+            assert not args["since"].required and not args["web"].required
 
             matter = "12  Main {St.}"
             town = {} if scope.town else {"town": "Gloucester, MA"}
@@ -945,6 +987,16 @@ def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
             assert "a link to the town's document" in text and "Dec. 8" in text
             # The town's own record only: no statewide search.
             assert "state, no town" not in text and "{" not in text.replace("{St.}", "")
+            assert "Use only the Publick meetings tools" in text and "web search" not in text
+
+            # With web: the web rules, the web as a step of its own since the moment, and the lead and note say so.
+            [message] = (await client.get_prompt("follow_matter", {**town, "matter": matter, "web": "yes"})).messages
+            text = message.content.text
+            assert mm.WEB_SOURCES in text and mm.WEB_SILENCE in text and mm.WEB_CITE in text
+            assert mm.FOLLOW_MATTER_WEB in text and "Use only the Publick meetings tools" not in text
+            assert "public records in Publick and web sources." in text
+            assert "A search of Publick and the web found nothing new" in text
+            assert "{" not in text.replace("{St.}", "") and "\n\n\n" not in text
 
             # A moment given, as a date or a time with its offset; a time in the past is taken whatever its offset,
             # even where its own calendar day is already tomorrow (11:00 UTC on Dec. 19).
@@ -958,7 +1010,8 @@ def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
                    ({**town, "matter": matter, "since": "last week"}, "since:"),
                    ({**town, "matter": matter, "since": "2026-12-18T14:00:00"}, "no offset"),
                    ({**town, "matter": matter, "since": "2026-12-21"}, "after now"),
-                   ({**town, "matter": matter, "since": "2026-12-19T16:00:00Z"}, "after now")]
+                   ({**town, "matter": matter, "since": "2026-12-19T16:00:00Z"}, "after now"),
+                   ({**town, "matter": matter, "web": "maybe"}, "web: yes")]
             if not scope.town:
                 bad += [({"town": "salem", "matter": matter}, "town:")]
             if scope.town:
@@ -986,6 +1039,45 @@ def test_staff_memo_and_board_prep_share_their_rules():
         assert rule in memo and rule in prep and rule in follow
     silence = mm.SILENCE_RULE.split("{silence_where}")
     assert all(part in memo and part in prep and part in follow for part in silence)
+
+    memo = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban", "yes")
+    prep = mm.board_prep_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Planning Board", web="yes")
+    follow = mm.follow_matter_text(mq.Scope(), "gloucester-ma", "12 Main St.", None,
+                                   datetime(2026, 12, 19, 15, tzinfo=UTC), "yes")
+    for rule in (mm.WEB_SOURCES, mm.WEB_SILENCE, mm.WEB_CITE, mm.STATUS_RULE, mm.CITE_RULE):
+        assert rule in memo and rule in prep and rule in follow
+    assert mm.TOOLS_ONLY not in memo and mm.TOOLS_ONLY not in prep and mm.TOOLS_ONLY not in follow
+
+
+@pytest.mark.parametrize("scope", [mq.Scope(), mq.Scope(town="salem-ma")])
+def test_every_prompt_takes_web(scope):
+    """Each prompt lets the reader ask for web sources as well as the record, and none uses them unasked."""
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from pipeline.meetings_mcp import build_server
+
+    async def run():
+        async with Client(build_server(FakeReader(), scope)) as client:
+            prompts = (await client.list_prompts()).prompts
+            assert prompts
+            for prompt in prompts:
+                web = {a.name: a for a in prompt.arguments}.get("web")
+                assert web is not None and not web.required and web.description, prompt.name
+            assert "web search" not in client.instructions and "web sources" not in client.instructions
+
+    asyncio.run(run())
+
+
+def test_web_parts_takes_yes_or_no():
+    from pipeline import meetings_mcp as mm
+
+    for word in (None, "", " No ", "off", "false", "0", "n"):
+        assert mm.web_parts(word)["sources_rule"] == mm.TOOLS_ONLY
+    for word in ("yes", " YES ", "y", "true", "on", "1"):
+        assert mm.web_parts(word)["sources_rule"] == mm.WEB_SOURCES
+    with pytest.raises(ValueError, match="web: yes"):
+        mm.web_parts("sometimes")
 
 
 ARCHIVE_HEAD = CSV_HEAD.rstrip("\n") + ",document_sha256\n"
