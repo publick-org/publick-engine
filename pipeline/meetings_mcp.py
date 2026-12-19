@@ -332,13 +332,15 @@ rest, but give every item that asks the board to act its entry. Count before you
 # Step 1, by whether the reader named the meeting.
 BOARD_PREP_NEXT = "the board's next meeting with an agenda posted"
 BOARD_PREP_FIND_NEXT = (
-    "upcoming_meetings for the town, with days=90, gives the board's coming meetings: take the first with an agenda "
-    "posted. If an earlier one has no agenda yet, say so in the lead. If none in the next 90 days has an agenda, "
-    "say so, name the board's next meeting, and stop.")
+    "upcoming_meetings for the town, with days=90, gives every board's coming meetings: keep only this board's, "
+    "found by its main word, and take the first with an agenda posted. If an earlier one of this board's has no "
+    "agenda yet, say so in the lead. If none of this board's meetings in the next 90 days has an agenda, say so, "
+    "name the board's next meeting, and stop.")
 BOARD_PREP_FIND_GIVEN = (
     "Find the meeting named above: by a date, search_meetings for the town with the board's main word and "
     "date_from and date_to that day; by an id or a page address, get_meeting. If the board has no meeting then, "
-    "say so, name its meetings nearest that day, and stop.")
+    "say so, name its meetings nearest that day, and stop. If the meeting found is another board's or another "
+    "town's, say so and stop.")
 # Step 3 and the entries' other towns, by scope: a server for one town can't search the others.
 BOARD_PREP_OTHER_TOWNS = (
     "For an item that sets a rule or a policy for the town (a bylaw or ordinance, a regulation, a fee, a program, "
