@@ -22,6 +22,8 @@
 <ul class="link-row">
   <li><a href="/data/meetings.json" download>{{ _("Download meetings.json") }}</a></li>
 </ul>
+{# Translators: %(days)s is a number of days. #}
+<p>{% trans days=changes_days, url="/data/changes.json", format="#changes" %}What's new in the last {{ days }} days, newest first, is in <a href="{{ url }}">changes.json</a>: meetings listed or changed, documents saved, and summaries written, for checking what changed without downloading every meeting again (<a href="{{ format }}">its format</a>).{% endtrans %}</p>
 {% if documents %}
 <p>{% trans decisions="/meetings/data/decisions.csv", feed=feed_url %}The decisions alone are a spreadsheet, <a href="{{ decisions }}" download>decisions.csv</a>, and new agendas and minutes are in an <a href="{{ feed }}">RSS feed</a>.{% endtrans %}</p>
 {% endif %}
@@ -108,6 +110,29 @@
         <li>{{ _("fact_check: what our fact check found when it compared the summary's names, numbers, and decisions with the document's text. \"ok\": everything was found. \"failed\": something wasn't, and it's left out. \"weak\": the document is scanned, so only what could be read was checked, and nothing is left out. \"unchecked\": there was no text to check against. null: not checked yet.") }}</li>
         <li>{{ _("checked: how the summary was checked, as the line under it on its page says. \"pdf\": against the city's PDF. \"partial\": against the pages of the PDF that have text. \"ai\": against an AI transcription of a scanned PDF. \"recording\": against the recording's transcript. \"none\": not checked, or minutes summarized before each decision was matched to the minutes' own words.") }}</li>
       </ul>
+    </td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="changes">{{ _("The format of changes.json") }}</h2>
+{# Translators: %(version)s is the file format's version number, such as 1; %(days)s is a number of days. #}
+<p>{% trans version=changes_version, days=changes_days %}One JSON object, in UTF-8, in the same terms as meetings.json: format is "publick-changes", version {{ version }}. It lists the changes of the {{ days }} days before its updated time, newest first. It's built from the same record as meetings.json, not by comparing one day's file with the last, so a day missed loses nothing.{% endtrans %}</p>
+<div class="table-wrap" role="region" aria-labelledby="changes" tabindex="0">
+<table class="data-table">
+  <thead><tr><th scope="col">{{ _("Field") }}</th><th scope="col">{{ _("What it holds") }}</th></tr></thead>
+  <tbody>
+    <tr><th scope="row"><code>town</code>, <code>meetings_export</code></th><td>{{ _("The town, as in meetings.json, and the address of meetings.json.") }}</td></tr>
+    <tr><th scope="row"><code>updated</code></th><td>{{ _("When the newest record was seen, as meetings.json's built_at.") }}</td></tr>
+    <tr><th scope="row"><code>complete_after</code></th><td>{{ _("Every change of the kinds below after this time is listed. If you last read the file before then, read meetings.json again instead.") }}</td></tr>
+    <tr><th scope="row"><code>changes</code></th><td>{{ _("The changes, newest first. Each gives when it was seen (at), its kind, and its meeting: its id and page as in meetings.json (meeting, meeting_url), its board, and its date. By kind:") }}
+      <ul>
+        <li>{{ _("\"listed\": the meeting was first listed, with its title and status;") }}</li>
+        <li>{{ _("\"changed\": its date, time, place or status changed, as in its changes in meetings.json (field, old, new);") }}</li>
+        <li>{{ _("\"document\": an agenda, minutes, or a recording's transcript was saved (document_kind), with its id (document: its SHA-256 hash, the transcript's for a recording, or null for a recording transcribed in parts), the city's link (url), and the copy saved here (saved_copy_url); replaces gives the hash of the version before, when the city revised it, and each version is listed;") }}</li>
+        <li>{{ _("\"summary\": an AI summary of one was written, with its headline and, for minutes and a recording, its decisions. A summary written again is listed again.") }}</li>
+      </ul>
+      {{ _("Not listed: a correction of a meeting or a summary, a summary taken down, a translation, and a meeting taken off the city's listing. Those show in meetings.json alone.") }}
     </td></tr>
   </tbody>
 </table>
