@@ -231,6 +231,14 @@ which the coverage job writes (`pipeline/coverage_job.py`). Each file is cut to 
 refused, so an answer holds the public schema's fields only. A state with no file yet is answered with an
 error that says Publick hasn't published its coverage there yet.
 
+After a state's night, the coverage job also writes `coverage/changes/<st>.json` (format `publick-changes-index`,
+`pipeline/changes_index.py`): for each town with a site or an archive, the address of each of its change files
+(the site's `data/changes.json`, the archive's `changes.json`), when each was written, and its newest change,
+with the town's newest of them (`latest`). It holds no changes itself: a reader that wants a state's changes
+since a time reads the files of the towns whose `latest` is after it. A file that's missing (404) is listed
+with no times; one that can't be read keeps what the night before's index read of it, marked `unread`, and is
+named in the night's warnings, as is an index that can't be written.
+
 With `state` alone, it gives the file's date (`as_of`), the state's counts, the share of its residents
 whose municipality's documents are held (`residents_held_share`), what each status means, and its
 municipalities by name, a page at a time (`offset`, `limit` up to 500), each with its status, population and
