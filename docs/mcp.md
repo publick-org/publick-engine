@@ -302,7 +302,7 @@ time with its offset from UTC (`2026-12-18T14:00:00-05:00`, or `Z`); a time with
 after it are given oldest first, each with its `town` and `source` (`site` or `archive`), up to `limit` (100, at most
 500). `more` says whether there are others, and `next_since` is the moment to ask from for the next page. A page
 never ends inside a group of changes at the same moment, so it can run past `limit` and asking from `next_since`
-leaves none out.
+leaves out none of the read towns' changes.
 
 A feed whose `complete_after` is after `since` is marked `incomplete`, with a note pointing to `search_meetings` and
 `search_documents` with `date_from` for the earlier changes. A feed not published yet, or one that can't be read, is
@@ -314,7 +314,9 @@ For a state, the server reads the state's changes index, `coverage/changes/<st>.
 It reads only the feeds of the towns that changed after `since`, newest first, at most `MAX_TOWNS_PER_SEARCH` (100),
 eight at a time, for up to `READ_SECONDS` (25). The answer counts the towns read, those unchanged and those the index
 doesn't list, and names under `towns_not_read`, with their newest change, the towns past the limit or not read in
-time, for a reader to ask for by town. It gives the index's `index_built_at`: a change after it is found by naming
+time, for a reader to ask for by town; while any are named, `more` is true, and `next_since` covers only the towns
+read, so a call from it leaves out their changes before it. A town whose archive feed the index doesn't give, at an
+address ending `/archive/changes.json`, has its site's feed read alone, with a note on its archive feed. It gives the index's `index_built_at`: a change after it is found by naming
 the town. A state with no index yet is an error that says to name a town.
 
 ## Scope

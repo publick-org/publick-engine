@@ -584,8 +584,8 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "since, and search_meetings or search_documents with date_from find what came before. "
                              + ("" if one_town else
                                 "A state's towns are chosen from its changes index, and at most "
-                                f"{MAX_TOWNS_PER_SEARCH} are read at once: towns_not_read names those to ask for by "
-                                "town. ")
+                                f"{MAX_TOWNS_PER_SEARCH} are read at once: towns_not_read names those to ask for by town, as "
+                                "next_since covers only the towns read. ")
                              + town_help)
     async def list_changes(
             since: Annotated[str, about(

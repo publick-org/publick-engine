@@ -226,6 +226,26 @@ def test_a_state_reads_at_most_its_share_of_towns_newest_first_and_names_the_res
     assert [c["town"] for c in got["changes"]] == ["t3-ma", "t4-ma"]
     assert got["towns_not_read"] == [{"town": "t2-ma", "latest": "2026-12-12T00:00:00+00:00"}]
     assert "towns_not_read" in got["notes"][0]
+    # Every read town's changes are on the page, but t2-ma's aren't: there's more, by town.
+    assert got["more"] is True
+    # The index gives no archive feed for them: each says its archive's wasn't read.
+    assert [f["note"] for f in got["feeds"] if f["source"] == "archive"] == [
+        "not in the state's changes index: not read here. Ask for the town by name for its archive's changes."] * 2
+
+
+def test_a_state_notes_an_archive_feed_it_cant_read_and_keeps_its_own_fields():
+    entry = indexed("gloucester-ma", "2026-12-18T01:00:00+00:00")
+    entry["feeds"][1]["url"] = "http://elsewhere.example.org/changes.json"
+    files = gloucester(**{f"{FILES}/coverage/changes/ma.json": index(entry)})
+    files["gloucester-ma", "/data/changes.json"] = site_feed(
+        change("2026-12-17T19:30:00-05:00", town=5, source=None, _at="soon"))
+    reader = Reader(files=files)
+    got = make(reader).answer(None, state="ma", since="2026-12-16")
+    assert [(c["town"], c["source"]) for c in got["changes"]] == [("gloucester-ma", "site")]
+    assert "_at" not in got["changes"][0]
+    archive = [f for f in got["feeds"] if f["source"] == "archive"]
+    assert archive[0]["note"].startswith("listed in the state's changes index at an address this server doesn't read")
+    assert "http://elsewhere.example.org/changes.json" not in reader.reads
 
 
 def test_a_state_stops_reading_when_its_time_is_up():

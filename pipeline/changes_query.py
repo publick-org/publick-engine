@@ -11,7 +11,7 @@ after the moment asked for, at most MAX_TOWNS_PER_SEARCH of them, newest first, 
 named, for a reader to ask for by town.
 
 Changes are given oldest first, a page at a time: next_since is the moment to ask from for the next page. A page
-never ends inside a group of changes at the same moment, so asking from next_since leaves none out.
+never ends inside a group of changes at the same moment, so asking from next_since leaves out none of the read towns' changes.
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ class Changes:
             if at is None:
                 unreadable += 1
             elif at > moment:
-                found.append({"town": town.slug, "source": source, **entry, "_at": at})
+                found.append({**entry, "town": town.slug, "source": source, "_at": at})
         if unreadable:
             about["unreadable"] = unreadable
         return about
@@ -242,13 +242,16 @@ class Changes:
         if not_read:
             extra["towns_not_read"] = not_read
         answer = self._page({"state": state}, moment, limit, found, feeds, extra)
+        if not_read:
+            # Their changes aren't in this answer, nor in one from next_since.
+            answer["more"] = True
         answer["notes"].insert(0, "Towns are chosen by the state's changes index as of index_built_at: a town whose "
                                "first change after since came later is in none of this, and is read when asked for "
                                "by town.")
         if not_read:
             answer["notes"].insert(0, "towns_not_read changed after since but weren't read in this answer (too many, "
                                    "or out of time): next_since covers only the towns read. Ask for each of them by "
-                                   "town, with the same since.")
+                                   "town, with the same since: a call from next_since leaves out their changes before it.")
         return answer
 
     def _read_within(self, covered: dict[str, Town], chosen: list[tuple], moment: datetime
@@ -260,13 +263,17 @@ class Changes:
         results: dict[str, tuple[list[dict], list[dict]]] = {}
         todo = list(chosen)
 
-        def archive_url(feeds: list[dict]) -> str | None:
+        def archive_url(feeds: list[dict]) -> tuple[str | None, bool]:
+            """The archive feed's address the index gives, if one this server reads; and whether it lists one."""
+            listed = False
             for f in feeds:
-                url = f.get("url")
-                if f.get("kind") == "archive" and isinstance(url, str) and urlsplit(url).scheme == "https" \
+                if f.get("kind") != "archive":
+                    continue
+                listed, url = True, f.get("url")
+                if isinstance(url, str) and urlsplit(url).scheme == "https" \
                         and url.endswith("/archive/" + ARCHIVE_FEED):
-                    return url
-            return None
+                    return url, True
+            return None, listed
 
         def work():
             while True:
@@ -275,11 +282,16 @@ class Changes:
                         return
                     _, slug, feeds = todo.pop(0)
                 town = covered[slug]
-                url = archive_url(feeds)
+                url, listed = archive_url(feeds)
                 try:
                     if url is None and town.site:
-                        # The index lists no archive: the town's site's feed alone, without reading its export.
+                        # No archive feed this server reads in the index: the town's site's feed alone, without
+                        # reading its export, and a note that its archive's wasn't read.
                         got = self._site_only(town, moment)
+                        got[0].append({"source": "archive", "note": (
+                            "listed in the state's changes index at an address this server doesn't read"
+                            if listed else "not in the state's changes index") + ": not read here. Ask for the town "
+                            "by name for its archive's changes."})
                     else:
                         got = self._town(town, moment, archive_url=url)
                 except Exception as error:  # noqa: BLE001 - the town is named, with why
