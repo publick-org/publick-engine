@@ -173,7 +173,7 @@ The third prompt, `follow_matter`, gives the method for a short report of what i
 matter someone follows, by hand or on a schedule. Its arguments: `town`, as `staff_memo` takes it; `matter`, what
 to follow as the town's documents name it (an address, a project's name, a bylaw's article), at most 300
 characters; and `since`, a date (`YYYY-MM-DD`) or a time with its offset from UTC, as `list_changes` takes it, or
-left out for the last 7 days. A moment after today is refused. The report:
+left out for the last 7 days. A moment later than now is refused. The report:
 
 - finds the names the matter goes by in the newest document that names it (an address written two ways, a
   project by its applicant, a bylaw by its article), and searches by each;

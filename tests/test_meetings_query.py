@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -936,6 +936,9 @@ def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
             assert "list_changes for the town since the moment above" in text and "next_since while more" in text
             assert "complete_after" in text and "kind packet" in text
             assert "keep it only if it is about this matter" in text
+            # New means posted after the moment, so a later report doesn't give an older agenda again.
+            assert "is one of the changes from step 2; the others are older" in text
+            assert "or its meeting is on or after" not in text
             assert "a search of Publick found no" in text and "A search of Publick found nothing new" in text
             assert "with no date limit" in text and "**Next run:**" in text and "**Next:**" in text
             assert "check them before relying on this report" in text
@@ -943,8 +946,9 @@ def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
             # The town's own record only: no statewide search.
             assert "state, no town" not in text and "{" not in text.replace("{St.}", "")
 
-            # A moment given, as a date or a time with its offset.
-            for since in ("2026-12-01", "2026-12-18T14:00:00-05:00"):
+            # A moment given, as a date or a time with its offset; a time in the past is taken whatever its offset,
+            # even where its own calendar day is already tomorrow (11:00 UTC on Dec. 19).
+            for since in ("2026-12-01", "2026-12-18T14:00:00-05:00", "2026-12-20T01:00:00+14:00"):
                 [message] = (await client.get_prompt(
                     "follow_matter", {**town, "matter": matter, "since": since})).messages
                 assert f"Since: {since}\n" in message.content.text
@@ -953,7 +957,8 @@ def test_server_offers_the_follow_matter_prompt(scope, monkeypatch):
             bad = [({**town, "matter": "  "}, "matter:"), ({**town, "matter": "x" * 301}, "up to 300 characters"),
                    ({**town, "matter": matter, "since": "last week"}, "since:"),
                    ({**town, "matter": matter, "since": "2026-12-18T14:00:00"}, "no offset"),
-                   ({**town, "matter": matter, "since": "2026-12-21"}, "after today")]
+                   ({**town, "matter": matter, "since": "2026-12-21"}, "after now"),
+                   ({**town, "matter": matter, "since": "2026-12-19T16:00:00Z"}, "after now")]
             if not scope.town:
                 bad += [({"town": "salem", "matter": matter}, "town:")]
             if scope.town:
@@ -976,7 +981,7 @@ def test_staff_memo_and_board_prep_share_their_rules():
 
     memo = mm.staff_memo_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Data center ban")
     prep = mm.board_prep_text(mq.Scope(), mq.NETWORK, "gloucester-ma", "Planning Board")
-    follow = mm.follow_matter_text(mq.Scope(), "gloucester-ma", "12 Main St.", None, date(2026, 12, 19))
+    follow = mm.follow_matter_text(mq.Scope(), "gloucester-ma", "12 Main St.", None, datetime(2026, 12, 19, 15, tzinfo=UTC))
     for rule in (mm.TOOLS_ONLY, mm.STATUS_RULE, mm.CITE_RULE):
         assert rule in memo and rule in prep and rule in follow
     silence = mm.SILENCE_RULE.split("{silence_where}")

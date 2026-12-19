@@ -22,7 +22,7 @@ Its packages are in requirements-mcp.txt. docs/mcp.md says how to add it to a cl
 # its scope, and the SDK reads them from the annotations, which it can't resolve from strings naming local values.
 import argparse
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import anyio
@@ -412,7 +412,7 @@ Since: {since}
 The report gives every agenda, minutes, packet, transcript and decision that names the matter and is new since \
 the moment above, oldest first, what each says about it, and when the matter is next before a board, with every \
 claim cited to the record. A step is new if its document was posted or added to the record after that moment, \
-whatever its meeting's date, or its meeting is on or after that moment.
+whatever its meeting's date: one posted before it was in an earlier report.
 
 """ + TOOLS_ONLY + """
 How to research it:
@@ -426,15 +426,15 @@ added to the archive. If one of its feeds has a complete_after later than the mo
 can't be read, that feed's changes are missing before then or altogether: say so in Sources and limits.
 3. What names the matter. search_documents for the town by each name, sort newest (if its answer says it searched \
 agendas and minutes only, search again with kind packet and with kind transcript), and search_decisions for the \
-town by each name. A result is new if its document is one of the changes from step 2 or its meeting is on or \
-after the moment above. For each change from step 2 whose board takes up matters like this one and whose \
+town by each name. A result is new if its document is one of the changes from step 2; the others are older, \
+though they can still give the last step or the next date. For each change from step 2 whose board takes up matters like this one and whose \
 summary's headline could be about it, open it too: a search by words misses a name spelled another way.
 4. Read each new result with get_document_text, at the part its snippet comes from, and keep it only if it is about \
 this matter: the same address, project or rule, not another on the same street or another article of the same \
 bylaw. From an agenda, what the board will take up and when; from minutes, what the board did (a vote, a \
 continuance, a condition), with the step's status in the record's words; from a packet, what it adds (a revised \
 plan, a letter, a staff report, a peer review); from a transcript, what was said, marked as machine transcript.
-5. What comes next. A new agenda for a meeting after today names the next date. If none does, the newest \
+5. What comes next. An agenda for a meeting after today, new or not, names the next date. If none does, the newest \
 minutes that name the matter may say when it returns (continued to Jan. 14): give that date as the minutes state \
 it.
 
@@ -470,9 +470,9 @@ FOLLOW_MATTER_DAYS = 7
 MAX_FOLLOW_CHARS = 300
 
 
-def follow_matter_text(scope: Scope, town: str | None, matter: str, since: str | None, today: date) -> str:
+def follow_matter_text(scope: Scope, town: str | None, matter: str, since: str | None, now: datetime) -> str:
     """The follow_matter prompt's text for a town and a matter, since a moment (a date, or a time with its offset;
-    FOLLOW_MATTER_DAYS before today if left out), for a server's scope (prompt_town()). ValueError for a town,
+    FOLLOW_MATTER_DAYS before now's UTC date if left out), for a server's scope (prompt_town()). ValueError for a town,
     matter or moment it doesn't take."""
     matter = " ".join(matter.split())
     if not matter:
@@ -486,10 +486,10 @@ def follow_matter_text(scope: Scope, town: str | None, matter: str, since: str |
             moment = parse_since(since)
         except QueryError as why:
             raise ValueError(str(why)) from None
-        if moment.date() > today:
-            raise ValueError(f"since: {since} is after today")
+        if moment > now:
+            raise ValueError(f"since: {since} is after now")
     else:
-        since = (today - timedelta(days=FOLLOW_MATTER_DAYS)).isoformat()
+        since = (now.astimezone(UTC).date() - timedelta(days=FOLLOW_MATTER_DAYS)).isoformat()
     town = prompt_town(scope, town)
     # format() doesn't read the braces in what it puts in, so the reader's words are kept as they are.
     return FOLLOW_MATTER.format(town=town, matter=matter, since=since, silence_where=FOLLOW_MATTER_SILENCE)
@@ -907,7 +907,7 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
 
     def _follow(town: str | None, matter: str, since: str | None) -> str:
         try:
-            return follow_matter_text(scope, town, matter, since, datetime.now(UTC).date())
+            return follow_matter_text(scope, town, matter, since, datetime.now(UTC))
         except ValueError as why:
             raise MCPError(INVALID_PARAMS, str(why)) from None
 
