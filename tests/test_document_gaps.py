@@ -96,8 +96,11 @@ def test_each_kind_of_gap_is_found(data_dir):
     assert gaps["status_notes"] == [{"date": "2026-11-19", "board": "Board of Health", "note": "meeting canceled"}]
     assert gaps["cancel_notices"] == [{"date": "2026-11-17", "board": "Planning Board",
                                        "headline": "Public hearings on a zoning change."}]
+    # The calendar's and the Agenda Center's names for the retirement board may name one board.
+    assert gaps["board_names"] == [{"board": "Beverly Retirement Board", "other": "Contributory Retirement Board",
+                                    "reason": "describing words"}]
     assert gaps["counts"] == {"no_documents": 1, "no_minutes": 1, "pairs": 1, "beside": 1, "status_notes": 2,
-                              "cancel_notices": 1, "failed_downloads": 0}
+                              "cancel_notices": 1, "failed_downloads": 0, "board_names": 1}
 
 
 @pytest.mark.parametrize("summary, cancelled", [
@@ -219,7 +222,8 @@ def test_the_network_report_adds_up_the_run_records(tmp_path, data_dir):
         run_record(tmp_path / "net", f"town{i:02d}-ma", gaps)
     run_record(tmp_path / "net", "stale-ma", gaps, finished="2026-10-20T12:00:00+00:00")
     clean = {**gaps, "counts": {"no_documents": 0, "no_minutes": 0, "pairs": 0, "beside": 0, "status_notes": 0,
-                                "cancel_notices": 0}, "no_documents": [], "no_minutes": [], "pairs": [], "beside": [],
+                                "cancel_notices": 0, "board_names": 0}, "no_documents": [], "no_minutes": [], "pairs": [],
+                 "beside": [], "board_names": [],
              "status_notes": [], "cancel_notices": [], "waiting": {}}
     run_record(tmp_path / "net", "clean-ma", clean)
     text = network.documents_text(tmp_path / "net", at=datetime(2026, 11, 2, 13, tzinfo=timezone.utc))
@@ -234,7 +238,8 @@ def test_the_network_report_adds_up_the_run_records(tmp_path, data_dir):
     assert "| town00-ma | 2026-11-17 Planning Board | 2026-11-19 Board of Health: meeting canceled |" in text
     assert ("| town00-ma | Board of Water Commissioners (3) | 2026-10-16 Beverly Retirement Board / Contributory "
             "Retirement Board | 2026-10-29 Fisheries Commission / Zoning Board of Appeals | Licensing Board (2) | "
-            "290 meetings (opengov) |") in text
+            "Beverly Retirement Board / Contributory Retirement Board | 290 meetings (opengov) |") in text
+    assert f"| Board names that may name one board | {towns - 1} | {towns - 1} |" in text
     # The report's length doesn't grow with the network, and a town with nothing to look at isn't listed.
     assert text.count("| town") == network.COVERAGE_TOWNS * 2  # the documents' table, and the status checks'
     assert text.count("And 2 more towns.") == 2
