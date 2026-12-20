@@ -387,6 +387,26 @@ def test_search_decisions_across_a_state_reads_only_its_towns():
         m.search_decisions("  ")
 
 
+def test_search_decisions_across_towns_counts_the_archive_only_towns_it_left_out():
+    class WithArchiveOnly(FakeReader):
+        def towns(self):
+            return super().towns() + [mq.Town("lynn-ma", ""), mq.Town("hartford-ct", "")]
+
+    m = mq.Meetings(WithArchiveOnly(), today=date(2026, 12, 9))
+    got = m.search_decisions("pfas", state="ma")
+    assert got["towns_searched"] == 2
+    assert got["no_decisions"] == {"towns": 1, "why": mq.NO_DECISIONS_NOTE}
+    assert "search_documents" in got["no_decisions"]["why"]
+    assert m.search_decisions("pfas")["no_decisions"]["towns"] == 2
+    assert not any(slug in ("lynn-ma", "hartford-ct") for slug, _ in m.reader.reads)
+    # A server for one state counts only that state's.
+    scoped = mq.Meetings(WithArchiveOnly(), mq.Scope(state="ma"), today=date(2026, 12, 9))
+    assert scoped.search_decisions("pfas")["no_decisions"]["towns"] == 1
+    # A state or a town with no archive-only towns has no such count.
+    assert "no_decisions" not in make().search_decisions("pfas", state="ma")
+    assert "no_decisions" not in m.search_decisions("rental", town="gloucester-ma")
+
+
 def test_search_decisions_takes_or_in_capitals_between_alternatives():
     m = make()
     assert m.search_decisions("PFAS accepted joined")["count"] == 0
