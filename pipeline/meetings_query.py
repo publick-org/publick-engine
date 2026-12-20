@@ -98,6 +98,10 @@ DECISION_COLUMNS = ("meeting_date", "board", "kind", "decision", "meeting_url", 
 DECISIONS_BY_TOWN_LIMIT = 50
 DECISIONS_NOTE = ("Each decision is as a language model read it from the record linked beside it. One from "
                   "\"archive\" was read from minutes in the town's archive, which have no meeting page.")
+# A search of decisions across towns, where some of them have an archive but no site.
+NO_DECISIONS_NOTE = ("These towns have an archive of their documents but no site, so no decisions are read from "
+                     "them and this search left them out. To search their minutes, use search_documents with the "
+                     "state and kind minutes.")
 # A search of one town for a time before its decisions begin.
 EARLIER_NOTE = ("The town's decisions don't go back that far (decisions_from gives the first). For meetings before "
                 "it, search the minutes themselves: search_documents with kind minutes.")
@@ -648,6 +652,7 @@ class Meetings:
         if state and not STATE_CODE.fullmatch(state):
             raise QueryError(f"{state!r} isn't a state's two-letter code, such as ma.")
         one = bool(town or self.scope.town)
+        archive_only = 0
         if one:
             place = self.town(town)
             # A town's server reads only its own files, so a state is checked against the town, not the town list.
@@ -657,8 +662,10 @@ class Meetings:
                 raise no_site(place)
             towns = [place]
         else:
-            # An archive-only town has no decisions: it's left out, not named as unread.
-            towns = [t for t in self.towns(state) if t.site]
+            # An archive-only town has no decisions: it's left out of the search, and counted in the answer.
+            covered = self.towns(state)
+            towns = [t for t in covered if t.site]
+            archive_only = len(covered) - len(towns)
         limit = max(1, min(int(limit), 100))
         found, total, counts = [], 0, {}
         answered, missing, left, whys, skipped = [], [], towns, {}, []
@@ -713,6 +720,8 @@ class Meetings:
             out["towns_matched"] = len(counts)
             out["by_town"] = [{"town": t, "count": counts[t][0], "newest": counts[t][1] or None,
                                "oldest": counts[t][2] or None} for t in top]
+        if not one and archive_only:
+            out["no_decisions"] = {"towns": archive_only, "why": NO_DECISIONS_NOTE}
         if answered:
             out["state_file"] = {"states": [st.upper() for st in sorted(answered)], "note": STATE_FILE_NOTE}
         if whys:
