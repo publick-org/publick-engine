@@ -7,7 +7,7 @@ import csv
 import html
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -635,6 +635,15 @@ def test_change_feed(site_dir):
             assert c["document"] == row[c["document_kind"]]["sha256"]
     page = (site_dir / "data" / "index.html").read_text(encoding="utf-8")
     assert 'href="/data/changes.json"' in page and 'id="changes"' in page
+
+
+def test_change_feed_is_the_same_on_a_later_build(site_dir, data_dir, tmp_path):
+    """A build with nothing new writes the same /data/changes.json, byte for byte: the feed is read from the meetings'
+    own record and dated by the newest data, not by the clock, so a rebuild days later leaves it as it was."""
+    from conftest import BUILT_AT
+    later = BUILT_AT + timedelta(days=3)
+    build_site.build("gloucester", tmp_path / "site", data_dir=data_dir, now=later)
+    assert (tmp_path / "site" / "data" / "changes.json").read_bytes() == (site_dir / "data" / "changes.json").read_bytes()
 
 
 def test_export_says_a_meeting_moved_to_another_day():
