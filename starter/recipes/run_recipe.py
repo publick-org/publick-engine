@@ -26,6 +26,8 @@ MCP_BETA = "mcp-client-2025-11-20"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 WEB_SEARCH_TOOL = "web_search_20260318"
 MAX_TOKENS = 16000
+# How many times a turn the server paused is sent back to go on.
+MAX_RESUMES = 5
 
 # Each recipe is a prompt on the server. The second item names the prompt
 # arguments the recipe needs besides the town; the server validates them.
@@ -114,26 +116,50 @@ def build_request(prompt, args):
     }
 
 
-def run(request):
+def run(request, client=None):
+    """Send the request and return Claude's answer as text.
+
+    The server runs the MCP tool loop itself and may stop with
+    stop_reason "pause_turn" before Claude has finished; the paused
+    response is then sent back as the assistant's turn so Claude goes on
+    from where it stopped, up to MAX_RESUMES times. When a response
+    carries a container (the web search tool runs in one), later
+    requests name it so the run keeps the same one.
+    """
     import anthropic
 
-    client = anthropic.Anthropic()
-    try:
-        with client.beta.messages.stream(**request) as stream:
-            message = stream.get_final_message()
-    except anthropic.AuthenticationError:
-        sys.exit("No valid Anthropic credential: set ANTHROPIC_API_KEY or run `ant auth login`.")
-    except anthropic.RateLimitError:
-        sys.exit("Rate limited by the Anthropic API; try again later.")
-    except anthropic.APIConnectionError as error:
-        sys.exit(f"Could not reach the Anthropic API: {error}")
-    except anthropic.APIStatusError as error:
-        sys.exit(f"The Anthropic API refused the request ({error.status_code}): {error.message}")
+    client = client or anthropic.Anthropic()
+    messages = list(request["messages"])
+    container = None
+    parts = []
+    for _ in range(MAX_RESUMES + 1):
+        kwargs = dict(request, messages=messages)
+        if container:
+            kwargs["container"] = container
+        try:
+            with client.beta.messages.stream(**kwargs) as stream:
+                message = stream.get_final_message()
+        except anthropic.AuthenticationError:
+            sys.exit("No valid Anthropic credential: set ANTHROPIC_API_KEY or run `ant auth login`.")
+        except anthropic.RateLimitError:
+            sys.exit("Rate limited by the Anthropic API; try again later.")
+        except anthropic.APIConnectionError as error:
+            sys.exit(f"Could not reach the Anthropic API: {error}")
+        except anthropic.APIStatusError as error:
+            sys.exit(f"The Anthropic API refused the request ({error.status_code}): {error.message}")
+        if getattr(message, "container", None):
+            container = message.container.id
+        parts.extend(block.text for block in message.content if block.type == "text")
+        if message.stop_reason != "pause_turn":
+            break
+        messages = messages + [{"role": "assistant", "content": message.content}]
+    else:
+        sys.exit(f"Claude had not finished after {MAX_RESUMES} resumed turns; try a narrower request.")
     if message.stop_reason == "refusal":
         sys.exit("Claude declined to answer.")
     if message.stop_reason == "max_tokens":
         print("(The answer was cut off at the token limit.)", file=sys.stderr)
-    return "".join(block.text for block in message.content if block.type == "text")
+    return "".join(parts)
 
 
 def main(argv=None):

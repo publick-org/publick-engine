@@ -73,3 +73,62 @@ def test_a_server_error_stops_the_run():
     post = lambda url, body: (json.dumps({"error": {"message": "no such town"}}), "application/json")  # noqa: E731
     with pytest.raises(SystemExit):
         run_recipe.fetch_prompt(args, post)
+
+
+class _Block:
+    def __init__(self, text):
+        self.type = "text"
+        self.text = text
+
+
+class _Message:
+    def __init__(self, text, stop_reason, container=None):
+        self.content = [_Block(text)]
+        self.stop_reason = stop_reason
+        self.container = type("C", (), {"id": container})() if container else None
+
+
+class _Client:
+    """Stands in for anthropic.Anthropic(), answering with the given messages in turn."""
+
+    def __init__(self, messages):
+        self.answers = list(messages)
+        self.requests = []
+        client = self
+
+        class _Stream:
+            def __init__(self, kwargs):
+                client.requests.append(kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_final_message(self):
+                return client.answers.pop(0)
+
+        self.beta = type("B", (), {"messages": type("M", (), {
+            "stream": staticmethod(lambda **kwargs: _Stream(kwargs))})()})()
+
+
+def test_a_paused_turn_is_sent_back_to_go_on():
+    paused = _Message("Looking. ", "pause_turn", container="cntr_1")
+    client = _Client([paused, _Message("Done.", "end_turn")])
+    request = {"model": "m", "messages": [{"role": "user", "content": "the prompt"}]}
+    assert run_recipe.run(request, client=client) == "Looking. Done."
+    first, second = client.requests
+    assert "container" not in first
+    assert second["container"] == "cntr_1"
+    assert second["messages"] == [
+        {"role": "user", "content": "the prompt"},
+        {"role": "assistant", "content": paused.content}]
+    assert request["messages"] == [{"role": "user", "content": "the prompt"}]
+
+
+def test_a_run_that_keeps_pausing_stops():
+    client = _Client([_Message("", "pause_turn") for _ in range(run_recipe.MAX_RESUMES + 1)])
+    with pytest.raises(SystemExit):
+        run_recipe.run({"model": "m", "messages": []}, client=client)
+    assert len(client.requests) == run_recipe.MAX_RESUMES + 1
