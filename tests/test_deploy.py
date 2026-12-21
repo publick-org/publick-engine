@@ -57,6 +57,10 @@ class FakeBucket:
                 "CommonPrefixes": [{"Prefix": k} for k in page if k not in self.objects],
                 "IsTruncated": more, **({"NextContinuationToken": str(start + 2)} if more else {})}
 
+    def delete_object(self, Bucket, Key):
+        self.objects.pop(Key, None)
+        return {}
+
     def delete_objects(self, Bucket, Delete):
         for o in Delete["Objects"]:
             self.objects.pop(o["Key"], None)
@@ -161,70 +165,56 @@ def test_moved_pages_are_the_manifests_redirects(bucket, tmp_path):
     assert bucket.json("sites/t.publick.org/current.json")["redirects"] == {}
 
 
-STORE = ("files.publick.org", "t-ma")
-PAGE = "https://t-ma.publick.org/meetings/2026-11-24-city-council/"
+OLD_LIST = "files/files.publick.org/t-ma.json"
 
 
-def test_saved_pdfs_pages_are_stored_for_the_town_s_folder(bucket, tmp_path):
-    """The build's list of saved PDFs and their meetings' pages (build_site.DOCUMENT_PAGES_FILE) is stored for
-    the Worker at files/<host>/<prefix>.json, after the site goes live, and named in the manifest; the file itself
-    isn't published. Only the town's own PDFs, and pages on the site being published."""
-    from pipeline import build_site
-    assert deploy.DOCUMENT_PAGES == build_site.DOCUMENT_PAGES_FILE
-    site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps({
-        "https://files.publick.org/t-ma/minutes/a%20b.pdf": PAGE,
-        "https://FILES.publick.org/t-ma/agendas/c.pdf": PAGE,
-        # Not the town's to name: another scheme, host or folder, a page on another site or not an address.
-        "http://files.publick.org/t-ma/minutes/d.pdf": PAGE,
-        "https://files.example.org/t-ma/minutes/d.pdf": PAGE,
-        "https://files.publick.org/other-ma/minutes/d.pdf": PAGE,
-        "https://files.publick.org/t-ma.pdf": PAGE,
-        "https://files.publick.org/t-ma/minutes/e.pdf": "https://other-ma.publick.org/meetings/x/",
-        "https://files.publick.org/t-ma/minutes/f.pdf": "/meetings/x/",
-    })})
-    result = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW, documents=STORE)
-    assert bucket.puts[-1] == "files/files.publick.org/t-ma.json"
-    stored = bucket.json("files/files.publick.org/t-ma.json")
-    assert stored["format"] == deploy.DOCUMENT_PAGES_FORMAT and stored["build"] == result["build"]
-    assert stored["pages"] == {"/t-ma/minutes/a b.pdf": PAGE, "/t-ma/agendas/c.pdf": PAGE}
-    assert result["document_pages"] == 2
+def name_old_list(bucket, domain="t-ma.publick.org"):
+    """Make the live build one an earlier engine wrote: naming its list of saved PDFs' pages, stored beside it."""
+    live = bucket.json(f"sites/{domain}/current.json")
+    live["document_pages"] = [OLD_LIST, "sites/t-ma.publick.org/current.json", "files/files.publick.org/a/b.json", 7]
+    deploy.put_json(bucket, "b", f"sites/{domain}/current.json", live)
+    deploy.put_json(bucket, "b", OLD_LIST, {"format": 1, "domain": domain, "pages": {}})
+    deploy.put_json(bucket, "b", "files/files.publick.org/a/b.json", {})
+
+
+def test_an_old_builds_list_of_saved_pdfs_pages_isnt_a_change(bucket, tmp_path):
+    # The same files as a live build that names a list: not published again only to drop the list.
+    site = make_site(tmp_path, {"meetings/index.html": "<h1>Meetings</h1>"})
+    first = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    name_old_list(bucket)
+    again = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1))
+    assert again["unchanged"] and again["build"] == first["build"] and OLD_LIST in bucket.objects
+
+
+def test_a_new_build_deletes_the_list_the_old_one_names(bucket, tmp_path):
+    site = make_site(tmp_path, {"meetings/index.html": "<h1>Meetings</h1>"})
+    deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    name_old_list(bucket)
+    (site / "meetings/index.html").write_text("<h1>Meetings, changed</h1>")
+    result = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1))
+    # Only a key of the list's form: never the site's own files, a key in a folder further down, or not a key.
+    assert result["document_pages_removed"] == [OLD_LIST] and OLD_LIST not in bucket.objects
+    assert "files/files.publick.org/a/b.json" in bucket.objects
     live = bucket.json("sites/t-ma.publick.org/current.json")
-    assert deploy.DOCUMENT_PAGES not in live["files"] and live["document_pages"] == ["files/files.publick.org/t-ma.json"]
-    # A build without the list (an older engine's) leaves the stored one as it was.
-    (site / deploy.DOCUMENT_PAGES).unlink()
-    assert deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1), documents=STORE)["document_pages"] == 0
-    assert bucket.json("files/files.publick.org/t-ma.json")["pages"] == stored["pages"]
-    assert bucket.json("sites/t-ma.publick.org/current.json")["document_pages"] == []
+    assert live["build"] == result["build"] and "document_pages" not in live
+    # The new build names none, so the next one deletes nothing.
+    (site / "meetings/index.html").write_text("<h1>Meetings, changed again</h1>")
+    assert "document_pages_removed" not in deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=2))
 
 
-def test_a_publish_without_the_town_s_bucket_stores_no_list(bucket, tmp_path):
-    # A preview, or a site that isn't a town's, whatever its build lists.
-    site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps({"https://files.publick.org/t-ma/minutes/a.pdf": PAGE})})
-    assert deploy.publish(bucket, "b", site, "preview-t-ma.example.org", now=NOW)["document_pages"] == 0
-    assert not [k for k in bucket.objects if k.startswith("files/")]
+def test_a_list_that_cant_be_deleted_doesnt_fail_the_publish(bucket, tmp_path, capsys):
+    site = make_site(tmp_path, {"meetings/index.html": "<h1>Meetings</h1>"})
+    deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW)
+    name_old_list(bucket)
 
-
-def test_document_store():
-    config = {"slug": "t", "site": {"domain": "t-ma.publick.org"},
-              "storage": {"bucket": "b", "public_url": "https://Files.publick.org/", "prefix": "t-ma"}}
-    assert deploy.document_store(config, "T-MA.publick.org") == STORE
-    # Its default prefix is the config's name.
-    unnamed = {**config, "storage": {"bucket": "b", "public_url": "https://files.publick.org"}}
-    assert deploy.document_store(unnamed, "t-ma.publick.org") == ("files.publick.org", "t")
-    assert deploy.document_store(config, "preview-t-ma.example.org") is None
-    assert deploy.document_store({k: v for k, v in config.items() if k != "storage"}, "t-ma.publick.org") is None
-    # A bucket under a path, or a folder of more than one part: not as the Worker looks them up.
-    for storage in ({"public_url": "https://files.publick.org/docs"}, {"prefix": "ma/t"}, {"prefix": "_t"},
-                    {"public_url": "http://files.publick.org"}):
-        assert deploy.document_store({**config, "storage": {**config["storage"], **storage}}, "t-ma.publick.org") is None
-
-
-def test_prune_leaves_the_saved_pdfs_pages(bucket, tmp_path):
-    site = make_site(tmp_path, {deploy.DOCUMENT_PAGES: json.dumps(
-        {"https://files.publick.org/t-ma/minutes/a.pdf": "https://t-ma.publick.org/meetings/a/"})})
-    deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW, documents=STORE)
-    deploy.prune(bucket, "b", keep=1, now=NOW + timedelta(days=30))
-    assert "files/files.publick.org/t-ma.json" in bucket.objects
+    def refuse(Bucket, Key):
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "DeleteObject")
+    bucket.delete_object = refuse
+    (site / "meetings/index.html").write_text("<h1>Meetings, changed</h1>")
+    result = deploy.publish(bucket, "b", site, "t-ma.publick.org", now=NOW + timedelta(days=1))
+    assert bucket.json("sites/t-ma.publick.org/current.json")["build"] == result["build"]
+    assert "document_pages_removed" not in result and OLD_LIST in bucket.objects
+    assert f"Couldn't delete {OLD_LIST}" in capsys.readouterr().err
 
 
 def test_a_redirect_to_a_page_the_build_lacks_isnt_published(bucket, tmp_path):
