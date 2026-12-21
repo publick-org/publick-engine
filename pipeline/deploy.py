@@ -18,9 +18,9 @@ The bucket (Cloudflare R2, Amazon S3, or any S3-compatible store) holds:
                                        (worker/index.js) reads this
   files/<host>/<prefix>.json           each of a town's saved PDFs' paths on <host>
                                        (its documents bucket, files.publick.org) under
-                                       its [storage] prefix, to its meeting's page: the
-                                       Worker names that page as the PDF's canonical
-                                       address. Written only by a publish of the town's
+                                       its [storage] prefix, to its meeting's page (no
+                                       longer read: the files host sends noindex
+                                       instead). Written only by a publish of the town's
                                        own site (document_store()); its key is in the
                                        manifest's document_pages, for remove-site.
 
@@ -117,7 +117,7 @@ REDIRECTS = "redirects.json"
 # site, by the PDFs' own host and folder (document_pages()), rather than published as a file.
 DOCUMENT_PAGES = "document-pages.json"
 DOCUMENT_PAGES_FORMAT = 1
-# A town's folder in its documents bucket, as the Worker looks it up (worker/sites.js documentPage()).
+# A town's folder in its documents bucket: the first part of a saved PDF's path there.
 FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # Files a GitHub Pages build needs that the Worker doesn't.
 SKIPPED = {"CNAME", ".nojekyll", REDIRECTS, DOCUMENT_PAGES}
