@@ -3378,9 +3378,9 @@ def export_changes(m: dict) -> list[dict]:
 
 
 # Each saved agenda's and minutes' address in the town's bucket (files.publick.org), to the page of the meeting it
-# belongs to: pipeline/deploy.py stores the list beside the site rather than publishing it, and the network's Worker
-# names that page as the PDF's canonical address (worker/sites.js), so a search engine lists the meeting's page,
-# with its summary, rather than the file. Not written for a preview, whose pages are another site's.
+# belongs to: pipeline/deploy.py stores the list beside the site rather than publishing it. Nothing serving the
+# files reads it now (worker/sites.js sends X-Robots-Tag: noindex for every file instead). Not written for a
+# preview, whose pages are another site's.
 DOCUMENT_PAGES_FILE = "document-pages.json"
 
 

@@ -20,13 +20,9 @@
 // as asked, so a shared link opens in the language it was shared in.
 //
 // A hostname in FILES_HOSTS (wrangler.toml's [vars]: files.publick.org, the
-// towns' documents bucket) is passed through to the bucket as asked, and a
-// saved agenda or minutes there gets a Link header naming its meeting's page
-// as its canonical address (documentPage()), so search engines list the page,
-// with its summary, rather than the PDF; a file of a town's archive
-// (ARCHIVE_PATH) gets X-Robots-Tag: noindex instead. A rollback leaves the list as the
-// latest publish wrote it: a page it names that the older build lacks is a
-// 404, which search engines take as no canonical.
+// towns' documents bucket) is passed through to the bucket as asked, and every
+// file found there gets X-Robots-Tag: noindex (serveDocument()), so search
+// engines list the meeting's page, with its summary, rather than the file.
 //
 // The addresses that take a POST are the weekly digest's signup form's
 // (digest.js), on a site whose digest has a signup (its digest/thanks/ page),
@@ -116,133 +112,25 @@ export function clearManifests() {
   cachedFiles = 0;
 }
 
-// How long an instance reuses a town's list of saved PDFs and their pages (documentPage()) before reading
-// it again, and how many of their entries it keeps (about 200 bytes each once parsed, so about 20 MB).
-export const DOCUMENT_PAGES_TTL_MS = 300_000;
-export const MAX_CACHED_DOCUMENTS = 100_000;
-// How long a PDF waits for its page to be found before it's served without it.
-export const DOCUMENT_PAGE_WAIT_MS = 1_000;
-// After a read that failed, how long before the list is read again; and how long a read in progress is
-// shared before a request starts its own (one whose request ended may never finish).
-export const DOCUMENT_PAGES_RETRY_MS = 30_000;
-export const DOCUMENT_READ_STALE_MS = 5_000;
-const DOCUMENT_PAGES_FORMAT = 1;
-const documentLists = new Map(); // key -> {pages, fetchedAt, weight}, used longest ago first
-const documentReads = new Map(); // key -> {reading, startedAt}: the read in progress, shared by the requests that need it
-let cachedDocuments = 0;
-
-export function clearDocumentPages() {
-  documentLists.clear();
-  documentReads.clear();
-  cachedDocuments = 0;
-}
-
 // The hostnames this Worker passes through to the documents bucket.
 export function filesHosts(env) {
   return String(env.FILES_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 }
 
-function keepDocumentList(key, pages, now) {
-  const old = documentLists.get(key);
-  if (old) {
-    documentLists.delete(key);
-    cachedDocuments -= old.weight;
-  }
-  const weight = Math.max(1, Object.keys(pages).length);
-  // The lists used longest ago make room; one larger than the whole allowance is still kept, alone.
-  while (documentLists.size && cachedDocuments + weight > MAX_CACHED_DOCUMENTS) {
-    const oldest = documentLists.keys().next().value;
-    cachedDocuments -= documentLists.get(oldest).weight;
-    documentLists.delete(oldest);
-  }
-  const entry = { pages, fetchedAt: now, weight };
-  documentLists.set(key, entry);
-  cachedDocuments += weight;
-  return entry;
+// Whether the documents bucket's answer to a request gets X-Robots-Tag: noindex: a file found, to a GET or HEAD
+// (a range of it, or a 304 for an unchanged one, too). A rel="canonical" Link header naming the meeting's page
+// isn't enough: search engines take it as a hint for a duplicate, and a meeting's page isn't a copy of its PDF.
+// worker/edge/documents.mjs does the same for the bucket on CloudFront.
+export function noindexAnswer(method, status) {
+  return (method === "GET" || method === "HEAD") && ((status >= 200 && status < 300) || status === 304);
 }
 
-// A town's list, read from the bucket once however many requests ask for it meanwhile (ctx.waitUntil keeps the
-// read going if the request that started it ends first). If the bucket can't be read, the list read before, or
-// else none, is kept for DOCUMENT_PAGES_RETRY_MS before trying again.
-function readDocumentList(env, ctx, key, now) {
-  const shared = documentReads.get(key);
-  if (shared && Date.now() - shared.startedAt < DOCUMENT_READ_STALE_MS) return shared.reading;
-  // Begun after this function returns, so it's in documentReads before anything in it can finish.
-  const reading = Promise.resolve().then(async () => {
-    try {
-      const object = await env.SITES.get(key);
-      const data = object ? await object.json() : null;
-      const pages = data && data.format === DOCUMENT_PAGES_FORMAT && data.pages && typeof data.pages === "object" ? data.pages : {};
-      return keepDocumentList(key, pages, now);
-    } catch (error) {
-      console.error(`${key}: reading the saved PDFs' pages failed: ${error.message}`);
-      return keepDocumentList(key, documentLists.get(key)?.pages || {}, now - DOCUMENT_PAGES_TTL_MS + DOCUMENT_PAGES_RETRY_MS);
-    } finally {
-      if (documentReads.get(key)?.reading === reading) documentReads.delete(key);
-    }
-  });
-  documentReads.set(key, { reading, startedAt: Date.now() });
-  if (ctx?.waitUntil) ctx.waitUntil(reading);
-  return reading;
-}
-
-// The page of the meeting a saved PDF belongs to, or null: from the list pipeline/deploy.py stores at
-// files/<host>/<prefix>.json for the town whose folder the PDF is in, read at most once per DOCUMENT_PAGES_TTL_MS.
-export async function documentPage(env, host, pathname, now = Date.now(), ctx = null) {
-  let path;
-  try {
-    path = decodeURIComponent(pathname);
-  } catch {
-    return null;
-  }
-  const [, folder, ...rest] = path.split("/");
-  if (!rest.length || !/\.pdf$/i.test(path) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder)) return null;
-  const key = `files/${host}/${folder}.json`;
-  let list = documentLists.get(key);
-  if (list && now - list.fetchedAt < DOCUMENT_PAGES_TTL_MS) {
-    documentLists.delete(key);
-    documentLists.set(key, list);
-  } else {
-    list = await readDocumentList(env, ctx, key, now);
-  }
-  const page = Object.hasOwn(list.pages, path) ? list.pages[path] : null;
-  // Only an address that can stand in a Link header as it is: printable ASCII, nothing that ends the <...>.
-  return typeof page === "string" && /^https:\/\/[\x21-\x7e]+$/.test(page) && !/[<>"]/.test(page) ? page : null;
-}
-
-// A request to the documents bucket: passed through as asked, with its meeting's page as a saved PDF's
-// canonical address. Finding the page never stops the file being served, nor holds it up for long.
-// A town's document archive, /<prefix>/archive/ and anything under it (pipeline/document_archive.py): its files
-// have no meeting page, so they're kept out of search engines instead; the record is the town's own address.
-export const ARCHIVE_PATH = /^\/[^/]+\/archive\//;
-
-async function serveDocument(request, env, ctx, url) {
-  if (ARCHIVE_PATH.test(url.pathname)) {
-    const response = await fetch(request);
-    if (!(response.ok || response.status === 304)) return response;
-    const answer = new Response(response.body, response);
-    answer.headers.set("X-Robots-Tag", "noindex");
-    return answer;
-  }
-  let lookup = Promise.resolve(null);
-  if (request.method === "GET" || request.method === "HEAD") {
-    let timer;
-    lookup = Promise.race([
-      documentPage(env, url.hostname.toLowerCase(), url.pathname, Date.now(), ctx).catch((error) => {
-        console.error(`${url.pathname}: finding its page failed: ${error.message}`);
-        return null;
-      }),
-      new Promise((resolve) => { timer = setTimeout(() => resolve(null), DOCUMENT_PAGE_WAIT_MS); }),
-    ]).finally(() => clearTimeout(timer));
-  }
-  const [response, page] = await Promise.all([fetch(request), lookup]);
-  if (!page || !(response.ok || response.status === 304)) return response;
+// A request to the documents bucket: passed through as asked.
+async function serveDocument(request) {
+  const response = await fetch(request);
+  if (!noindexAnswer(request.method, response.status)) return response;
   const answer = new Response(response.body, response);
-  try {
-    answer.headers.set("Link", `<${page}>; rel="canonical"`);
-  } catch (error) {
-    console.error(`${url.pathname}: its page can't be a header: ${error.message}`);
-  }
+  answer.headers.set("X-Robots-Tag", "noindex");
   return answer;
 }
 
@@ -440,7 +328,7 @@ export async function handle(request, env, ctx) {
 
 async function route(request, env, ctx) {
   const url = new URL(request.url);
-  if (filesHosts(env).includes(url.hostname.toLowerCase())) return serveDocument(request, env, ctx, url);
+  if (filesHosts(env).includes(url.hostname.toLowerCase())) return serveDocument(request);
   if (request.method === "POST" && url.pathname === SIGNUP_PATH) {
     const manifest = await loadManifest(env, url.hostname.toLowerCase());
     if (manifest && manifest.files["digest/thanks/index.html"]) return subscribe(request, env, url, manifest);
