@@ -3047,9 +3047,6 @@ def meeting_downloads(pages: LanguagePages, issues: list[dict]) -> None:
             saved_copy=lambda folder, name: (lambda url: base_url + url if url.startswith("/") else url)(
                 pages.env.globals["document_url"](folder, name))),
             ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    if not config.get("preview"):
-        (out_dir / DOCUMENT_PAGES_FILE).write_text(
-            json.dumps(document_pages(export["meetings"], base_url), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if pages.documents:
         # A town with a bucket keeps them there (pipeline/documents.py), and recordings' transcripts always.
         for folder in ("agendas", "minutes", "transcripts"):
@@ -3375,26 +3372,6 @@ def export_changes(m: dict) -> list[dict]:
             return 0.0
     return [{"at": h["at"], "field": h["field"], "old": h.get("old"), "new": h.get("new")}
             for h in sorted(m.get("history") or [], key=when) if h.get("field") in EXPORT_CHANGES and h.get("at")]
-
-
-# Each saved agenda's and minutes' address in the town's bucket (files.publick.org), to the page of the meeting it
-# belongs to: pipeline/deploy.py stores the list beside the site rather than publishing it. Nothing serving the
-# files reads it now (worker/sites.js sends X-Robots-Tag: noindex for every file instead). Not written for a
-# preview, whose pages are another site's.
-DOCUMENT_PAGES_FILE = "document-pages.json"
-
-
-def document_pages(rows: list[dict], base_url: str) -> dict[str, str]:
-    """From the meetings' export (meetings_export()'s rows): each saved PDF's address outside the site, to its
-    meeting's page. A PDF saved for more than one meeting goes to the first listed."""
-    pages = {}
-    for row in rows:
-        for kind in ("agenda", "minutes"):
-            url = (row[kind] or {}).get("saved_copy_url") or ""
-            # A PDF the site serves itself (a town without a bucket) is under base_url: not one for the list.
-            if url.startswith("https://") and not url.startswith(base_url + "/"):
-                pages.setdefault(url, row["url"])
-    return pages
 
 
 def data_time(meetings: list[dict], zone: ZoneInfo) -> datetime | None:
