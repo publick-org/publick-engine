@@ -1,6 +1,6 @@
 """pipeline/portal_watch.py: which archive-only towns have a notice filed, amended or cancelled on the portal."""
 import json
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -101,6 +101,14 @@ def test_the_wrong_list_or_a_feed_that_isnt_one_is_an_error():
 
 def test_the_command(tmp_path, monkeypatch):
     import pipeline.http
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 18, 12, tzinfo=tz)
+
+    # The command reads today from the clock: hold it before the feed's meetings, or they read as held.
+    monkeypatch.setattr(portal_watch, "datetime", Clock)
     monkeypatch.setattr(pipeline.http, "vendor_client", lambda *args, **kwargs: Portal(feed(FIRST)))
     (tmp_path / "towns.json").write_text(json.dumps(TOWNS))
     out = tmp_path / "watch.json"
