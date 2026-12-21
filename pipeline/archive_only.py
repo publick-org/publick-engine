@@ -350,7 +350,7 @@ def config_text(town: dict, found) -> str:
             official_site=found.url.rstrip("/"))
     since = date.fromisoformat(town["since"])
     governing = nt.governing_body(found) or nt.default_governing_body(found)
-    nt.config_meetings(c, found, governing, since, short=False)
+    nt.config_meetings(c, found, governing, since, short=False, past_agendas=False)
     c.table("storage", prefix=town["prefix"])
     # Its listings read again daily: with no daily run, the listing pass is what finds its new documents.
     c.table("document_archive", since=town["since"], relist_days=ARCHIVE_ONLY_RELIST_DAYS)

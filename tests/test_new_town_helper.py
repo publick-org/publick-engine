@@ -106,7 +106,12 @@ def test_helper_writes_a_town_from_saved_pages(tmp_path, network):
     config = tomllib.loads(text)
     # Step 1: the Agenda Center, the calendar whose events are meetings, and the scans.
     meetings = config["meetings"]
-    assert meetings["agenda_center"] == {"base_url": BASE, "since": "2026-01-01"}
+    # A new Agenda Center town saves its past meetings' agendas (past_agendas), which the engine leaves off.
+    assert meetings["agenda_center"] == {"base_url": BASE, "since": "2026-01-01", "past_agendas": True}
+    assert "# The agendas of past meetings with no minutes" in text
+    # Step 6's check fetch asks for a few at most.
+    short = tomllib.loads(new_town.config_text(town, short=True).text())["meetings"]["agenda_center"]
+    assert short["past_agendas"] is True and short["max_past_agendas_per_run"] == 5
     assert meetings["civicplus"]["calendars"] == ["Boards and Commissions Meetings"]
     assert meetings["archive_name"] == "city's Agenda Center"
     assert any(a.what == "Transcription" for a in town.answers)
