@@ -162,7 +162,7 @@ def run(config: dict, client, data_dir: Path, now: datetime | None = None, tries
                   if item["id"] in known and item["date"] and item["date"] >= since)
     added, created, ambiguous = 0, 0, []
     for collection in minutes:
-        body = body_for(collection["name"], config)
+        body = board_name(store, body_for(collection["name"], config))
         for item in collection["items"]:
             if not item["date"] or item["date"] < since or item["id"] in known:
                 continue
@@ -300,9 +300,9 @@ def posted_elsewhere(store: dict, body: str, date: str, title: str) -> bool:
 
 
 def board_name(store: dict, body: str) -> str:
-    """The board an agenda collection names, as the town's other sources name it: "Planning Board Meeting"
-    ("Planning Board Meeting Agendas") is the Planning Board when the store knows that board and not the
-    other; "Town Meeting" stays Town Meeting."""
+    """The board a collection names, as the town's other sources name it: "Planning Board Meeting"
+    ("Planning Board Meeting Agendas", "Planning Board Meeting Minutes") is the Planning Board when the
+    store knows that board and not the other; "Town Meeting" stays Town Meeting."""
     short = re.sub(r"\s+Meeting$", "", body, flags=re.I)
     if short == body:
         return body

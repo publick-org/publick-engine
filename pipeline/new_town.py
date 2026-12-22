@@ -1692,7 +1692,9 @@ def config_text(town: NewTown, short: bool = False) -> Config:
 
 
 def config_meetings(c: Config, town: NewTown, governing: str, since: date, short: bool,
-                    past_agendas: bool = True) -> None:
+                    past_agendas: bool = True, both_centers: bool = False) -> None:
+    """The meeting readers' tables. both_centers: the Archive Center is read beside an Agenda Center, for the document
+    archive, to fill in what the Agenda Center lacks; a town's site reads the Agenda Center alone."""
     site, place = town.site, town.kind
     base = site["base_url"]
     if "agenda_center" in site:
@@ -1854,8 +1856,9 @@ def config_meetings(c: Config, town: NewTown, governing: str, since: date, short
         config_revize_calendar(c, town, since)
     if "opengov" in site:
         config_opengov(c, town, since)
-    if "archive" in site and not any(k in site for k in ("agenda_center", "civicclerk", "legistar", "primegov", "proudcity",
-                                                         "wordpress", "laserfiche", "revize", "revize_calendar")):
+    instead = ("civicclerk", "legistar", "primegov", "proudcity", "wordpress", "laserfiche", "revize", "revize_calendar",
+               *(() if both_centers else ("agenda_center",)))
+    if "archive" in site and not any(k in site for k in instead):
         agendas = any(civicplus.collection_body(col["name"])[1] == "agendas" for col in site["archive"])
         c.table("archive", "Minutes from the city's Archive Center. Minutes for meetings on or after minutes_since are "
                 "collected" + (", and the agenda collections' agendas on or after agendas_since." if agendas else "."),

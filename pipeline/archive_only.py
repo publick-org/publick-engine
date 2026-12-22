@@ -23,10 +23,11 @@ that source switched off. Such a town has no folder in the network: what the arc
   again every archive_listing.ARCHIVE_ONLY_RELIST_DAYS days (relist_days: the listing pass is what finds its new documents). The
   town's website is its own (website, from the coverage state), else the site its own sources are listed on (a town source's
   listing page on the town's own host, or an Agenda Center's). Only the readers its listed sources name are kept,
-  where they name any. A portal the helper only guessed from the town's name (a CivicClerk, Legistar or PrimeGov
-  name its homepage doesn't link) is dropped for a namesake, whose guess is as much the other's. A site the helper
-  stops at (a browser check, a network block, a platform it doesn't set up), or that leaves no reader, gives no
-  config: NoConfig says why. A Rhode Island town is the exception: every public body there files its meetings with
+  where they name any, and a CivicPlus site's readers (CIVICPLUS) are kept together: they share a host, so a source
+  names one of them whichever holds its documents. A portal the helper only guessed from the town's name (a
+  CivicClerk, Legistar or PrimeGov name its homepage doesn't link) is dropped for a namesake, whose guess is as much
+  the other's. A site the helper stops at (a browser check, a network block, a platform it doesn't set up), or that
+  leaves no reader, gives no config: NoConfig says why. A Rhode Island town is the exception: every public body there files its meetings with
   the state's Open Meetings portal, read by the town's name (pipeline/opengov.py), so the portal alone gives its
   config (from_portal()), and its website isn't read, wherever the portal lists the town's bodies; only a town it
   lists none of is read from its website.
@@ -67,6 +68,9 @@ READERS = {"agenda_center": "agenda_center", "civicplus_calendar": "civicplus", 
            "civicclerk": "civicclerk", "legistar": "legistar", "primegov": "primegov", "proudcity": "proudcity",
            "wordpress": "wordpress", "laserfiche": "laserfiche", "revize": "revize", "revize_calendar": "revize_calendar",
            "civiclive": "civiclive", "archive": "archive", "opengov": "opengov"}
+# The readers of a CivicPlus site, all on the town's own host: a source is named for its host, so it names one of them
+# for whatever the site posts, in its Agenda Center, its Archive Center or on its calendar.
+CIVICPLUS = {"agenda_center", "archive", "civicplus"}
 # A portal the helper guesses from a town's name when its homepage links none: its site key, and how a link to it reads.
 GUESSED = {"civicclerk": lambda f: f"{urlsplit(f['portal_url']).hostname}",
            "legistar": lambda f: f"{f['client']}.legistar.com",
@@ -230,10 +234,12 @@ def website(town: dict) -> str:
 
 
 def _keep_readers(found, town: dict) -> list[str]:
-    """Drop the readers the town's listed sources don't name (where they name any), and, for a namesake, a portal
-    its homepage doesn't link; what was dropped, each with why."""
+    """Drop the readers the town's listed sources don't name (where they name any; one of a CivicPlus site's names them
+    all), and, for a namesake, a portal its homepage doesn't link; what was dropped, each with why."""
     site, dropped = found.site, []
     named = {READERS.get(str(s.get("reader"))) for s in town.get("sources") or [] if s.get("reader")} - {None}
+    if named & CIVICPLUS:
+        named |= CIVICPLUS
     home = (site.get("home") or "").lower()
     for key, link in GUESSED.items():
         if key in site and town.get("namesake") and link(site[key]).lower() not in home:
@@ -350,7 +356,7 @@ def config_text(town: dict, found) -> str:
             official_site=found.url.rstrip("/"))
     since = date.fromisoformat(town["since"])
     governing = nt.governing_body(found) or nt.default_governing_body(found)
-    nt.config_meetings(c, found, governing, since, short=False, past_agendas=False)
+    nt.config_meetings(c, found, governing, since, short=False, past_agendas=False, both_centers=True)
     c.table("storage", prefix=town["prefix"])
     # Its listings read again daily: with no daily run, the listing pass is what finds its new documents.
     c.table("document_archive", since=town["since"], relist_days=ARCHIVE_ONLY_RELIST_DAYS)
