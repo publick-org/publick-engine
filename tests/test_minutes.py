@@ -428,6 +428,24 @@ def test_meeting_in_a_collections_name_is_the_boards_when_only_that_is_known():
     assert fetch_minutes.board_name({}, "Planning Board Meeting") == "Planning Board Meeting"
 
 
+def test_minutes_in_a_collection_named_for_the_boards_meetings_go_with_the_boards_meeting(config, tmp_path):
+    """An Agenda Center's meeting of the Planning Board, and that day's minutes in the Archive Center's "Planning Board
+    Meeting Minutes": one meeting, which has them."""
+    url = "https://www.gloucester-ma.gov/AgendaCenter/ViewFile/Agenda/_09032026-1"
+    held = {"id": "agendacenter-_09032026-1", "source": "agendacenter", "date": "2026-09-03", "body": "Planning Board",
+            "title": "Planning Board", "status": "scheduled", "slug": "2026-09-03-planning-board", "agenda_url": url,
+            "agendas": [], "minutes": [], "listed": True}
+    (tmp_path / "meetings").mkdir()
+    (tmp_path / "meetings" / "meetings.json").write_text(json.dumps({held["id"]: held}))
+    assert "Planning Board - Minutes:" in ARCHIVE_PAGE
+    page = ARCHIVE_PAGE.replace("Planning Board - Minutes:", "Planning Board Meeting Minutes:", 1)
+    item = re.search(r'Planning Board Meeting Minutes:.*?value="1_\d_0_(\d+)"', page, re.S).group(1)
+    fetch_minutes.run(config, archive_client(retitle(page, item, "September 3, 2026")), tmp_path, now=FETCHED_AT)
+    store = load(tmp_path)
+    assert [d["id"] for d in store[held["id"]]["minutes"]] == [item]
+    assert not any(m["body"] == "Planning Board Meeting" for m in store.values())
+
+
 def run_main(monkeypatch, config, data_dir):
     monkeypatch.setattr(fetch_minutes, "load_config", lambda town: config)
     monkeypatch.setattr(sys, "argv", ["fetch_minutes", "--data", str(data_dir)])

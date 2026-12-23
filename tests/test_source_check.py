@@ -87,6 +87,27 @@ def test_readers_name_sources_as_the_archive_does():
     assert found["town/minutes/www.example.gov"]["platform"] == "CivicPlus"
 
 
+@pytest.mark.parametrize("readers", [["agenda_center", "archive", "civicplus_calendar"],
+                                     ["archive", "civicplus_calendar", "agenda_center"]])
+def test_readers_on_one_host_leave_its_sources_to_the_one_that_listed_documents(readers):
+    """A CivicPlus site's Archive Center and calendar are found beside its Agenda Center, on the same host, and list
+    no documents in the check: the sources are the Agenda Center's."""
+    fields = {"readers": readers, "reader_urls": dict.fromkeys(readers, SITE)}
+    found = by_source(sc.observations(check(**fields, reader_docs={"agenda_center": docs(agendas=30, minutes=12)}),
+                                      None, AT))
+    assert {sid: (o["reader"], o["docs_found"]) for sid, o in found.items()} == {
+        "town/agendas/www.example.gov": ("agenda_center", 30), "town/minutes/www.example.gov": ("agenda_center", 12)}
+    # A refusal elsewhere on the host doesn't take them either.
+    refused = [{"host": "www.example.gov", "code": "network_block", "url": SITE + "/Calendar.aspx"}]
+    found = by_source(sc.observations(check(**fields, refused=refused,
+                                            reader_docs={"agenda_center": docs(agendas=30, minutes=12)}), None, AT))
+    assert {o["result"] for o in found.values()} == {"readable"}
+    # An Agenda Center with agendas alone leaves the minutes to the Archive Center.
+    found = by_source(sc.observations(check(**fields, reader_docs={"agenda_center": docs(agendas=30)}), None, AT))
+    assert {sid: o["reader"] for sid, o in found.items()} == {
+        "town/agendas/www.example.gov": "agenda_center", "town/minutes/www.example.gov": "archive"}
+
+
 def test_a_reader_set_by_hand_is_named_so():
     [o, _] = sc.observations(check(readers=["revize"], reader_urls={"revize": SITE}), None, AT)
     assert o["reader"] == "by hand" and o["reader_exists"] is True and o["source"].endswith("/www.example.gov")

@@ -4,6 +4,7 @@ helper's reading of a website."""
 import json
 import tomllib
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -175,12 +176,37 @@ def test_a_since_other_than_the_networks_is_written(network):  # noqa: F811
         "since": "2024-07-01", "relist_days": archive_listing.ARCHIVE_ONLY_RELIST_DAYS}
 
 
-def test_only_the_readers_its_sources_name_are_kept(network):  # noqa: F811
+@pytest.mark.parametrize("reader", ["agenda_center", "archive", "civicplus_calendar"])
+def test_a_source_that_names_one_of_a_civicplus_sites_readers_keeps_them_all(network, reader):  # noqa: F811
+    """The Agenda Center, the Archive Center and the calendar are on one host, and a source is named for its host: it
+    names one of them, and the documents may be in another."""
     town = {**beverly_entry(), "sources": [{"id": "town/agendas/www.beverlyma.gov", "status": "opening",
-                                            "reader": "civicplus_calendar"}]}
-    found = archive_only.detect(town, FakeClient(city_pages()), network, today=TODAY)
+                                            "reader": reader}]}
+    pages = [*city_pages(), (r"/Archive\.aspx$", saved("civicplus_archive_index.html"))]
+    found = archive_only.detect(town, FakeClient(pages), network, today=TODAY)
     config = tomllib.loads(archive_only.config_text(town, found))
-    assert "agenda_center" not in config["meetings"] and config["meetings"]["civicplus"]["calendars"]
+    assert config["meetings"]["agenda_center"]["since"] == "2025-01-01"
+    assert config["meetings"]["civicplus"]["calendars"]
+    # The Archive Center is read beside the Agenda Center, for what that one lacks.
+    assert config["archive"]["index"] == "Archive.aspx" and config["archive"]["minutes_since"] == "2025-01-01"
+    # A town's site reads the Agenda Center alone.
+    c = new_town.Config({})
+    new_town.config_meetings(c, found, "City Council", TODAY, short=False)
+    assert "archive" not in tomllib.loads("\n".join(c.lines))
+
+
+def test_a_portal_no_source_names_is_dropped_beside_a_civicplus_site():
+    found = SimpleNamespace(site={"agenda_center": {}, "archive": {}, "civicclerk": {}})
+    dropped = archive_only._keep_readers(found, {"sources": [{"reader": "agenda_center"}]})
+    assert sorted(found.site) == ["agenda_center", "archive"]
+    assert dropped == ["civicclerk: no listed source names it"]
+
+
+def test_only_the_readers_its_sources_name_are_kept(network):  # noqa: F811
+    town = {**beverly_entry(), "sources": [{"id": "town/agendas/civicclerk", "status": "opening",
+                                            "reader": "civicclerk"}]}
+    with pytest.raises(archive_only.NoConfig, match="agenda_center: no listed source names it"):
+        archive_only.detect(town, FakeClient(city_pages()), network, today=TODAY)
     # Sources that name no reader keep what the helper found.
     town = {**beverly_entry(), "sources": [{"id": "town/agendas/www.beverlyma.gov", "status": "opening"}]}
     found = archive_only.detect(town, FakeClient(city_pages()), network, today=TODAY)

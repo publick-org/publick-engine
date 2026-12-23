@@ -41,7 +41,9 @@ source, at, check, result: readable | refused | error, code, host, website, plat
 reader_exists, listing_url, docs_found, newest, cause}. A source is named as the archive names it
 (pipeline/document_archive.py vendor_of()): its scope, its kind, and the reader's vendor where the reader has one,
 else the host its documents are on. The rules from a town's check to its sources:
-- each reader the helper found gives a source for each kind it lists (both, where it can't tell);
+- each reader the helper found gives a source for each kind it lists (both, where it can't tell); where several
+  give the same source (a CivicPlus site's Agenda Center, Archive Center and calendar are on one host), it names
+  one that listed documents over one that listed none;
 - with no reader, the listing read gives a source for each kind it has dated documents of, at their host (named as
   the archive names a source on a vendor's host); a listing with no dated documents, or no listing, gives nothing:
   this check never says nothing is posted ("none"), since a page of boards, documents it can't date, or a list a
@@ -920,6 +922,8 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
     def refusal_on(host: str) -> dict | None:
         return next((r for r in refusals if r.get("host") == host), None)
 
+    listed: set[str] = set()  # the sources a reader listed documents of
+
     def readers() -> None:
         for key in check.get("readers") or []:
             reader = READERS[key]
@@ -935,8 +939,13 @@ def observations(check: dict, previous: dict | None, at: str, engine: str | None
                           "reader_exists": True, "listing_url": url, "vendor": vendor_group(host)}
                 if docs and docs.get(f"all_{kind}"):
                     # It listed documents: readable, whatever else on the host refused.
+                    listed.add(sid)
                     add(sid, result="readable", host=host, docs_found=docs.get(kind),
                         newest=docs.get(f"newest_{kind}"), cause=_cause(old.get(sid), reader, engine), **fields)
+                elif sid in listed:
+                    # Another reader on the same host listed this source's documents (a CivicPlus site's Agenda
+                    # Center, beside its Archive Center and calendar): the source stays that reader's.
+                    continue
                 elif r := refusal_on(host) or refusal_on(_host(url)):
                     add(sid, result="refused", code=r["code"], host=r["host"], **fields)
                 elif partial:
