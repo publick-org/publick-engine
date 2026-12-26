@@ -226,6 +226,9 @@ def _write_decisions(db: sqlite3.Connection, decisions: dict[str, Path | None], 
 
 def _finish(db: sqlite3.Connection, about: dict) -> dict:
     """Index, describe and compact the file; gives its meta."""
+    # The journal is held in memory (_create), and VACUUM would copy the whole file into it. Nothing is rolled back
+    # from here on: a build that fails leaves only the .part file, which is never read.
+    db.execute("PRAGMA journal_mode = OFF")
     db.execute("INSERT INTO fulltext (fulltext) VALUES ('rebuild')")
     db.execute("INSERT INTO fulltext (fulltext) VALUES ('optimize')")
     db.execute("CREATE INDEX entries_text ON entries (text_id)")
