@@ -133,6 +133,26 @@ def test_damaged_town_file_is_rolled_back_and_named(two_towns):
     assert rows(folder / "base.sqlite", "SELECT slug FROM towns") == [("alpha-ma",)]
 
 
+def test_files_are_finished_with_the_journal_off(two_towns, monkeypatch):
+    # With the journal on, VACUUM and the full-text index's optimize keep a copy of what they replace in memory.
+    folder, files = two_towns
+    seen, finish = [], ss._finish
+
+    def traced(db, about):
+        ran = []
+        db.set_trace_callback(ran.append)
+        about = finish(db, about)
+        db.set_trace_callback(None)
+        seen.append((about["kind"], ran[0], "VACUUM" in ran, db.execute("PRAGMA journal_mode").fetchone()[0]))
+        return about
+
+    monkeypatch.setattr(ss, "_finish", traced)
+    _, manifest = ss.build_base(folder / "base.sqlite", "ma", files, [], decisions={"alpha-ma": None})
+    ss.build_delta(folder / "delta.sqlite", "ma", manifest, files, [], decisions={"alpha-ma": None})
+    assert seen == [(kind, "PRAGMA journal_mode = OFF", True, "off") for kind in ("base", "delta")]
+    assert rows(folder / "base.sqlite", "PRAGMA integrity_check") == [("ok",)]
+
+
 def test_previous_delta_carries_towns_not_given(two_towns):
     folder, files = two_towns
     _, manifest = ss.build_base(folder / "base.sqlite", "ma", files, [])
