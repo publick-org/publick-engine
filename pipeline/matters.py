@@ -3,11 +3,12 @@
 A matter is one proposal, application, case or question a board acts on, possibly over many meetings and several
 boards: a permit, an appointment, a budget transfer, a zoning change. The record keeps, for each matter, its numbers,
 title and place, and a list of dated events (filed, referred, scheduled, continued, recommended, approved, failed,
-withdrawn, ...), each backed by a short quote copied from a town document. A matter's status is never the model's
-word: it's worked out from its events (status()), the latest approved, decision_adopted, failed, withdrawn,
-abandoned or superseded event by the event's own date, else pending. Documents reach the record out of order (minutes
-are posted weeks after their meeting, some months after), so a late-arriving event dated before the outcome doesn't
-change it.
+withdrawn, closed, ...), each backed by a short quote copied from a town document. A matter's status is never the
+model's word: it's worked out from its events (status()), the latest approved, decision_adopted, failed, withdrawn,
+closed, abandoned or superseded event by the event's own date, else pending. "closed" is a matter the deciding body
+ended without approving or denying it: placed on file, or settled by a penalty; filed or referred again later, it's
+pending again. Documents reach the record out of order (minutes are posted weeks after their meeting, some months
+after), so a late-arriving event dated before the outcome doesn't change it.
 
 The model reads the town's agendas and minutes, a week of meetings at a time, with the record so far, and answers with
 events (SYSTEM, SCHEMA: structured outputs). Each event is checked in code before it's kept (check_event()): its
@@ -27,6 +28,11 @@ board set differently, and the town's own decisions, as each minutes' summary re
 has no event for, or reads differently. Up to RELOOK_PER_RUN flagged
 matters are looked at again, one request each (RELOOK_SYSTEM), with passages of their documents; a change is kept
 only when its quote is found in the document it cites, and is added as an event of its own.
+
+The prompt's first version had no "closed": it kept a matter placed on file as an "other" event, which left the matter
+pending. Each run gives those events their outcome from their own notes (close_filed()), with no request. A run also
+counts the matters still pending though their latest minutes record a vote (pending_after_vote()), and warns when
+they're more than PENDING_VOTE_SHARE of the record: a town that ends its business in words the outcomes don't cover.
 
 Which documents, and when
 -------------------------
@@ -184,6 +190,10 @@ RELOOK_CHARS = 16_000
 WEIGHT = {"vote": 3, "decision_disagrees": 3, "vote_no_outcome": 2, "ending_words": 2, "superseded_words": 2,
           "next_conflict": 2, "stale_named": 1}
 
+# The share of a record's matters pending after a vote (pending_after_vote()) that gets a warning, once the record has
+# enough matters for a share to mean something.
+PENDING_VOTE_SHARE, PENDING_VOTE_MATTERS = 0.1, 50
+
 FOLDER = "matters"
 # In data/matters/: nothing in the folder is committed, this file included.
 GITIGNORE = "*\n"
@@ -193,16 +203,21 @@ SPLIT = "split"
 NO_ROOM = "no room"
 
 # The prompts' versions, kept with each event and run (tests/test_prompt_versions.py pins their words).
-VERSION = 1
-RELOOK_VERSION = 1
+VERSION = 2
+RELOOK_VERSION = 2
+# The first version whose actions include "closed" (close_filed()).
+CLOSED_VERSION = 2
 
-FINAL = ("approved", "decision_adopted", "failed", "withdrawn")
+FINAL = ("approved", "decision_adopted", "failed", "withdrawn", "closed")
 # Outcomes only a second look gives: a matter dropped without a vote, or an outcome a later decision undid.
 RELOOK_FINAL = ("abandoned", "superseded")
+# What puts a closed matter before a board again (status_event()).
+REOPENS = ("filed", "referred")
 ACTIONS = ("filed", "referred", "scheduled", "hearing_scheduled", "hearing_opened", "continued", "discussed",
            "recommended", "recommended_against", *FINAL, "other")
 STATUS_WORDS = {"approved": "approved", "decision_adopted": "approved (decision adopted)", "failed": "voted down",
-                "withdrawn": "withdrawn", "abandoned": "abandoned", "superseded": "superseded"}
+                "withdrawn": "withdrawn", "closed": "closed", "abandoned": "abandoned",
+                "superseded": "superseded"}
 
 # ---- The prompts ----------------------------------------------------------------------------------------------------
 
@@ -238,9 +253,10 @@ Actions (choose one per event):
 - decision_adopted: the deciding body adopted the written decision for something already approved
 - failed: the deciding body voted it down or denied it
 - withdrawn: withdrawn by the applicant or sponsor, or the body voted to accept or allow a withdrawal
+- closed: the deciding body ended the matter without approving or denying it: placed it on file, took no action on it for good, settled a violation with a penalty or a finding, or chose someone or something else; say which in "note"
 - other: anything else that matters to its status (tabled, remanded, appealed); say what in "note"
 
-A vote's result is what the record says, not what the motion asked: a roll call with more opposed than in favor, "the motion fails" or "motion failed" is "failed", whatever the motion proposed. A vote "to accept the withdrawal" is "withdrawn". A committee's vote is "recommended" or "recommended_against", not "approved", unless the committee itself is the deciding body for that matter.
+A vote's result is what the record says, not what the motion asked: a roll call with more opposed than in favor, "the motion fails" or "motion failed" is "failed", whatever the motion proposed. A vote "to accept the withdrawal" is "withdrawn". A committee's vote is "recommended" or "recommended_against", not "approved", unless the committee itself is the deciding body for that matter. A committee's vote to recommend placing a petition or proposal on file is "recommended_against"; its vote to recommend placing a report or an update on file is "other". The matter is "closed" when the deciding body places it on file, or accepts the committee's recommendation to. Placing only a letter or a report about a proposal on file doesn't close the proposal. An appointment that goes to someone else is "closed" for the person not chosen, not "approved".
 
 Answer with the events, each in this shape:
 
@@ -289,6 +305,7 @@ How status works in the record:
 - approved: a board with the power to decide it voted yes, granted it, adopted it, or accepted it (including approval by proclamation, by a vote reported in a later report, or at town meeting).
 - failed: voted down or denied.
 - withdrawn: the applicant or sponsor withdrew it.
+- closed: the board with the power to decide it ended it without approving or denying it: placed it on file, settled a violation with a penalty or a finding, or chose someone or something else. Placing only a letter or a report about a proposal on file doesn't close the proposal, and a committee's recommendation to place it on file isn't final.
 - abandoned: the town or sponsor dropped it without a vote (for example, agreed to spend nothing more on it, or took it apart).
 - superseded: an outcome that a later decision replaced or undid (rescinded, reconsidered and reversed, an appointee who declined or resigned and was replaced).
 - pending: none of the above has happened yet.
@@ -301,7 +318,7 @@ Be careful:
 - Next date: the date of the next meeting where the matter is due, as the latest passage sets it. If the record's next date is the one set by another board that the passages show will take it up earlier, give that earlier date.
 
 Answer in this shape:
-{"status": "approved|failed|withdrawn|abandoned|superseded|pending",
+{"status": "approved|failed|withdrawn|closed|abandoned|superseded|pending",
  "status_changed": true or false,
  "date": "YYYY-MM-DD of the outcome, or empty",
  "passage": "the label (P1, P2, ...) of the passage that shows it",
@@ -310,7 +327,7 @@ Answer in this shape:
  "next_changed": true or false,
  "reason": "one sentence"}"""
 
-RELOOK_STATUSES = ("approved", "failed", "withdrawn", "abandoned", "superseded", "pending")
+RELOOK_STATUSES = ("approved", "failed", "withdrawn", "closed", "abandoned", "superseded", "pending")
 RELOOK_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -320,8 +337,8 @@ RELOOK_SCHEMA = {
                    "next_changed": {"type": "boolean"}, "reason": _TEXT},
 }
 # A second look's answer, as the event it adds.
-RELOOK_ACTION = {"approved": "approved", "failed": "failed", "withdrawn": "withdrawn", "abandoned": "abandoned",
-                 "superseded": "superseded"}
+RELOOK_ACTION = {"approved": "approved", "failed": "failed", "withdrawn": "withdrawn", "closed": "closed",
+                 "abandoned": "abandoned", "superseded": "superseded"}
 
 DOCUMENT_OPEN, DOCUMENT_CLOSE = summarize.DOCUMENT_OPEN, summarize.DOCUMENT_CLOSE
 
@@ -427,14 +444,75 @@ def person_names(title: str) -> set[str]:
 
 def status_event(matter: dict) -> dict | None:
     """The event that decides a matter's status: its latest outcome by the event's own date, the later-kept of two on
-    one day. Events are kept in date order, those of a day in the order they were kept."""
-    outcomes = [(e["date"], i, e) for i, e in enumerate(matter["events"]) if e["action"] in FINAL + RELOOK_FINAL]
-    return max(outcomes, key=lambda t: (t[0], t[1]))[2] if outcomes else None
+    one day. Events are kept in date order, those of a day in the order they were kept. "closed" alone is weaker, for
+    a board also files what follows a decision, and a petition placed on file can come back: it doesn't replace a
+    decision made since the matter was last filed or referred, and a later filing or referral undoes it."""
+    outcome, back = None, ""
+    for event in sorted(matter["events"], key=lambda e: e["date"]):
+        if event["action"] in REOPENS:
+            back = event["date"]
+            if outcome and outcome["action"] == "closed" and back > outcome["date"]:
+                outcome = None
+        elif event["action"] == "closed":
+            if not outcome or outcome["action"] in ("closed", "superseded") or back > outcome["date"]:
+                outcome = event
+        elif event["action"] in FINAL + RELOOK_FINAL:
+            outcome = event
+    return outcome
 
 
 def status(matter: dict) -> str:
     event = status_event(matter)
     return event["action"] if event else "pending"
+
+
+def latest_minutes(matter: dict) -> dict | None:
+    """The matter's latest event read from minutes, which show what was done (an agenda only lists)."""
+    return next((e for e in reversed(matter["events"]) if e["kind"] == "minutes"), None)
+
+
+# A note that says something was placed on file; and one that says it was the matter itself, or a report on it that
+# the board accepted, where no vote shows the board acted.
+ON_FILE = re.compile(r"\b(plac(ed|ing|e)|put)\b[^;.]*\bon file\b", re.I)
+ITSELF = re.compile(r"(^|; *)placed on file|\b(petition|order|item|application|request)\b[^;.]*\bon file\b"
+                    r"|\breport accepted\b", re.I)
+# "Filed" alone can also mean submitted, so it counts only with a vote, or with no action taken.
+FILED = re.compile(r"\bfiled\b|\bto file the (petition|order|item|application|request)\b", re.I)
+NO_ACTION = re.compile(r"\bno action\b", re.I)
+# Words of a step on the way (a committee's recommendation, a hearing still to come), of a motion that didn't carry,
+# or of a condition to meet, whatever else was filed.
+NOT_ENDED = re.compile(r"\b(recommend\w*|held|hold|refer(red|ral|s)?|tabled?|postpon\w*|continu\w*|advertis\w*|to be|not|"
+                       r"fail\w*|defeat\w*|den(y|ied)|reject\w*|withdr\w*|pending|until|must|shall|will|before)\b", re.I)
+
+
+def close_filed(record: dict) -> list[str]:
+    """Give a matter placed on file its outcome, where the prompt had none to give (before CLOSED_VERSION): its latest
+    minutes' "other" event becomes "closed" if its note says so. The matters closed. Run again, it changes nothing.
+    One ended another way (by a penalty) keeps its event, counted by pending_after_vote()."""
+    closed = []
+    for matter in record["matters"].values():
+        event = latest_minutes(matter)
+        if (not event or status(matter) != "pending" or event["action"] != "other"
+                or event.get("version", 1) >= CLOSED_VERSION):
+            continue
+        note = event["note"]
+        filed = ((ON_FILE.search(note) and (event["vote"] or ITSELF.search(note)))
+                 or (FILED.search(note) and (event["vote"] or NO_ACTION.search(note))))
+        if filed and not NOT_ENDED.search(NO_ACTION.sub("", note)):
+            event.update(action="closed", was="other")
+            closed.append(matter["id"])
+    return closed
+
+
+def pending_after_vote(record: dict) -> list[str]:
+    """The matters still pending though their latest minutes record a vote that isn't a step on the way (a referral, a
+    recommendation, a continuance): many of them say the record is missing an outcome."""
+    found = []
+    for matter in record["matters"].values():
+        event = latest_minutes(matter)
+        if event and event["vote"] and event["action"] in ("other", "discussed") and status(matter) == "pending":
+            found.append(matter["id"])
+    return found
 
 
 def last_date(matter: dict) -> str:
@@ -1266,7 +1344,7 @@ class Run:
         self.warnings: list[str] = []
         self.log = {"run": self.name, "started_at": now.isoformat(timespec="seconds"), "model": MODEL,
                     "version": VERSION, "relook_version": RELOOK_VERSION, "calls": [], "dropped": [], "flags": [],
-                    "relooks": [], "set_aside": [], "unread": [], "splits": []}
+                    "relooks": [], "set_aside": [], "unread": [], "splits": [], "closed": []}
         self.documents: Documents | None = None
         self.cost_log = None
         self.catchup_before = None
@@ -1543,9 +1621,19 @@ class Run:
             if what.get("out_of_credit"):
                 break
 
+    def check_pending(self) -> None:
+        """The matters pending after a vote, in the run's log; a warning, on a run that read documents, when they're
+        more of the record than PENDING_VOTE_SHARE."""
+        found, total = pending_after_vote(self.record), len(self.record["matters"])
+        self.log["pending_after_vote"] = found
+        if self.read and total >= PENDING_VOTE_MATTERS and len(found) > PENDING_VOTE_SHARE * total:
+            self.warnings.append(f"{len(found)} of {total} matters are pending though their latest minutes record a "
+                                 "vote: the record may be missing an outcome this town uses")
+
     def summary(self) -> dict:
         """What the run did, for its log: counts, never costs."""
         calls = self.log["calls"]
+        pending = len(pending_after_vote(self.record))
         out = {"mode": self.log.get("mode"), "phase": self.log.get("phase"), "waiting": self.log.get("waiting", 0),
                "requests": len(calls), "documents_read": len(self.read),
                "events_kept": sum(c.get("kept", 0) for c in calls),
@@ -1553,6 +1641,7 @@ class Run:
                "splits": len(self.log["splits"]), "set_aside": len(self.log["set_aside"]),
                "flags": len(self.log["flags"]), "second_looks": len(self.log["relooks"]),
                "changed": sum(bool(r.get("changed")) for r in self.log["relooks"]),
+               "closed_on_file": len(self.log["closed"]), "pending_after_vote": pending,
                "matters": len(self.record["matters"]), "stopped": self.log.get("stopped")}
         if self.warnings:
             out["warnings"] = self.warnings
@@ -1563,8 +1652,10 @@ class Run:
         self.documents = Documents(self.config, self.data_dir, self.since, self.now.date(), self.record["documents"],
                                    self.fetch)
         try:
+            self.log["closed"] = close_filed(self.record)
             self.read_documents()
             self.look_again()
+            self.check_pending()
             self.save()
         finally:
             if self.cost_log is not None:

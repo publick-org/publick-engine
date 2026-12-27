@@ -539,6 +539,169 @@ def test_the_status_is_the_latest_outcome_by_the_events_own_date():
     assert matters.status({"events": [ev("2026-01-01", "recommended")]}) == "pending"
 
 
+def test_a_matter_the_board_closed_is_not_pending(tmp_path):
+    town = Town(tmp_path)
+    text = "Petition of Pat Lee request a crosswalk on Elm St.: recommend Petition be placed on file. Accepted 11-0."
+    town.add("2026-05-13", "minutes", doc_text(text))
+
+    def answer(request):
+        (d,) = documents_in(request["messages"][0]["content"])
+        return {"events": [event(d, "new:walk", "closed", "recommend Petition be placed on file", vote="11-0",
+                                 title="Crosswalk on Elm St.", note="Petition placed on file")]}
+
+    result = run(matters_config(), tmp_path, FakeClient(answer), NOW, env=CAPS)
+    matter = saved(tmp_path, matters.RECORD)["matters"]["M0001"]
+    assert matters.status(matter) == "closed" and "status: closed 2026-05-13" in matters.render(matter)
+    # Nothing to correct: the prompt that has "closed" gave the event its action.
+    assert result["closed_on_file"] == 0 and result["pending_after_vote"] == 0
+
+
+def past(note, action="other", kind="minutes", vote="", day="2026-03-10", version=1) -> dict:
+    """An event of an earlier run, as the record keeps it."""
+    return {"date": day, "board": "City Council", "doc": "a" * 64, "kind": kind, "action": action, "vote": vote,
+            "next_date": "", "next_board": "", "note": note, "quote": "a few words", "run": "r", "version": version}
+
+
+def past_record(*histories) -> dict:
+    return {"matters": {f"M{n:04d}": {"id": f"M{n:04d}", "title": f"Item {n}", "numbers": [], "place": "",
+                                      "events": events} for n, events in enumerate(histories, 1)}}
+
+
+@pytest.mark.parametrize("note, vote", [
+    ("Petition placed on file", ""),
+    ("Report accepted; petition placed on file", "11-0"),
+    ("Committee report to place order on file accepted", "11-0"),
+    ("Item filed", "3-0"),
+    ("Application filed with no action taken", ""),
+    ("Report accepted; communication placed on file", ""),
+    ("Voted to file the item", "7-0"),
+])
+def test_an_earlier_event_that_placed_a_matter_on_file_closes_it(note, vote):
+    record = past_record([past("", "referred", day="2026-02-10"), past(note, vote=vote)])
+    assert matters.close_filed(record) == ["M0001"]
+    event = record["matters"]["M0001"]["events"][-1]
+    assert matters.status(record["matters"]["M0001"]) == "closed" and event["was"] == "other"
+    # Run again, it changes nothing.
+    assert matters.close_filed(record) == []
+
+
+@pytest.mark.parametrize("events", [
+    # A committee's recommendation, or an item put off.
+    [past("Committee recommended placing on file", vote="3-0")],
+    [past("Placed on file item held", vote="3-0")],
+    # A letter about it was filed; the ordinance goes on.
+    [past("Voted to advertise ordinance; communication placed on file", vote="10-0")],
+    [past("Letter of support placed on file")],
+    # A motion that didn't carry, or a condition to meet.
+    [past("Motion to place on file defeated", vote="3-6")],
+    [past("As-built plan must be placed on file", vote="5-0")],
+    [past("Placed on file pending legal opinion", vote="5-0")],
+    # Submitted, not ended.
+    [past("Notice of intent filed; site visit planned")],
+    [past("Application filed")],
+    # An agenda shows no outcome.
+    [past("Petition placed on file", kind="agenda")],
+    # Taken up again since.
+    [past("Petition placed on file"), past("", "referred", day="2026-04-14", vote="11-0")],
+    # Decided already, or read by a prompt that has "closed" and didn't choose it.
+    [past("", "approved", day="2026-02-10"), past("Report placed on file")],
+    [past("Petition placed on file", version=matters.CLOSED_VERSION)],
+])
+def test_an_event_that_didnt_end_the_matter_closes_nothing(events):
+    record = past_record(events)
+    before = json.dumps(record)
+    assert matters.close_filed(record) == [] and json.dumps(record) == before
+
+
+def test_a_closed_matter_referred_again_is_pending_again():
+    matter = past_record([past("Petition placed on file", "closed")])["matters"]["M0001"]
+    # Listed again, or a referral from before: still closed.
+    matters.add_event(matter, past("", "scheduled", kind="agenda", day="2026-04-01"))
+    matters.add_event(matter, past("", "referred", day="2026-02-10"))
+    assert matters.status(matter) == "closed"
+    matters.add_event(matter, past("", "referred", day="2026-04-14"))
+    assert matters.status(matter) == "pending"
+    matters.add_event(matter, past("", "approved", day="2026-05-12"))
+    assert matters.status(matter) == "approved"
+
+
+def test_filing_what_follows_a_decision_doesnt_replace_it():
+    matter = past_record([past("", "approved"), past("Report placed on file", "closed", day="2026-04-14")])["matters"]["M0001"]
+    assert matters.status(matter) == "approved"
+    matters.add_event(matter, past("", "referred", day="2026-05-12"))
+    assert matters.status(matter) == "approved"
+    # Taken up again and then closed, or a decision undone: the filing is its outcome.
+    matters.add_event(matter, past("Placed on file", "closed", day="2026-06-02"))
+    assert matters.status(matter) == "closed"
+    matter = past_record([past("", "superseded"), past("Placed on file", "closed", day="2026-04-14")])["matters"]["M0001"]
+    assert matters.status(matter) == "closed"
+
+
+def test_the_record_is_corrected_on_a_run_that_reads_nothing(tmp_path):
+    town = Town(tmp_path)
+    town.add("2026-05-13", "minutes", doc_text("Petition of Pat Lee: placed on file."))
+
+    def answer(request):
+        (d,) = documents_in(request["messages"][0]["content"])
+        return {"events": [event(d, "new:walk", "other", "Petition of Pat Lee: placed on file.", title="Crosswalk",
+                                 note="Petition placed on file")]}
+
+    run(matters_config(), tmp_path, FakeClient(answer), NOW, env=CAPS)
+    path = tmp_path / matters.FOLDER / matters.RECORD
+    record = json.loads(path.read_text())
+    record["matters"]["M0001"]["events"][0]["version"] = 1
+    path.write_text(json.dumps(record))
+    client = FakeClient()
+    result = run(matters_config(), tmp_path, client, NOW + timedelta(days=1), env=CAPS)
+    assert client.requests == [] and result["closed_on_file"] == 1
+    assert matters.status(saved(tmp_path, matters.RECORD)["matters"]["M0001"]) == "closed"
+
+
+def test_matters_pending_after_a_vote_are_counted():
+    record = past_record(
+        [past("Violation found; three-day suspension", vote="2-0")],
+        [past("Discussed", "discussed", vote="5-0")],
+        # Steps on the way, a decided matter, and one with no vote.
+        [past("", "referred", vote="11-0")], [past("", "recommended", vote="3-0")],
+        [past("", "approved", vote="9-0")], [past("Tabled")],
+        # Its latest minutes have no vote, whatever an agenda since then lists.
+        [past("", vote="2-0", day="2026-02-01"), past("Update given")],
+        [past("Straw poll", vote="7-2"), past("", "scheduled", kind="agenda", day="2026-04-01")])
+    assert matters.pending_after_vote(record) == ["M0001", "M0002", "M0008"]
+
+
+@pytest.mark.parametrize("voted, warned", [(5, False), (6, True)])
+def test_a_record_with_many_matters_pending_after_a_vote_gets_a_warning(tmp_path, voted, warned):
+    town = Town(tmp_path)
+    lines = [f"Item {n} was taken up by the board." for n in range(1, 51)]
+    town.add("2026-05-13", "minutes", doc_text(*lines))
+
+    def answer(request):
+        if request["system"] != matters.SYSTEM:
+            return {"status": "pending", "status_changed": False, "date": "", "passage": "", "quote": "",
+                    "next_date": "", "next_changed": False, "reason": "As recorded."}
+        (d,) = documents_in(request["messages"][0]["content"])
+        return {"events": [event(d, f"new:{n}", "other", lines[n - 1], title=f"Item {n}",
+                                 vote="5-0" if n <= voted else "") for n in range(1, 51)]}
+
+    result = run(matters_config(), tmp_path, FakeClient(answer), NOW, env=CAPS)
+    assert result["pending_after_vote"] == voted
+    assert any("may be missing an outcome" in w for w in result.get("warnings", [])) == warned
+    # A day later nothing is read, so nothing is warned of again.
+    later = run(matters_config(), tmp_path, FakeClient(), NOW + timedelta(days=1), env=CAPS)
+    assert later["pending_after_vote"] == voted and "warnings" not in later
+
+
+def test_a_second_look_can_close_a_matter():
+    matter = past_record([past("Suspension", vote="2-0", day="2026-05-13")])["matters"]["M0001"]
+    documents = SimpleNamespace(docs={"a" * 64: {"date": "2026-05-13", "board": "License Board", "kind": "minutes"}},
+                                text=lambda sha: doc_text("The board voted 2-0 to issue a five-day suspension."))
+    answer = {"status": "closed", "passage": "P1", "quote": "voted 2-0 to issue a five-day suspension",
+              "date": "2026-05-13", "next_date": "", "next_changed": False, "reason": "A penalty settled it."}
+    change, added = matters.apply_relook(matter, answer, {"P1": "a" * 64}, documents, "run", "2026-01-01")
+    assert change["changed"] and added["action"] == "closed" and matters.status(matter) == "closed"
+
+
 def test_new_matters_and_events_across_requests(tmp_path):
     town = Town(tmp_path)
     town.add("2026-05-04", "agenda", doc_text("Item 3. Order CC2026-014 Fire lanes on Rackliffe Street, public hearing."))
