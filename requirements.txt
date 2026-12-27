@@ -8,9 +8,9 @@ annotated-types==0.8.0 \
     --hash=sha256:13b2beaad985e05e2d6407ee4c4f35590b11f8d693a258a561055cac8f64cab7 \
     --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
     # via pydantic
-anthropic==2.22.0 \
-    --hash=sha256:0c32bd48c16284937c6965780c13ae0a4116e87c68edb91fe95aad726135d062 \
-    --hash=sha256:333df25d6a10e8aae62fd132ebe2571b2eba141cd13d451c588e2743d60031c4
+anthropic==2.25.0 \
+    --hash=sha256:59470fb899e8312fccb0b63314d97787f8b5ac2b2298cf4c8c21afd29a010f2e \
+    --hash=sha256:9e0c638dd9a94676220197762e23d85757c2e176e58100b8a3d46d1e99dcd6b5
     # via -r requirements.in
 anyio==4.16.0 \
     --hash=sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb \
@@ -22,13 +22,13 @@ babel==2.19.0 \
     --hash=sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b \
     --hash=sha256:fddd2cbbbac7c299af3c2880be23609c331bd94f0912baca6cb0abfe054dfc27
     # via -r requirements.in
-boto3==1.45.2 \
-    --hash=sha256:a9d1eca32d65f654be98d89f4713c402ae663dd0687b229e4ac98b0de9ce1106 \
-    --hash=sha256:d657bb4ad994863fe4887b0be689d1c68f269d8c5794a5c18dca8994eca1b350
+boto3==1.45.8 \
+    --hash=sha256:0e86307c47e7306b8625554d3c611e5a13024864c7bca670dd25211f20977b22 \
+    --hash=sha256:a431015e3ceb770c82c8742c43ab0371045576f36931ed9701698602d20dd974
     # via -r requirements.in
-botocore==1.45.5 \
-    --hash=sha256:61c8dfd2c779b772305c3abb41f070424215eec602fb6ef2449ae5843982c3e4 \
-    --hash=sha256:7f9ce313e76d13cd78b6f32ad4de12e8e4e9d025f31c29df97dfd12ee688bda9
+botocore==1.45.8 \
+    --hash=sha256:5f17347946d1d13293c2ffba1b8c3ea614adf7a1e55f15190db1325527f05464 \
+    --hash=sha256:af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6
     # via
     #   boto3
     #   s3transfer
@@ -1033,9 +1033,9 @@ pydantic-core==2.50.5 \
     --hash=sha256:fa66340c6d3e08a276803812e7665312dfc75dd24eedfa8e09f18a0f8e3e0e8f \
     --hash=sha256:feb8c87dbc4684777ddafbf37c922d9e2748272ba61e362ebf85db73ebda6234
     # via pydantic
-pypdf==7.4.1 \
-    --hash=sha256:0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a \
-    --hash=sha256:b4bea2fabd23f45eb2857fa96260314b8303e65d9d2e616b73f7ab81147724b8
+pypdf==7.4.2 \
+    --hash=sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7 \
+    --hash=sha256:f1051628b0743fbbb547b7d2a2cfac8a66dafd038605502b8a0f5fd815ce9f59
     # via -r requirements.in
 pypdfium2==5.15.2 \
     --hash=sha256:0185193bbdf0cc39f0bf31954c25f12edb81048bcb628ea4fc3dccf8d2ce2aef \
