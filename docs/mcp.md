@@ -22,7 +22,7 @@ about the questions it is asked. The towns come from the network's sitemap index
 | `get_meeting(town, meeting)` | One meeting whole: agenda and minutes, each with the town's document, the saved copy, and its summary and decisions; its recording, with its length, machine transcript, and summary, whose decisions each have their moment in it; and every recording of the meeting |
 | `search_decisions(text, town?, state?, kind?, date_from?, date_to?)` | Decisions containing the words, in one town, one state, or every town; `towns_searched` counts the towns whose decisions were read |
 | `search_documents(town?, text?, board?, kind?, date_from?, date_to?, sort?, state?)` | The full text of a town's documents (every agenda and minutes Publick holds for it, and its recordings' machine transcripts), or by words of every Publick town's in a state at once, best match first or newest first, by words or "a phrase" in their text (OR between alternatives), board, kind and dates, with a snippet marking the words |
-| `get_document_text(town, document, offset?, max_chars?)` | One document's full text, as read from the PDF or a recording's machine transcript, with the town's address for it and Publick's copy |
+| `get_document_text(town, document, offset?, max_chars?, find?)` | One document's full text, as read from the PDF or a recording's machine transcript, or only the passages around some words (`find`), with the town's address for it and Publick's copy |
 | `archive_coverage(state?, town?, status?, offset?, limit?)` | What the archive holds for each municipality in a state, and what it can't hold and why: the state's counts and its municipalities a page at a time, or one municipality's sources and boards |
 | `list_changes(since, town?, state?, limit?)` | What changed in a town's records, or a state's towns', after a moment: meetings listed or changed, documents posted, summaries written, and documents added to the archive, oldest first, a page at a time |
 
@@ -102,6 +102,15 @@ Each agenda, minutes and recording that `search_meetings` and `get_meeting` give
 (its sha256), for `get_document_text`, and a summary's note says to quote and cite the document, which
 `get_document_text` gives whole. The server's instructions say the same: summaries and decisions are an
 index; the record is the town's document, to be read before a figure, a date, a name or a vote is quoted.
+
+With `find`, `get_document_text` gives only the passages around those words (`pipeline/document_passages.py`), in
+place of `text`: `passages`, in the document's order, each with its `offset` in the text, its `text` exactly as it
+stands there, and which of the `words` it holds. The words are read and matched as `search_documents` matches them
+(quoted phrases, OR, the start of a word, by stem), but any one of them is enough for a passage. A passage takes in
+900 characters on each side of a match, and those that meet are joined. Together they come to at most `max_chars`,
+15,000 if left out (a small `max_chars` gives fewer characters on each side); where there are more, those with the most of the words are given, a rarer word counting for
+more, and `left_out` gives how many other places have them and where (the first 50). `not_found` lists the words
+that aren't in the text. `offset` starts the looking there. Without `find`, the text comes a part at a time.
 
 ## The staff memo prompt
 
