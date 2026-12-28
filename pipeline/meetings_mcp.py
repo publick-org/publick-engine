@@ -837,18 +837,31 @@ def build_server(reader: Reader | None = None, scope: Scope = Scope(), network: 
                              "minutes are, once posted). Not a summary. With the town's address for it (record) and "
                              "Publick's copy. document: its sha256, as search_documents, get_meeting and "
                              "search_meetings give it. A long text comes a part at a time "
-                             f"(offset, max_chars up to 100000; next_offset for the next part). {town_help}")
+                             "(offset, max_chars up to 100000; next_offset for the next part). To look for something "
+                             "in a long document (a packet, a transcript, long minutes), give the words to look for "
+                             "in find: only the passages around them come back, each with its place in the text "
+                             "(offset), instead of the whole. Good for checking a vote, a figure, a name or a snippet "
+                             "a search gave. Leave find out to read a document whole: when it's short, when all of it "
+                             "matters, when find finds nothing, or before saying the document doesn't say something. "
+                             f"{town_help}")
     async def get_document_text(
             document: Annotated[str, about(
                 "The document's id (its sha256), as search_documents, search_decisions, get_meeting and "
                 "search_meetings give it.")],
             town: TownArg = None,
             offset: Annotated[int, about(
-                "Where in the text to start, in characters: the next_offset the part before gave. 0 if left "
-                "out.")] = 0,
-            max_chars: Annotated[int, about("How many characters to give, 1000 to 100000; 30000 if left out.")] = 30000,
+                "Where in the text to start, in characters: the next_offset the part before gave, or with find, "
+                "where to start looking. 0 if left out.")] = 0,
+            max_chars: Annotated[int | None, about(
+                "How many characters to give, 1000 to 100000. Left out, 30000; with find, 15000 of passages in "
+                "all.")] = None,
+            find: Annotated[str | None, about(
+                "Words to look for in the document, to get only the passages around them, those with the most of the "
+                "words where not all fit. Any one of the words is enough, each as the start of a word; \"a "
+                "phrase\" in quotes as it stands. Up to 16 words: give the few that matter most, such as a name, an "
+                "address or \"motion carried\". Left out, the text itself.")] = None,
     ) -> dict[str, Any]:
-        return await answer(archive.text, town, document, offset, max_chars)
+        return await answer(archive.text, town, document, offset, max_chars, find)
 
     changes = Changes(meetings, archive)
 

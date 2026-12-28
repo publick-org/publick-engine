@@ -32,7 +32,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures import wait
 from urllib.parse import urlsplit
 
-from pipeline import document_search, state_search_lambda
+from pipeline import document_passages, document_search, state_search_lambda
 from pipeline.coverage_query import Coverage
 from pipeline.meetings_query import (STATE_CODE, Meetings, QueryError, ReadError, StateUnavailable, Town, _any_of, _dates, _has_all,
                                      _has_any, _words)
@@ -58,6 +58,8 @@ MAX_TEXTS_PER_SEARCH = 200
 # How much of a document's text one answer gives, at most and when not asked.
 MAX_CHARS = 100_000
 DEFAULT_CHARS = 30_000
+# The most characters of passages given around the words asked for (find), if max_chars is left out.
+PASSAGES_CHARS = 15_000
 SHA256 = re.compile(r"[0-9a-f]{64}")
 YEAR = re.compile(r"[0-9]{4}")
 
@@ -93,6 +95,15 @@ HELD_NOTE = ("The town's site already holds this file, for the meeting named in 
              "with its summary. The archive has no text for it yet.")
 PACKET_NOTE = ("It's the meeting's packet: the papers the town posted with its agenda (reports, memos, plans), not "
                "its agenda or minutes, and it has no summary.")
+PASSAGES_NOTE = ("Only the passages around the words in find, as they stand in the text, each with its offset; the rest of the "
+                 "document isn't here. To read on around one, call again with an offset a little before it and no find. "
+                 "A document can say the same in other words: before saying it doesn't say something, read it whole "
+                 "(no find).")
+LEFT_OUT_NOTE = ("The words are in more places than fit in max_chars: the passages with the most of the words, and the "
+                 "rarest, are given. These are where the words are in the others (the first of them, where there are "
+                 "many): call again with find and one as the offset, or a larger max_chars.")
+NO_PASSAGES_NOTE = ("None of the words in find is in this text from the offset asked for on. The document can say the "
+                    "same in other words: try others, or read it whole (no find).")
 NO_TEXT_NOTE = "A scan whose text couldn't be read: only the PDF has it."
 WITHHELD_NOTE = ("Publick doesn't give this document's text here. The town's own document (record) is the record; "
                  "read it there.")
@@ -553,7 +564,18 @@ class Archive:
                            "and says when that was by OCR.")
         return out
 
-    def text(self, town: str | None, document: str, offset: int = 0, max_chars: int = DEFAULT_CHARS) -> dict:
+    def text(self, town: str | None, document: str, offset: int = 0, max_chars: int | None = None,
+             find: str | None = None) -> dict:
+        """A document's text, a part at a time; or with find, the passages of it around those words
+        (pipeline/document_passages.py)."""
+        if find is not None and find.strip():
+            why = document_search.refused(find, "find")
+            if why:
+                raise QueryError(why)
+            if not document_search.match_query(find):
+                raise QueryError("Give some words to find in the document, or leave find out to read its text.")
+        else:
+            find = None
         sha = (document or "").strip().lower()
         if not SHA256.fullmatch(sha):
             raise QueryError("document is a document's sha256, as search_documents gives it.")
@@ -591,8 +613,9 @@ class Archive:
             raise ReadError(f"The archive lists {sha}'s text, but it couldn't be read. Try again shortly.")
         whole = body.decode("utf-8", "replace")
         offset = max(0, int(offset))
+        if max_chars is None:
+            max_chars = PASSAGES_CHARS if find else DEFAULT_CHARS
         max_chars = max(1000, min(int(max_chars), MAX_CHARS))
-        part = whole[offset:offset + max_chars]
         note = {"ocr": OCR_NOTE, "language model": MODEL_NOTE,
                 "machine transcript": TRANSCRIPT_NOTE}.get(entry.get("text_from"), TEXT_NOTE)
         if entry.get("converted_from"):
@@ -602,7 +625,16 @@ class Archive:
             note += f" OCR read only {read} of the PDF's {total} pages: the rest is in the PDF alone."
         if entry.get("kind") == "packet":
             note += " " + PACKET_NOTE
-        out.update(text=part, chars=len(whole), offset=offset,
+        if find:
+            got = document_passages.passages(whole, find, max_chars, offset)
+            out.update(find=find, passages=got["passages"], chars=len(whole))
+            if got["not_found"]:
+                out["not_found"] = got["not_found"]
+            if got["left_out_count"]:
+                out["left_out"] = {"count": got["left_out_count"], "offsets": got["left_out"], "why": LEFT_OUT_NOTE}
+            out["note"] = f"{PASSAGES_NOTE if got['passages'] else NO_PASSAGES_NOTE} {note}"
+            return out
+        out.update(text=whole[offset:offset + max_chars], chars=len(whole), offset=offset,
                    next_offset=offset + max_chars if offset + max_chars < len(whole) else None, note=note)
         return out
 
